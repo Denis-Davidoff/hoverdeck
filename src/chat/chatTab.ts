@@ -1226,6 +1226,9 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		this._restartForDirs = false;
 		// The hold was on the conversation the queue belonged to.
 		this._paused = undefined;
+		// `close()` cleared the schedule's timer while the tab read as closed; a
+		// scheduled message kept across (Stop keeps them) needs it back.
+		this._armSchedule();
 		this._post();
 	}
 

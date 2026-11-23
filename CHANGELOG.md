@@ -1,5 +1,9 @@
 # Changelog
 
+**1.0.9** — Maintenance release: rebuilt and republished, no changes in behaviour.
+
+**Chrome plugin 1.0.9** — Maintenance release: rebuilt and republished, no changes in behaviour.
+
 **1.0.8** — All HoverDeck packages now share one version number: HoverDeck, the per-agent listings on Open VSX (for Gemini CLI, OpenCode, Pi and OpenRouter), the VS Code Marketplace listing and the Chrome plugin are all 1.0.8. A sound when work in a terminal ends while you are looking elsewhere: `hoverdeck.chat.sound.terminal` (default Blip) for the chat's terminal tabs and `hoverdeck.chat.sound.ownTerminal` (default Droplet) for a conversation's own terminal, each switchable to none in Chat Settings → Sound → Terminals; typing a command, and its echo, does not count as work. Fixed: ⌘Z (Ctrl+Z) in the message box undoes a paste again, attachment badges included, and a pasted badge no longer loses its attachment. The VS Code Marketplace now lists HoverDeck itself (`DenysDavydov.hoverdeck-promo`), pointing at the Open VSX build.
 
 **Chrome plugin 1.0.8** — Version aligned with HoverDeck (was 0.7.0); no changes in behaviour.

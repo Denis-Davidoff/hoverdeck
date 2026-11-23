@@ -418,11 +418,13 @@ suite('the pin announcement in a conversation', () => {
 	test('starting another conversation forgets what was told, and drops the pins unless asked to keep them', () => {
 		const dropped: unknown[] = [];
 		const tab: any = { _chat: { id: 'previous' }, _host: { dropPins: (t: unknown) => dropped.push(t) }, _pinAnnounced: 'old', close() {}, _closed: true, _discarded: true, _paused: 1, _post() {}, _syncVisualizations: async () => {},
+			armed: 0, _armSchedule() { this.armed++; },
 			};
 		tab._host.ultracodeDefault = () => false;
 		const start = lift(tabSource, 'start', { endedInError: () => false });
 		start.call(tab, { id: 'c', entries: [] }, false);
 		assert.equal(tab._pinAnnounced, undefined);
+		assert.equal(tab.armed, 1, 'a scheduled message kept across needs its timer back (close() cleared it)');
 		assert.deepEqual(dropped, [tab]);
 		tab._pinAnnounced = 'old';
 		start.call(tab, { id: 'd', entries: [] }, true);

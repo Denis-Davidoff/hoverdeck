@@ -32,7 +32,7 @@ function view() {
 		saveDraft() { context.drafts[context.draftChat] = input.value; },
 	};
 	const api = runInNewContext(compile([source.match(/const attachmentTokenPattern = [^\n]+/)![0],
-		...['attachmentToken', 'draftChips', 'tokensIn', 'setInputText', 'replaceInputUndoably', 'isHighSurrogate', 'isLowSurrogate', 'insertIntoInput', 'spacedToken', 'plainToken', 'syncAttachmentTokens', 'pasteAttachmentTokens', 'pastedAttachments', 'canSend',
+		...['attachmentToken', 'draftChips', 'tokensIn', 'assignInput', 'setInputText', 'replaceInputUndoably', 'isHighSurrogate', 'isLowSurrogate', 'insertIntoInput', 'spacedToken', 'plainToken', 'syncAttachmentTokens', 'pasteAttachmentTokens', 'pastedAttachments', 'canSend',
 			'forgetPreviews', 'requestAttachments', 'enterBadgedText', 'sendWhenSettled',
 			'draftText', 'walking', 'endRecall', 'settleRecall', 'recall'].map(lift),
 		'({ attachmentToken, syncAttachmentTokens, pasteAttachmentTokens, pastedAttachments, canSend, recall, walking, settleRecall });',

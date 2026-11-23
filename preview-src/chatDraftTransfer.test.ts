@@ -5,12 +5,12 @@ import { runInNewContext } from 'node:vm';
 import { ScriptTarget, transpileModule } from 'typescript';
 
 const source = readFileSync('preview-src/chat.ts', 'utf8');
-const follow = /function followDraft\([\s\S]*?\n\}/.exec(source)![0];
+const follow = /function followDraft\([\s\S]*?\n\}/.exec(source)![0] + '\n' + /function assignInput\([\s\S]*?\n\}/.exec(source)![0];
 const start = source.indexOf("case 'setTabDraft':") + "case 'setTabDraft':".length;
 const receive = source.slice(start, source.indexOf("case 'readTabDraft':", start));
 
 test('a background tab can leave and return with an edited draft without reviving or appending old text', () => {
-	const context: any = { draftChat: 'A', draftTab: 'tab-A', drafts: { B: 'old B' }, input: { value: '', focus() {} },
+	const context: any = { autoEdits: [], draftChat: 'A', draftTab: 'tab-A', drafts: { B: 'old B' }, input: { value: '', focus() {} },
 		fromHistory: false, paletteMode: undefined, inputHistory: [], savedView: {}, state: {}, chatDrawerCollapsed: false, chatDrawerSide: 'left', composerTab: 'chat', overviewHeight: undefined,
 		autosize() {}, paintInput() {}, renderSend() {}, post() {}, vscode: { setState() {} }, endRecall() {}, draftText: (text: string) => text,
 		currentDraft() { return context.input.value; }, saveDraft() { context.drafts[context.state.chatId] = context.input.value; } };
@@ -21,8 +21,8 @@ test('a background tab can leave and return with an edited draft without revivin
 	context.next = context.state = { chatId: 'B', activeTab: 'tab-B', tabs: [{ chatId: 'A' }, { chatId: 'B' }] };
 	execute(`${follow}\nfollowDraft(next);`);
 	context.message = { chatId: 'B', text: 'edited B' };
-	execute(receive);
+	execute(`${follow}\n${receive}`);
 	assert.equal(context.input.value, 'edited B');
-	execute(receive);
+	execute(`${follow}\n${receive}`);
 	assert.equal(context.input.value, 'edited B', 'reapplying a transferred snapshot must be idempotent');
 });

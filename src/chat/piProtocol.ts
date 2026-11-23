@@ -5,6 +5,7 @@
 
 import type { AgentEvent, ToolStart } from './agentProtocol';
 import type { ChatCommand, ChatModel } from './chatProtocol';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Pi (`pi --mode rpc`), read as a leaf: no `vscode`, no relative value import.
@@ -169,7 +170,15 @@ export function piGateTool(tool: string, input: Readonly<Record<string, unknown>
 		const raw = str(key);
 		if (raw === undefined) { return undefined; }
 		const spaced = raw.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
-		return spaced.startsWith('@') ? spaced.slice(1) : spaced;
+		let path = spaced.startsWith('@') ? spaced.slice(1) : spaced;
+		if (process.platform === 'win32') { path = piWindowsShellPath(path); }
+		// `file:///etc/passwd` is `/etc/passwd` to Pi (`fileURLToPath`); read as a relative name it was
+		// "inside the project", so a read went through with no card. A URL Pi cannot convert makes Pi fail
+		// before it touches anything, so it is left as written.
+		if (/^file:\/\//.test(path)) {
+			try { path = fileURLToPath(path); } catch { /* Pi throws on it too */ }
+		}
+		return path;
 	};
 	switch (tool) {
 		case 'read': return { toolName: 'Read', input: { file_path: file('path') ?? '' }, readOnly: true, path: file('path') ?? '' };
@@ -187,6 +196,17 @@ export function piGateTool(tool: string, input: Readonly<Record<string, unknown>
 		return { toolName: `mcp__${mcp.server === 'ai_browser' ? 'ai-browser' : mcp.server}__${mcp.tool}`, input: { ...input }, readOnly: false };
 	}
 	return { toolName: tool || 'Tool', input: { ...input }, readOnly: false };
+}
+
+/**
+ * Pi's `normalizeWindowsShellPath` (Pi 1.4.0, `dist/utils/paths.js`): on Windows a Git Bash, MSYS,
+ * Cygwin or WSL drive path (`/c/x`, `/mnt/c/x`, `/cygdrive/c/x`) is the drive path `C:\x`.
+ */
+export function piWindowsShellPath(path: string): string {
+	if (!path.startsWith('/') || path.startsWith('//') || path.includes('\\')) { return path; }
+	const match = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(path);
+	if (!match) { return path; }
+	return `${match[1].toUpperCase()}:\\${match[2]?.replace(/\//g, '\\') ?? ''}`;
 }
 
 /**

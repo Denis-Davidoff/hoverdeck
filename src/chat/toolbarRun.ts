@@ -717,13 +717,7 @@ export class ToolbarRuns implements vscode.Disposable {
 		entry.asked = [];
 		entry.run = run;
 		session?.dispose();
-		// A disposed shell step reports nothing more: its row ends with the run.
-		for (const shell of this._shells) {
-			if (shell.row.shell?.workflow === entry.row.id && shell.row.status === 'running') {
-				shell.row.status = 'stopped';
-				shell.row.endedAt = run.endedAt ?? Date.now();
-			}
-		}
+		this._stopShells(entry, run.endedAt);
 		if (this._disposed) {
 			return;
 		}
@@ -786,8 +780,25 @@ export class ToolbarRuns implements vscode.Disposable {
 		this._ended = this._ended.slice(-endedRowsKeptInAll);
 	}
 
+	/**
+	 * A disposed shell step reports nothing more, so its row ends with the run.
+	 * True when a row changed.
+	 */
+	private _stopShells(entry: Running, at?: number): boolean {
+		let changed = false;
+		for (const shell of this._shells) {
+			if (shell.row.shell?.workflow === entry.row.id && shell.row.status === 'running') {
+				shell.row.status = 'stopped';
+				shell.row.endedAt = at ?? Date.now();
+				changed = true;
+			}
+		}
+		return changed;
+	}
+
 	/** A skill deleted while it runs: stopped, and nothing left to show. */
 	public forget(skillId: string): void {
+		let changed = false;
 		for (const [key, entry] of this._runs) {
 			if (entry.skillId !== skillId) {
 				continue;
@@ -796,13 +807,19 @@ export class ToolbarRuns implements vscode.Disposable {
 				// A deleted skill's run still ran: its row says it was stopped.
 				this._closeRow(entry, 'stopped');
 				this._keepEnded(entry.chatId, entry.row);
+				changed = true;
 			}
 			if (entry.clear) {
 				clearTimeout(entry.clear);
 			}
 			clearTimeout(entry.stepTimer);
 			entry.session?.dispose();
+			// Its shell step's row read "running" in the Bash tab for good otherwise.
+			changed = this._stopShells(entry) || changed;
 			this._runs.delete(key);
+		}
+		if (changed && !this._disposed) {
+			this._host.changed();
 		}
 	}
 

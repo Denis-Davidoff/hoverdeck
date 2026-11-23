@@ -6168,8 +6168,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		// A tab the user named is not empty, though nothing was sent from it yet:
 		// opening a chat into it lost the name.
 		// Nor is one running a toolbar skill in the background, which opening a
-		// chat into it would stop.
-		if (tab.started || tab.busy || tab.chat.named || this._runs.runningIn(tab.chat.id)) {
+		// chat into it would stop. Nor one holding queued or scheduled messages:
+		// `start` keeps the queue, which would then go out into the opened chat.
+		if (tab.started || tab.busy || tab.chat.named || this._runs.runningIn(tab.chat.id) || tab.pendingSends.length > 0) {
 			const added = this._addTab(stored.agent);
 			if (!added) {
 				return;

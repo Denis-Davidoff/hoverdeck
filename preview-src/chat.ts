@@ -1580,7 +1580,7 @@ function saveAsDraft(): void {
 	historyAt = inputHistory.length;
 	historyDraft = '';
 	fromHistory = false;
-	input.value = '';
+	assignInput('');
 	saveDraft();
 	autosize();
 	renderSend();
@@ -4113,7 +4113,7 @@ function followDraft(s: ChatViewState): void {
 	draftTab = s.activeTab;
 	endRecall();
 	// A draft kept with `[att:…]` markers — badges whose chips went while it was put away — gets them made again.
-	input.value = draftText(drafts[s.chatId] ?? (first ? savedView?.draft ?? '' : ''));
+	assignInput(draftText(drafts[s.chatId] ?? (first ? savedView?.draft ?? '' : '')));
 	historyAt = inputHistory.length;
 	fromHistory = false;
 	const open = new Set(s.tabs.map(t => t.chatId));
@@ -4780,7 +4780,7 @@ vscode.onMessage(message => {
 				endRecall();
 				fromHistory = false;
 				historyAt = inputHistory.length;
-				input.value = base.trim() ? `${base}\n\n${message.text}` : message.text;
+				assignInput(base.trim() ? `${base}\n\n${message.text}` : message.text);
 				autosize();
 				saveDraft();
 				renderSend();
@@ -4843,7 +4843,7 @@ vscode.onMessage(message => {
 		case 'setTabDraft':
 			drafts[message.chatId] = message.text;
 			if (state?.chatId === message.chatId) {
-				endRecall(); fromHistory = false; historyAt = inputHistory.length; input.value = message.text;
+				endRecall(); fromHistory = false; historyAt = inputHistory.length; assignInput(message.text);
 				autosize(); saveDraft(); renderSend(); paintInput(); input.focus();
 			}
 			return;
@@ -9868,6 +9868,17 @@ const autoEdits: { before: string; after: string }[] = [];
 /** Between an undo that landed on an automatic edit and the undo that passes over it: no sync. */
 let passingOverUndo = false;
 
+/**
+ * The box's text set outright. A plain assignment clears the textarea's undo history, so the
+ * automatic edits recorded before it can no longer be undone into — kept, a later undo landing on
+ * a value one of them happened to start from was taken for passing over it, and undid one step too
+ * many.
+ */
+function assignInput(value: string): void {
+	input.value = value;
+	autoEdits.length = 0;
+}
+
 function setInputText(value: string, caret: number, undoable = false, passOverOnUndo = false): void {
 	const before = input.value;
 	// Programmatic: the box's own `input` listeners stand aside, as they did for a plain assignment.
@@ -9955,7 +9966,7 @@ function replaceInputUndoably(value: string, mode: 'quiet' | 'deferred'): boolea
 		inputSyncOwed = false;
 		return false;
 	}
-	if (input.value !== value) { input.value = value; }
+	if (input.value !== value) { assignInput(value); }
 	return true;
 }
 
@@ -11349,10 +11360,10 @@ function recall(step: -1 | 1): boolean {
 	if (fromHistory) {
 		const shown = enterBadgedText(inputHistory[next], { request: false, recall: true });
 		recallShown = { text: shown.text, pending: shown.pending, chat: draftChat };
-		input.value = shown.text;
+		assignInput(shown.text);
 	} else {
 		recallShown = undefined;
-		input.value = walkDraftLive ? historyDraft : draftText(historyDraft);
+		assignInput(walkDraftLive ? historyDraft : draftText(historyDraft));
 		walkDraftLive = false;
 	}
 	input.setSelectionRange(input.value.length, input.value.length);
@@ -11845,7 +11856,7 @@ function insertTranscript(text: string): void {
 	const before = value.slice(0, at), after = value.slice(at);
 	const lead = before && !/\s$/.test(before) ? ' ' : '';
 	const tail = after && !/^\s/.test(after) ? ' ' : '';
-	input.value = before + lead + text + tail + after;
+	assignInput(before + lead + text + tail + after);
 	// The caret goes to the end of the whole text — asked for — ready to go on writing or press Enter.
 	input.setSelectionRange(input.value.length, input.value.length);
 	input.scrollTop = input.scrollHeight;
@@ -11884,7 +11895,9 @@ function send(mode?: 'queue', at?: number): void {
 	const invoked = toolbarInvocation(text);
 	if (invoked) {
 		closePalette();
-		input.value = '';
+		// Only the "/name args" text goes: a badge in the box is an attachment the user added, and
+		// its token gone, the sync took the attachment out with it. The badges stay for the next message.
+		assignInput(tokensIn(text).map(t => text.slice(t.start, t.end)).join(' '));
 		saveDraft();
 		autosize();
 		renderSend();
@@ -11900,7 +11913,7 @@ function send(mode?: 'queue', at?: number): void {
 	historyAt = inputHistory.length;
 	historyDraft = '';
 	fromHistory = false;
-	input.value = '';
+	assignInput('');
 	saveDraft();
 	autosize();
 	renderSend();
@@ -14480,7 +14493,8 @@ function toolbarInvocation(text: string): { skill: ToolbarSkill; values: Record<
 	if (!skill || !m) {
 		return undefined;
 	}
-	const args = (m[2] ?? '').trim();
+	// An attachment badge is not an argument: it stays in the box (`send`).
+	const args = (m[2] ?? '').replace(attachmentTokenPattern, '').trim();
 	const values: Record<string, string> = {};
 	if (skill.params.length === 1) {
 		if (args) {

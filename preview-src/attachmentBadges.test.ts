@@ -47,7 +47,7 @@ function fixture() {
 		el: element, chipIcon: () => element('i'), icon: () => element('i'),
 	};
 	const code = [source.match(/const attachmentTokenPattern = [^\n]+/)![0],
-		...['attachmentToken', 'tokensIn', 'setInputText', 'plainToken', 'markAttachmentTokens', 'copyAttachments'].map(lift),
+		...['attachmentToken', 'tokensIn', 'assignInput', 'setInputText', 'plainToken', 'markAttachmentTokens', 'copyAttachments'].map(lift),
 		source.slice(source.indexOf('/** A right-click on a token:'), source.indexOf('function attachmentIcon(')),
 		'({ attachmentToken, tokensIn, snapToTokens, copyAttachments, copyToken, markAttachmentTokens, moveAttachmentText });',
 	].join('\n');

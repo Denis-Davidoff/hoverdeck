@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import * as assert from 'node:assert';
 import {
 	PiEventReader, isCompactRequest, patchCounts, piArgs, piCommands, piErrorText, piGateExtension, piGateLoaded, piGatePrefix,
-	piGateRequest, piGateTool, piMcpEnv, piMcpName, piModels, piResumeArgs, piSignedOut, piThinkingLevels, piTool, piUiResponse, splitPiModel,
+	piGateRequest, piGateTool, piMcpEnv, piMcpName, piModels, piResumeArgs, piSignedOut, piThinkingLevels, piTool, piUiResponse, piWindowsShellPath, splitPiModel,
 } from './piProtocol.ts';
 import type { AgentEvent } from './agentProtocol.ts';
 
@@ -219,4 +219,14 @@ test('a path is judged as Pi will resolve it: the @ prefix and unicode spaces ar
 	assert.equal(piGateTool('grep', { pattern: 'x', path: '@/etc' }).path, '/etc');
 	assert.equal(piGateTool('read', { path: ' /etc/hosts' }).path, ' /etc/hosts');
 	assert.equal(piGateTool('read', { path: '@@a' }).path, '@a');
+});
+
+test('a file:// path is the file it names, as Pi converts it, so it is judged outside the project', () => {
+	assert.equal(piGateTool('read', { path: 'file:///etc/passwd' }).path, '/etc/passwd');
+	assert.equal(piGateTool('write', { path: '@file:///tmp/x', content: 'c' }).path, '/tmp/x');
+	assert.equal(piGateTool('read', { path: 'file:///etc/passwd' }).input.file_path, '/etc/passwd');
+	assert.equal(piWindowsShellPath('/c/Users/x'), 'C:\\Users\\x');
+	assert.equal(piWindowsShellPath('/mnt/d'), 'D:\\');
+	assert.equal(piWindowsShellPath('/etc/hosts'), '/etc/hosts');
+	assert.equal(piWindowsShellPath('//server/share'), '//server/share');
 });

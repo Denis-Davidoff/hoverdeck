@@ -29,7 +29,7 @@ function sandbox(value: string, caret: number) {
 		document: { activeElement: undefined }, composingInput: false, inputWriting: undefined, inputSyncOwed: false, autoEdits: [], passingOverUndo: false,
 		rememberAttachmentCaret() {}, saveDraft() {}, autosize() {}, renderSend() {}, paintInput() {},
 	};
-	const code = transpileModule([pattern, ...['attachmentToken', 'draftChips', 'tokensIn', 'spacedToken', 'setInputText', 'replaceInputUndoably', 'isHighSurrogate', 'isLowSurrogate', 'syncAttachmentTokens'].map(lift),
+	const code = transpileModule([pattern, ...['attachmentToken', 'draftChips', 'tokensIn', 'spacedToken', 'assignInput', 'setInputText', 'replaceInputUndoably', 'isHighSurrogate', 'isLowSurrogate', 'syncAttachmentTokens'].map(lift),
 		'globalThis.sync = syncAttachmentTokens;'].join('\n'), {
 		compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
 	}).outputText;

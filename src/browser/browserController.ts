@@ -2702,7 +2702,9 @@ export class BrowserController implements vscode.Disposable {
 
 		if (id === 'auto') {
 			this._pins.delete(callerKey(caller));
-			const target = this._resolveTab();
+			// Resolved for this caller: with none, a chat's own tab and another chat's tab read alike,
+			// and the answer could name a tab the caller's tools will never act on (or may not see).
+			const target = this._resolveTab(caller);
 			return {
 				selection: this._selectionKind(caller),
 				tab: target
@@ -3837,10 +3839,14 @@ export class BrowserController implements vscode.Disposable {
 				// a dropped session, `navigate`'s retry), and the cleared errors came
 				// back reading as new. Best effort and bounded: the buffer above is
 				// already empty either way. Breaks-silently #216.
-				await Promise.all([
+				// **Only when nothing was left out**: the browser's store cannot be cleared
+				// "up to here", so discarding it while older lines stay in our buffer
+				// dropped them from the replay a later session gets — the lines the answer
+				// promises were not cleared.
+				if (from === 0) { await Promise.all([
 					session.client.send('Runtime.discardConsoleEntries', {}, session.sessionId),
 					session.client.send('Log.clear', {}, session.sessionId),
-				].map(sent => withTimeout(sent, pageScrollTimeoutMs, 'console clear').catch(() => undefined)));
+				].map(sent => withTimeout(sent, pageScrollTimeoutMs, 'console clear').catch(() => undefined))); }
 			}
 			if (!lines.length) {
 				return 'The console is empty. Note that only messages logged since this tab was first inspected are captured.';

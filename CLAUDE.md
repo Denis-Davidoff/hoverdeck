@@ -12187,6 +12187,32 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      version and changelog line before the first upload and commits nothing, so the `--no-bump`
      retry it printed stopped on "uncommitted changes". Under `--no-bump` the release files
      themselves are expected to be dirty, are not counted, and go into `--commit`'s commit.
+594. **Mirroring a tool's path normalisation in part** → Pi's `normalizePath` also turns
+     `file:///etc/passwd` into `/etc/passwd` (`fileURLToPath`) and, on Windows, `/c/x` into `C:\x`;
+     `piGateTool` copied only the `@` and Unicode-space steps, so the URL read as a project-relative
+     name and a read of any file went through with no card. Copy every step (`piWindowsShellPath`,
+     the `file://` branch), and re-read Pi's `dist/utils/paths.js` on every update.
+595. **"Empty" judged without the queue** → `_openChat` opened a history chat into a tab that had
+     sent nothing but held queued or scheduled messages, and `start()` keeps the queue, so they went
+     out into the opened conversation. And `close()` clears the schedule's timer while the tab reads
+     as closed, so `start()` re-arms it.
+596. **Resolving "what would my tools act on" with no caller** → `browser_select_tab` with `auto`
+     answered through `_resolveTab()`, which skips the caller's own rules, and named a tab its tools
+     would not use. Pass the caller wherever the answer is about a caller.
+597. **Discarding a store that has no "up to here"** → `browser_console` with `clear` discarded the
+     browser's console store while older lines stayed in our buffer, so the replay a later session
+     gets lost the lines the answer said were not cleared. Discard it only when nothing was left out.
+598. **A run forgotten without its child rows** → deleting a toolbar workflow while its shell step
+     ran left the step's Bash row "running" for good: `forget()` closed the run's row and not the
+     shell's, which `_end()` did. One helper (`_stopShells`) for both.
+599. **Clearing the whole box to take one command out of it** → a `/skill args` message with an
+     attachment badge in it cleared the box, the sync then removed the attachment with its token,
+     and the badge text was read as an argument. Only the command text goes; the badges stay, and
+     `toolbarInvocation` leaves them out of the arguments.
+600. **Undo records that outlive the history they describe** → a plain `input.value =` clears the
+     textarea's undo history, while `autoEdits` kept entries from before it, so a later undo landing
+     on a value one of them started from undid one step too many. Every outright write goes through
+     `assignInput`, which clears them.
 
 ## Special cases and non-obvious decisions
 

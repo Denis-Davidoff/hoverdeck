@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.9
+
+Maintenance release: rebuilt and republished, no changes in behaviour.
+
 ## 1.0.8
 
 Version aligned with HoverDeck 1.0.8, which adds terminal sounds and fixes undo after a paste in the message box. Every HoverDeck package now carries the same version.
