@@ -1,5 +1,9 @@
 # Changelog
 
+**1.0.10** — Maintenance release: rebuilt and republished, no changes in behaviour.
+
+**Chrome plugin 1.0.10** — Maintenance release: rebuilt and republished, no changes in behaviour.
+
 **1.0.9** — Maintenance release: rebuilt and republished, no changes in behaviour.
 
 **Chrome plugin 1.0.9** — Maintenance release: rebuilt and republished, no changes in behaviour.
