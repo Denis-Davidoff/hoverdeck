@@ -5513,7 +5513,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			}
 			const own = this._terminals.find(this._composerTerminals.get(conversation.id));
 			if (!own) { return; } // _openComposerTerminal already said why.
-			setTimeout(() => own.input(command.replace(/\n/g, '\r') + '\r'), started ? 400 : 0);
+			// An exited shell stays in the set, and `input` drops what it is given: start it again first.
+			let fresh = started;
+			if (!own.running && own.status === 'exited') {
+				await this._restartTerminal(own.id);
+				fresh = true;
+			}
+			if (!own.running) { refuse(vscode.l10n.t("The chat's terminal is not running, so the command was not run.")); return; }
+			setTimeout(() => own.input(command.replace(/\n/g, '\r') + '\r'), fresh ? 400 : 0);
 			return;
 		}
 		let tab = target === 'tab' && typeof id === 'string' ? this._terminals.find(id) : undefined;

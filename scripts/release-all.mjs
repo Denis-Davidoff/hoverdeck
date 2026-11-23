@@ -126,8 +126,16 @@ if (dryRun) { process.exit(0); }
 // Refuse to ship work in progress by accident: whatever is in the working tree is what gets
 // packaged, so an unfinished change would go out under a "no changes" changelog line.
 
+// Resuming (`--no-bump`): the failed run wrote the versions and changelog lines and committed
+// nothing, so those files are expected to be dirty. They are this release, not work in
+// progress — and they go into the commit `--commit` makes.
+const releaseFiles = new Set(Object.values(files));
+const statusPath = line => line.slice(3).replace(/^"(.*)"$/, '$1');
 const dirty = git(['status', '--porcelain']).split('\n').filter(Boolean)
-	.filter(line => !line.endsWith('.vsix') && !line.endsWith('.zip'));
+	.filter(line => !line.endsWith('.vsix') && !line.endsWith('.zip'))
+	.filter(line => bump || !releaseFiles.has(statusPath(line)));
+const resumed = bump ? [] : git(['status', '--porcelain']).split('\n').filter(Boolean)
+	.map(statusPath).filter(path => releaseFiles.has(path));
 if (dirty.length && !bumpOnly && !flag('--allow-dirty')) {
 	fail(`The working tree has uncommitted changes, and they would ship:\n${dirty.map(l => `  ${l}`).join('\n')}\n`
 		+ 'Commit or stash them, or pass --allow-dirty.');
@@ -137,25 +145,30 @@ if (dirty.length && !bumpOnly && !flag('--allow-dirty')) {
 // 1. Write the new versions and changelog lines, all before anything is uploaded, so a failure
 //    halfway leaves the disk in one consistent state and `--no-bump` can resume it.
 
-const touched = new Set();
+const touched = new Set(resumed);
 if (bump) {
+	// CHANGELOG.md's own layout: `**x.y.z** — text`, no date, HoverDeck's paragraph above the
+	// Chrome plugin's. Collected and written once, in that order.
+	const paragraphs = [];
 	for (const p of plan) {
 		setVersion(p.file, p.next);
 		touched.add(p.file);
 		if (bumpOnly) { if (p.name === 'main') { bumpLock(p.next, touched); } continue; }
 		if (p.name === 'main') {
 			bumpLock(p.next, touched);
-			prependParagraph(files.changelog, `**${p.next}** (${today}) — ${note}`);
-			touched.add(files.changelog);
+			paragraphs.push(`**${p.next}** — ${note}`);
 		}
 		if (p.name === 'promo') {
 			prependSection(files.promoChangelog, `## ${p.next}\n\n${note}`);
 			touched.add(files.promoChangelog);
 		}
 		if (p.name === 'chrome') {
-			prependParagraph(files.changelog, `**Chrome plugin ${p.next}** (${today}) — ${note}`);
-			touched.add(files.changelog);
+			paragraphs.push(`**Chrome plugin ${p.next}** — ${note}`);
 		}
+	}
+	if (paragraphs.length) {
+		prependParagraph(files.changelog, paragraphs.join('\n\n'));
+		touched.add(files.changelog);
 	}
 }
 

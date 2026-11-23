@@ -43,7 +43,7 @@ function fixture() {
 		attachmentMarker, readAttachmentMarkers, portableAttachmentText,
 		state: {}, chipOfToken: () => chip, syncAttachmentTokens() {},
 		post: (message: unknown) => posted.push(message),
-		rememberAttachmentCaret() {}, saveDraft() {}, autosize() {}, renderSend() {}, paintInput() {},
+		rememberAttachmentCaret() {}, saveDraft() {}, autosize() {}, renderSend() {}, paintInput() {}, autoEdits: [], passingOverUndo: false,
 		el: element, chipIcon: () => element('i'), icon: () => element('i'),
 	};
 	const code = [source.match(/const attachmentTokenPattern = [^\n]+/)![0],

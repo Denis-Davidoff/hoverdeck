@@ -12168,6 +12168,25 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      runs; a `quiet` write (`setInputText`) skips the box's listeners as a plain assignment did, and
      a `deferred` one (`insertIntoInput`, the user's paste) runs the owed sync after the command.
      Once a command ran the box holds the target value, so no caller inserts a second time.
+590. **An automatic undoable edit as an undo step of its own** → after a badge paste, the host's
+     remap of `[@999999 …]` into the real `[@3 …]` was a second undo step, so the first ⌘Z brought
+     the placeholder back, the sync found the real token gone and removed the attachment, and the
+     placeholder was left as dead text. The view's own edits (a remap, a label refresh, a failed
+     placeholder turned into its name) are recorded in `autoEdits`, and an undo landing on the state
+     before one is followed by one more undo on the next task (`passOverAutomaticEdit`; measured in
+     Chrome: a deferred `execCommand('undo')` works there). The sync stands aside in between
+     (`passingOverUndo`). A new attachment's token is not recorded: undoing it is meant to remove
+     the attachment.
+591. **An editing helper that diffs by UTF-16 unit** → `replaceInputUndoably` could select from
+     the middle of a surrogate pair (😀 and 😁 share their high half) and fall back to an assignment
+     that cleared the undo history. The prefix and suffix never stop between the halves.
+592. **A terminal kept in a set after it exited, typed into without asking** → Run → "Chat's
+     terminal" found the conversation's exited terminal, `input` dropped the command, and nothing
+     said why. An exited own terminal is restarted first; one still not running is refused aloud.
+593. **A resume command that trips the script's own dirty check** → `release-all.mjs` writes every
+     version and changelog line before the first upload and commits nothing, so the `--no-bump`
+     retry it printed stopped on "uncommitted changes". Under `--no-bump` the release files
+     themselves are expected to be dirty, are not counted, and go into `--commit`'s commit.
 
 ## Special cases and non-obvious decisions
 

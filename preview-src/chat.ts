@@ -9855,9 +9855,29 @@ function tokensIn(text: string): { reference: string; label: string; start: numb
 	return [...text.matchAll(attachmentTokenPattern)].map(m => ({ reference: `@${m[1]}`, label: m[2], start: m.index!, end: m.index! + m[0].length, gap: m[0].charAt(m[1].length + 2) }));
 }
 
-function setInputText(value: string, caret: number, undoable = false): void {
+/**
+ * Undoable edits the view made on its own, which ⌘Z passes over: a pasted placeholder turned into
+ * its real badge, a live badge's label refreshed, a placeholder whose attachment could not be made
+ * turned into its name. Each is an undo step of its own, and undoing one alone brought back a
+ * placeholder whose chip the sync then removed — the paste's attachment lost, and `[@999999 …]`
+ * left as dead text. So an undo that lands on the state before such an edit is followed by one
+ * more (`input` listener below). A new attachment's token is not one of these: undoing it is
+ * meant to remove the attachment (#588).
+ */
+const autoEdits: { before: string; after: string }[] = [];
+/** Between an undo that landed on an automatic edit and the undo that passes over it: no sync. */
+let passingOverUndo = false;
+
+function setInputText(value: string, caret: number, undoable = false, passOverOnUndo = false): void {
+	const before = input.value;
 	// Programmatic: the box's own `input` listeners stand aside, as they did for a plain assignment.
-	if (!undoable || !replaceInputUndoably(value, 'quiet')) { input.value = value; }
+	if (!undoable || !replaceInputUndoably(value, 'quiet')) {
+		input.value = value;
+		autoEdits.length = 0; // an assignment cleared the undo history: nothing left to pass over
+	} else if (passOverOnUndo && before !== input.value) {
+		autoEdits.push({ before, after: input.value });
+		if (autoEdits.length > 50) { autoEdits.shift(); }
+	}
 	input.setSelectionRange(caret, caret);
 	rememberAttachmentCaret();
 	saveDraft();
@@ -9914,8 +9934,12 @@ function replaceInputUndoably(value: string, mode: 'quiet' | 'deferred'): boolea
 	let start = 0;
 	const limit = Math.min(old.length, value.length);
 	while (start < limit && old.charCodeAt(start) === value.charCodeAt(start)) { start++; }
+	// Never between the halves of a surrogate pair: 😀 and 😁 share their high half, and inserting a
+	// lone low half would leave the box to the assignment below, which clears the undo history.
+	if (start > 0 && isHighSurrogate(old.charCodeAt(start - 1))) { start--; }
 	let tail = 0;
 	while (tail < limit - start && old.charCodeAt(old.length - 1 - tail) === value.charCodeAt(value.length - 1 - tail)) { tail++; }
+	if (tail > 0 && isLowSurrogate(old.charCodeAt(old.length - tail))) { tail--; }
 	const text = value.slice(start, value.length - tail);
 	const selection = [input.selectionStart, input.selectionEnd] as const;
 	input.setSelectionRange(start, old.length - tail);
@@ -9933,6 +9957,14 @@ function replaceInputUndoably(value: string, mode: 'quiet' | 'deferred'): boolea
 	}
 	if (input.value !== value) { input.value = value; }
 	return true;
+}
+
+function isHighSurrogate(code: number): boolean {
+	return code >= 0xd800 && code <= 0xdbff;
+}
+
+function isLowSurrogate(code: number): boolean {
+	return code >= 0xdc00 && code <= 0xdfff;
 }
 
 /**
@@ -9996,7 +10028,7 @@ function draftText(text: string): string {
 function syncAttachmentTokens(s: ChatViewState): void {
 	// A recalled message only on show leaves the draft's chips alone: walking on, or back down to
 	// the draft, must find them where they were (`settleRecall`).
-	if (!s.chatId || draftChat !== s.chatId || recallShown) { return; }
+	if (!s.chatId || draftChat !== s.chatId || recallShown || passingOverUndo) { return; }
 	const chips = draftChips(s);
 	let known = tokenedChips.get(s.chatId);
 	if (!known) { tokenedChips.set(s.chatId, known = new Set()); }
@@ -10004,6 +10036,7 @@ function syncAttachmentTokens(s: ChatViewState): void {
 	let text = input.value;
 	let caret = input.selectionStart;
 	let changed = false;
+	let newToken = false;
 	for (const chip of chips) {
 		const pasted = pastedTokens.get(chip.id);
 		if (pasted !== undefined) {
@@ -10052,20 +10085,47 @@ function syncAttachmentTokens(s: ChatViewState): void {
 		attachmentCaret = { chat: draftChat, value: text, start: caret, end: caret };
 		known.add(chip.id);
 		changed = true;
+		newToken = true;
 	}
-	if (changed) { setInputText(text, caret, true); }
+	// A remap or a label refresh is passed over by ⌘Z (`autoEdits`); a new attachment's token is not.
+	if (changed) { setInputText(text, caret, true, !newToken); }
 	// A placeholder whose token has gone — taken over by its chip, or deleted — draws nothing any more.
 	forgetPreviews(entry => entry.chat === s.chatId && !input.value.includes(entry.token));
 	sendWhenSettled();
 }
 
 // An edit of a recalled message makes it the draft: its badges are made then, before the sync.
-input.addEventListener('input', () => {
+input.addEventListener('input', event => {
 	// An editing command of ours is running: a write from here would be refused (`inputWriting`).
 	if (inputWriting) { if (inputWriting === 'deferred') { inputSyncOwed = true; } return; }
+	if (passOverAutomaticEdit(event as InputEvent)) { return; }
 	settleRecall();
 	if (state) { syncAttachmentTokens(state); }
 });
+
+/**
+ * An undo that undid one of the view's own edits (`autoEdits`) is followed by one more, so ⌘Z
+ * takes back what the user did — the paste — and not the badge the paste turned into. Run on the
+ * next task: an `execCommand` inside the `input` event of another is refused. Until then the sync
+ * stands aside, or it would remove the chip of the placeholder on show. Returns whether it took
+ * the event.
+ */
+function passOverAutomaticEdit(event: InputEvent): boolean {
+	if (event.inputType !== 'historyUndo') { return false; }
+	let at = autoEdits.length - 1;
+	while (at >= 0 && autoEdits[at].before !== input.value) { at--; }
+	if (at < 0) { return false; }
+	autoEdits.splice(at);
+	passingOverUndo = true;
+	setTimeout(() => {
+		passingOverUndo = false;
+		if (document.activeElement === input && document.execCommand('undo')) { return; }
+		// The second undo could not run (focus moved, nothing left to undo): sync what is shown.
+		settleRecall();
+		if (state) { syncAttachmentTokens(state); }
+	}, 0);
+	return true;
+}
 
 /**
  * A token put into text: a space before it only when it would otherwise touch the word before
@@ -10105,10 +10165,9 @@ function copyAttachments(event: ClipboardEvent, cut: boolean): void {
 	}));
 	event.clipboardData.setData(attachmentClipboardType, JSON.stringify({ text, items }));
 	if (items.length && gate('rememberAttachments').s === 'on') { post({ type: 'rememberAttachments', ids: items.map(item => item.id) }); }
-	if (cut) {
-		input.setRangeText('', start, end, 'end');
-		input.dispatchEvent(new Event('input', { bubbles: true }));
-	}
+	// Through the editing commands, so ⌘Z brings the cut text back (#588); `insertIntoInput` falls
+	// back to `setRangeText` where they cannot act.
+	if (cut) { insertIntoInput(''); }
 }
 input.addEventListener('copy', event => copyAttachments(event, false));
 input.addEventListener('cut', event => copyAttachments(event, true));
@@ -10151,7 +10210,7 @@ function pastedAttachments(results: readonly { readonly token: string; readonly 
 		changed = true;
 	}
 	if (changed) {
-		if (active) { setInputText(text, caret, true); }
+		if (active) { setInputText(text, caret, true, true); }
 		else { drafts[chatId] = text; saveDraft(); }
 	}
 	if (!active) { forgetPreviews(entry => entry.chat === chatId && !text.includes(entry.token)); }
