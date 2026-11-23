@@ -123,3 +123,102 @@ export class UnreadTracker {
 		return was;
 	}
 }
+
+/** A busy spell ends after this much quiet: no output since the last chunk. */
+export const finishQuietMs = 2500;
+/** A spell shorter than this (an echo, a prompt redrawn) is not worth a sound. */
+export const finishMinBusyMs = 1500;
+/** What a process prints while it starts (a prompt, an agent CLI drawing itself) is not an operation. */
+export const finishStartGraceMs = 4000;
+/**
+ * Output this soon after a keystroke without an Enter is its echo (or a prompt redrawing under
+ * the typing) and opens no spell: typing a command slowly is not work, and a remote viewer
+ * typing into a shared terminal must not make the editor say something finished.
+ */
+export const finishEchoMs = 1000;
+
+/**
+ * "The work in this terminal has finished", for the terminal finish sound. There is no
+ * shell integration to say when a command ends (none is injected), so it is a heuristic:
+ * a **busy spell** starts at an Enter (the user's, the agent's or a remote viewer's) or at
+ * the first output after a quiet spell that is not the echo of typing (`finishEchoMs`), and ends once the terminal has been quiet for
+ * `finishQuietMs`. A spell that lasted at least `finishMinBusyMs` (from its start to its
+ * last output) is reported once. An agent's CLI works the same way: its spinner is output
+ * while it thinks, and it goes quiet when it waits for the user. Output in the first
+ * `finishStartGraceMs` after a process starts opens no spell. Whether the sound plays
+ * (tab out of sight, setting on) is the view's decision, not this one's.
+ *
+ * A leaf with injectable clock and timers, so `npm test` drives it.
+ */
+export class FinishTracker {
+	private _start: number | undefined;
+	private _last: number | undefined;
+	private _startedAt = Number.NEGATIVE_INFINITY;
+	private _typedAt = Number.NEGATIVE_INFINITY;
+	private _timer: unknown;
+	private _listener: (() => void) | undefined;
+	private readonly _now: () => number;
+	private readonly _set: (fn: () => void, ms: number) => unknown;
+	private readonly _clear: (handle: unknown) => void;
+
+	constructor(now: () => number = Date.now,
+		set: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
+		clear: (handle: unknown) => void = handle => clearTimeout(handle as ReturnType<typeof setTimeout>)) {
+		this._now = now; this._set = set; this._clear = clear;
+	}
+
+	/** Who hears that a spell finished (the tab, which tells its view). */
+	public onFinish(listener: (() => void) | undefined): void { this._listener = listener; }
+
+	/** A process (re)started: nothing it prints at once counts, and an old spell is forgotten. */
+	public started(): void {
+		this._reset();
+		this._startedAt = this._now();
+	}
+
+	/**
+	 * Input reached the process: an Enter opens a spell, timed from the key. Other keys only mark
+	 * the output that follows as their echo (`finishEchoMs`).
+	 */
+	public input(data: string): void {
+		const now = this._now();
+		if (!/[\r\n]/.test(data)) { this._typedAt = now; return; }
+		if (now - this._startedAt < finishStartGraceMs) { return; }
+		if (this._start === undefined) { this._start = now; this._last = now; }
+		this._arm();
+	}
+
+	/** Output arrived. */
+	public output(): void {
+		const now = this._now();
+		if (now - this._startedAt < finishStartGraceMs) { return; }
+		if (this._start === undefined) {
+			// The echo of a keystroke opens nothing; a spell already open (a command running) takes it as output.
+			if (now - this._typedAt < finishEchoMs) { return; }
+			this._start = now;
+		}
+		this._last = now;
+		this._arm();
+	}
+
+	/** The process ended or the tab is gone: no sound for a spell nobody can finish. */
+	public stop(): void { this._reset(); }
+
+	private _arm(): void {
+		if (this._timer !== undefined) { this._clear(this._timer); }
+		this._timer = this._set(() => this._quiet(), finishQuietMs);
+	}
+
+	private _quiet(): void {
+		this._timer = undefined;
+		const start = this._start, last = this._last;
+		this._start = undefined; this._last = undefined;
+		if (start === undefined || last === undefined) { return; }
+		if (last - start >= finishMinBusyMs) { this._listener?.(); }
+	}
+
+	private _reset(): void {
+		if (this._timer !== undefined) { this._clear(this._timer); }
+		this._timer = undefined; this._start = undefined; this._last = undefined;
+	}
+}

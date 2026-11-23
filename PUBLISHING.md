@@ -8,6 +8,18 @@ npm run package        # -> hoverdeck.vsix (compiles first, via vscode:prepublis
 npm run publish:ovsx   # -> rebuilds, then uploads to Open VSX
 ```
 
+**Releasing everything at once, changes or not: `npm run release:all`**
+([scripts/release-all.mjs](scripts/release-all.mjs)). It gives every package — HoverDeck, the per-agent
+listings, the Marketplace stub, the Chrome plugin — one version, the highest current one with
+its patch bumped (`--separate` bumps each on its own, `--version x.y.z` sets it, `--bump-only`
+writes the versions and stops), adds a changelog line
+(`--note "…"`, a maintenance sentence by default), then publishes in dependency order: HoverDeck
+and the listings to Open VSX, the stub to the Marketplace; the Chrome ZIP is only built (the Web
+Store upload stays manual). The point is a fresh "last updated" date on every listing. Try
+`npm run release:all:dry` first; `--no-publish`, `--minor`, `--only`/`--skip`, `--commit` and
+`--no-bump` (resume after a failure, the command is printed) are in the script's header. It
+refuses a dirty working tree unless `--allow-dirty`, since whatever is there ships.
+
 **Publishing always packages first.** `publish:ovsx` runs `package` itself, which in turn runs
 `compile` through `vscode:prepublish`, so a registry can never receive a `.vsix` built from
 source older than the working tree. Run `package` on its own only when you want the artifact

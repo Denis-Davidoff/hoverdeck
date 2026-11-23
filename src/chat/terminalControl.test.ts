@@ -5,7 +5,7 @@
 
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { AgentTypingGate, UnreadTracker, agentActiveMs, typingQuietMs, unreadQuietMs } from './terminalControl.ts';
+import { AgentTypingGate, FinishTracker, UnreadTracker, agentActiveMs, finishEchoMs, finishMinBusyMs, finishQuietMs, finishStartGraceMs, typingQuietMs, unreadQuietMs } from './terminalControl.ts';
 
 function clock(start = 1_000_000) {
 	let now = start;
@@ -95,5 +95,92 @@ suite('UnreadTracker', () => {
 		c.advance(10_000);
 		assert.strictEqual(unread.output(true), false);
 		assert.strictEqual(unread.unread, false);
+	});
+});
+
+suite('FinishTracker', () => {
+	const make = () => {
+		let now = 100_000;
+		let pending: { fn: () => void; at: number } | undefined;
+		const tracker = new FinishTracker(() => now, (fn, ms) => { pending = { fn, at: now + ms }; return pending; }, h => { if (pending === h) { pending = undefined; } });
+		let finished = 0;
+		tracker.onFinish(() => finished++);
+		const advance = (ms: number) => { now += ms; if (pending && now >= pending.at) { const p = pending; pending = undefined; p.fn(); } };
+		return { tracker, advance, count: () => finished, armed: () => pending !== undefined };
+	};
+
+	test('a long busy spell followed by quiet finishes once', () => {
+		const t = make();
+		t.tracker.output();
+		for (let i = 0; i < 10; i++) { t.advance(300); t.tracker.output(); }
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 1);
+		t.advance(finishQuietMs * 2);
+		assert.strictEqual(t.count(), 1);
+	});
+
+	test('a short burst (an echo, a prompt) says nothing', () => {
+		const t = make();
+		t.tracker.input('ls\r');
+		t.advance(100); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 0);
+		assert.ok(finishMinBusyMs > 100);
+	});
+
+	test('an Enter opens the spell: a command that prints only at its end counts from the key', () => {
+		const t = make();
+		t.tracker.input('\r');
+		t.advance(2000); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 1);
+	});
+
+	test('output right after a start is not an operation', () => {
+		const t = make();
+		t.tracker.started();
+		t.tracker.output();
+		t.advance(1000); t.tracker.output();
+		t.advance(1000); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 0);
+		assert.ok(finishStartGraceMs > 2000);
+	});
+
+	test('the echo of slow typing is not work, and a quick command after it says nothing', () => {
+		const t = make();
+		for (let i = 0; i < 12; i++) { t.tracker.input('x'); t.advance(20); t.tracker.output(); t.advance(250); }
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 0);
+		t.tracker.input('\r'); t.advance(30); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 0);
+	});
+
+	test('typing while a command runs does not end or restart its spell', () => {
+		const t = make();
+		t.tracker.input('\r');
+		for (let i = 0; i < 8; i++) { t.advance(300); t.tracker.output(); }
+		t.tracker.input('y'); t.advance(20); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 1);
+	});
+
+	test('output long after the last keystroke still opens a spell', () => {
+		const t = make();
+		t.tracker.input('x');
+		t.advance(finishEchoMs + 10);
+		t.tracker.output(); t.advance(1000); t.tracker.output(); t.advance(1000); t.tracker.output();
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 1);
+	});
+
+	test('stop drops a spell in progress', () => {
+		const t = make();
+		t.tracker.output(); t.advance(2000); t.tracker.output();
+		t.tracker.stop();
+		assert.strictEqual(t.armed(), false);
+		t.advance(finishQuietMs);
+		assert.strictEqual(t.count(), 0);
 	});
 });

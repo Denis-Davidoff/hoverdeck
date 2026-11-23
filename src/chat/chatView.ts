@@ -68,7 +68,7 @@ import {
 } from './openrouterProtocol';
 import { bundledPin } from './agentBinary';
 import { TerminalSet, type TerminalStarter, type TerminalTab } from './terminalTab';
-import { AgentTypingGate, UnreadTracker } from './terminalControl';
+import { AgentTypingGate, UnreadTracker, FinishTracker } from './terminalControl';
 import { TerminalPins, isPinMode, pinChipId, terminalOfPinChip, watchRefusal, type PinInfo, type PinMode } from './terminalPins';
 import { isTerminalInsertKind, terminalInsertPayload, type TerminalInsertItem, type TerminalInsertKind } from './terminalInsert';
 import { TerminalRefusal, type TerminalAgentApi } from '../mcp/terminalTools';
@@ -878,7 +878,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		() => terminalLimit(),
 		message => this._postTerminal(message),
 		() => { this._post(); this._scheduleTerminalSave(); },
-		() => ({ gate: new AgentTypingGate(), unread: new UnreadTracker() }),
+		() => ({ gate: new AgentTypingGate(), unread: new UnreadTracker(), finish: new FinishTracker() }),
 	);
 	private _terminalHostInstance: TerminalHost | undefined;
 	/** A terminal was left (`_leaveTerminal`) and the state that says so has not been posted yet. */
@@ -5587,6 +5587,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				if (typeof message.notifyAway === 'boolean') { await notify.update('onlyWhenAway', message.notifyAway, vscode.ConfigurationTarget.Global); }
 				if (typeof message.githubRunNotify === 'boolean') { await notify.update('githubRun', message.githubRunNotify, vscode.ConfigurationTarget.Global); }
 				if (message.githubRun === 'none' || (typeof message.githubRun === 'string' && (chatSounds as readonly string[]).includes(message.githubRun))) { await config.update('githubRun', message.githubRun, vscode.ConfigurationTarget.Global); }
+				for (const key of ['terminal', 'ownTerminal'] as const) {
+					const value = message[key];
+					if (value === 'none' || (typeof value === 'string' && (chatSounds as readonly string[]).includes(value))) { await config.update(key, value, vscode.ConfigurationTarget.Global); }
+				}
 				if (typeof message.repeat === 'number' && Number.isFinite(message.repeat)) { await config.update('repeat', Math.round(Math.min(5, Math.max(1, message.repeat))), vscode.ConfigurationTarget.Global); }
 				if (typeof message.volume === 'number' && Number.isFinite(message.volume)) { await config.update('volume', Math.round(Math.min(200, Math.max(0, message.volume))), vscode.ConfigurationTarget.Global); }
 			} catch (error) {
@@ -9830,14 +9834,19 @@ function soundSettings(): ChatSoundSettings {
 		notify: vscode.workspace.getConfiguration('hoverdeck.chat.notifications').get<unknown>('enabled') !== false,
 		notifyAway: vscode.workspace.getConfiguration('hoverdeck.chat.notifications').get<unknown>('onlyWhenAway') !== false,
 		githubRun: githubRunSound(),
+		terminal: optionalSound('terminal', 'blip'),
+		ownTerminal: optionalSound('ownTerminal', 'droplet'),
 		githubRunNotify: vscode.workspace.getConfiguration('hoverdeck.chat.notifications').get<unknown>('githubRun') !== false,
 	};
 }
 
 /** `hoverdeck.chat.sound.githubRun`: a known sound, or `none`; anything else is the default. */
-function githubRunSound(): ChatSound | 'none' {
-	const value = vscode.workspace.getConfiguration('hoverdeck.chat.sound').get<unknown>('githubRun');
-	return value === 'none' || (typeof value === 'string' && (chatSounds as readonly string[]).includes(value)) ? value as ChatSound | 'none' : 'success';
+function githubRunSound(): ChatSound | 'none' { return optionalSound('githubRun', 'success'); }
+
+/** A `hoverdeck.chat.sound.<key>` that may be `none`: a known sound, or `none`; anything else is `fallback`. */
+function optionalSound(key: 'githubRun' | 'terminal' | 'ownTerminal', fallback: ChatSound | 'none'): ChatSound | 'none' {
+	const value = vscode.workspace.getConfiguration('hoverdeck.chat.sound').get<unknown>(key);
+	return value === 'none' || (typeof value === 'string' && (chatSounds as readonly string[]).includes(value)) ? value as ChatSound | 'none' : fallback;
 }
 
 /**

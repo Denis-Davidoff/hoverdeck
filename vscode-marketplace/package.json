@@ -1,8 +1,8 @@
 {
-	"name": "tab-browser-ultimate-promo",
-	"displayName": "AI Browser🏆 Claude & Codex & Gemini",
-	"description": "Embedded browser tab with AI capabilities, Claude, Codex and Gemini integration",
-	"version": "0.5.25",
+	"name": "hoverdeck-promo",
+	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
+	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals. This entry is the listing; the extension installs from Open VSX or as a VSIX.",
+	"version": "1.0.8",
 	"publisher": "DenysDavydov",
 	"license": "MIT",
 	"icon": "media/icon.png",
@@ -20,48 +20,39 @@
 	"main": "./extension.js",
 	"categories": [
 		"AI",
+		"Chat",
 		"Other"
 	],
 	"keywords": [
-		"browser",
-		"embedded browser",
-		"copilot browser",
-		"ai claude",
-		"ai codex",
-		"ai copilot",
-		"ai chatgpt",
-		"ai chat gpt",
-		"ai panel",
-		"browser panel",
-		"simple browser",
-		"tab browser",
-		"ai browser",
-		"chatgpt browser",
-		"claude browser",
-		"claude mcp",
-		"codex mcp",
-		"codex",
+		"ai",
+		"agent",
+		"ai agent",
+		"agent harness",
+		"chat",
 		"claude",
+		"claude code",
+		"codex",
 		"chatgpt",
-		"chat gpt",
-		"chat gpt mcp",
-		"codex browser",
 		"gemini",
 		"gemini cli",
-		"gemini mcp",
-		"ai chat browser",
-		"ai tab browser",
-		"frontend browser",
-		"frontend ai",
-		"frontend chatgpt",
-		"frontend claude",
-		"preview",
-		"webview",
-		"ai",
-		"assistant",
-		"devtools",
+		"opencode",
+		"pi",
+		"openrouter",
+		"ollama",
+		"lm studio",
+		"mcp",
+		"browser",
+		"embedded browser",
+		"ai browser",
+		"chrome",
+		"terminal",
+		"git",
+		"github",
+		"workflows",
 		"localhost",
-		"inspect element"
+		"inspect element",
+		"devtools",
+		"hoverdeck"
 	],
 	"activationEvents": [
 		"onStartupFinished"
@@ -69,46 +60,46 @@
 	"contributes": {
 		"commands": [
 			{
-				"command": "aiBrowser.promo.install",
+				"command": "hoverdeck.promo.install",
 				"title": "Install the Full Build…",
-				"category": "AI Browser"
+				"category": "HoverDeck"
 			},
 			{
-				"command": "aiBrowser.promo.getFullBuild",
+				"command": "hoverdeck.promo.getFullBuild",
 				"title": "Download the Full Build (VSIX)",
-				"category": "AI Browser"
+				"category": "HoverDeck"
 			},
 			{
-				"command": "aiBrowser.promo.openGuide",
+				"command": "hoverdeck.promo.openGuide",
 				"title": "Open the Guide",
-				"category": "AI Browser"
+				"category": "HoverDeck"
 			},
 			{
-				"command": "aiBrowser.promo.checkForUpdates",
+				"command": "hoverdeck.promo.checkForUpdates",
 				"title": "Check for Updates",
-				"category": "AI Browser"
+				"category": "HoverDeck"
 			}
 		],
 		"menus": {
 			"commandPalette": [
 				{
-					"command": "aiBrowser.promo.install",
-					"when": "!aiBrowser.fullBuildInstalled"
+					"command": "hoverdeck.promo.install",
+					"when": "!hoverdeck.fullBuildInstalled"
 				},
 				{
-					"command": "aiBrowser.promo.getFullBuild",
-					"when": "!aiBrowser.fullBuildInstalled"
+					"command": "hoverdeck.promo.getFullBuild",
+					"when": "!hoverdeck.fullBuildInstalled"
 				},
 				{
-					"command": "aiBrowser.promo.openGuide",
-					"when": "!aiBrowser.fullBuildInstalled"
+					"command": "hoverdeck.promo.openGuide",
+					"when": "!hoverdeck.fullBuildInstalled"
 				}
 			]
 		}
 	},
 	"scripts": {
 		"prepare-package": "node ./scripts/prepare.mjs",
-		"package": "npm run prepare-package && ../node_modules/.bin/vsce package --no-dependencies --out tab-browser-ultimate-promo.vsix",
-		"publish": "npm run package && ../node_modules/.bin/vsce publish --packagePath tab-browser-ultimate-promo.vsix"
+		"package": "npm run prepare-package && ../node_modules/.bin/vsce package --no-dependencies --out hoverdeck-promo.vsix",
+		"publish": "npm run package && ../node_modules/.bin/vsce publish --packagePath hoverdeck-promo.vsix"
 	}
 }

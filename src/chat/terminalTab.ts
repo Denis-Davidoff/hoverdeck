@@ -69,9 +69,20 @@ export interface TerminalUnread {
 	clear(): boolean;
 }
 
+/** The slice of `FinishTracker` (`terminalControl.ts`) a tab uses: when a busy spell has ended. */
+export interface TerminalFinish {
+	onFinish(listener: (() => void) | undefined): void;
+	started(): void;
+	input(data: string): void;
+	output(): void;
+	stop(): void;
+}
+
 export interface TerminalControls {
 	readonly gate: TerminalGate;
 	readonly unread: TerminalUnread;
+	/** Absent (tests, `closedControls`): no finish is ever reported. */
+	readonly finish?: TerminalFinish;
 }
 
 /**
@@ -182,6 +193,7 @@ export class TerminalTab {
 	/** Who may type here: the user's typing keeps the agent out for a moment, and the user can pause the agent altogether. */
 	private readonly _gate: TerminalGate;
 	private readonly _unread: TerminalUnread;
+	private readonly _finish: TerminalFinish | undefined;
 	private _isFront: () => boolean;
 	private readonly _now: () => number;
 	private _activeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -192,6 +204,9 @@ export class TerminalTab {
 		const controls = options.controls ?? closedControls();
 		this._gate = controls.gate;
 		this._unread = controls.unread;
+		this._finish = controls.finish;
+		// The finish sound: the view decides whether it plays (tab out of sight, setting on).
+		this._finish?.onFinish(() => { if (!this._disposed) { this._post({ type: 'terminalFinished', id: this.id }); } });
 		this._isFront = options.isFront ?? (() => false);
 		this._history = options.history ?? '';
 		this._remote = options.remote === true;
@@ -252,6 +267,7 @@ export class TerminalTab {
 		const generation = ++this._generation;
 		this._status = 'running';
 		this._exitCode = undefined;
+		this._finish?.started();
 		this._inflight = 0;
 		this._owed = 0;
 		for (const consumer of this._consumers.values()) { consumer.outstanding = 0; }
@@ -331,6 +347,7 @@ export class TerminalTab {
 	public remoteInput(data: string): void {
 		if (!data || data.length > terminalInputLimit || !this.running) { return; }
 		this._gate.userInput();
+		this._finish?.input(data);
 		this._session?.write(data);
 	}
 
@@ -411,6 +428,7 @@ export class TerminalTab {
 	public input(data: unknown): void {
 		if (typeof data !== 'string' || !data || data.length > terminalInputLimit || !this.running) { return; }
 		this._gate.userInput();
+		this._finish?.input(data);
 		this._session?.write(data);
 		for (const listener of [...this._editorInput]) { listener(data); }
 	}
@@ -430,6 +448,7 @@ export class TerminalTab {
 		if (!data || data.length > terminalInputLimit) {
 			return { ok: false, reason: 'paused', message: 'There is nothing to type, or it is too long.' };
 		}
+		this._finish?.input(data);
 		this._session?.write(data);
 		this._agentWrites++;
 		this._gate.agentTyped();
@@ -487,12 +506,15 @@ export class TerminalTab {
 		this._attached = false;
 		this._consumers.clear();
 		this._editorInput.clear();
+		this._finish?.stop();
+		this._finish?.onFinish(undefined);
 		this._stop();
 	}
 
 	private _data(chunk: string, seq: number): void {
 		// Output a quiet terminal gives while another tab is in front: the strip marks it.
 		if (this._unread.output(this._isFront())) { this._changed(); }
+		this._finish?.output();
 		this._owed += chunk.length;
 		if (this._attached) {
 			this._inflight += chunk.length;
@@ -521,6 +543,7 @@ export class TerminalTab {
 		if (this._status === 'exited') { return; }
 		this._status = 'exited';
 		this._exitCode = code;
+		this._finish?.stop();
 		this._release();
 		this._runCleanup();
 		if (this._attached) {

@@ -61,8 +61,14 @@ poll that old repository for updates and see no later release.
   See [HoverDeck beside AI Browser](#hoverdeck-beside-ai-browser-one-toolbar-button-no-status-bar-at-all-a-manager-in-chat-settings).
 - **`npm run package`** writes `hoverdeck.vsix`; `npm run publish:ovsx` packages and publishes
   it; `check-manifest` also fails on any `aiBrowser.` id left in the manifest. The per-agent
-  listings (`npm run package:listings`) are unchanged. `vscode-marketplace/` is AI Browser's
-  Marketplace stub and was left as it was.
+  listings (`npm run package:listings`) are unchanged. `vscode-marketplace/` is **HoverDeck's**
+  Marketplace stub since 2026-11-23 — see
+  [The Marketplace build](#the-marketplace-build-is-a-second-stubbed-extension-in-vscode-marketplace).
+  AI Browser's stub (`DenysDavydov.tab-browser-ultimate-promo`, published 0.5.25) moved to the
+  frozen repository (`~/dev/vs-code-tab-browser-ultimate/vscode-marketplace`, identical files) and
+  is published from there only; its links point at that repository. The split had rewritten them
+  to `hoverdeck` once, which broke its download and made its fallback read HoverDeck's version
+  as AI Browser's.
 
 **What differs from upstream `simple-browser`**, in one list, because the README used to carry it
 and nothing else here states the delta as a whole:
@@ -9177,6 +9183,17 @@ speaker button left of the C and U meters that switches between sound and silenc
 - **Repeat** (`aiBrowser.chat.sound.repeat`, 1–5): the sound is scheduled that many times back to back, each copy after the previous one's last note plus 0.15 s. Per device on Chrome and the website like the rest.
 - **Active chat** (`aiBrowser.chat.sound.activeChat`, default off): a selected, visible conversation in the active window finishes silently unless "Play a sound for the active chat" is checked. VS Code uses `window.state.focused`, published as editor-only `windowFocused` and refreshed on window-state changes, so focusing another workbench control does not make a visible chat sound. Chrome and the website use their own `document.hasFocus()`. Background conversations, inactive windows, hidden pages and conversations behind a terminal still sound. Applies to finish sounds only: previews and system notifications keep their own controls. Chrome and the website can override this per device in `aiBrowser.chat.deviceSound`.
 - **A suspended `AudioContext` plays nothing**: one created without a user gesture (the first finish arriving while the window is in the background) starts `suspended`, and notes scheduled before `resume()` lands are in the past. `playChatSound` schedules only once the context runs, and `unlockChatSound` starts it on the view's first press or key.
+- **Terminal sounds** (asked for): `hoverdeck.chat.sound.terminal` (default `blip`) for the strip's terminal tabs and
+  `hoverdeck.chat.sound.ownTerminal` (default `droplet`) for a conversation's own terminal (the composer's Terminal tab),
+  each a sound or `none` — Chat Settings → Sound → Terminals, editor only. **When work ended is a heuristic**
+  (`FinishTracker` in `terminalControl.ts`, leaf, under test; no shell integration is injected): a busy spell opens at an
+  Enter (user, agent or remote viewer) or at output after quiet, and ends after `finishQuietMs` (2.5 s) of no output; a spell
+  of at least `finishMinBusyMs` (1.5 s) posts `terminalFinished` straight to the view (`_postTerminal`); output in the first
+  `finishStartGraceMs` (4 s) after a (re)start opens nothing, nor does output within `finishEchoMs` (1 s) of a keystroke
+  without an Enter — its echo: typing a command slowly is not work, nor is a website viewer typing. Known miss: a command silent for longer than 2.5 s and then
+  printing only at its end reads as two short spells. The view (`terminalFinishedSound`) plays only while that terminal is
+  out of sight — not in front, the view hidden, or the window not focused (`windowFocused`, as for chats). The own terminal
+  is also silenced by the speaker button (`soundOn()`); a strip terminal is not. Volume from `sound.volume`, played once.
 - Volume goes to 200: the old 100 is kept as is, above it is louder; a `DynamicsCompressor` limits the sum so
   loud chords do not clip. Fifty sounds (`chatSounds`, the manifest's `enum` and `chatSoundLabels` list them
   alike); a note may glide (`to`).
@@ -12137,6 +12154,20 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
 587. **An inline badge as plain inline spans in wrapping text** → it broke between its icon slot and its label, the
      icon at the end of one line and the label on the next. A badge outside the box is one `inline-flex` piece, one
      line tall, aligned `top`.
+588. **Writing the message box with `input.value =` or `setRangeText`** → both clear the
+     textarea's undo history, so a badge that arrived after a file paste (and the paste's own
+     text) could not be taken back with ⌘Z. Changes the user should be able to undo go through
+     `replaceInputUndoably` / `insertIntoInput` (`execCommand('insertText')` over the part that
+     differs), falling back to an assignment only when the box is not focused or mid-composition.
+     Undoing the token then removes the attachment, as deleting it by hand does.
+589. **A write from inside the `input` event of an editing command** → `execCommand` fires the
+     box's `input` event synchronously, and Chromium refuses an `execCommand` nested in it
+     (measured: the inner call returns `false`). The attachment sync wrote from there, fell back to
+     an assignment, and the outer write put its own value back over it: a pasted badge lost its
+     token and its chip was removed. `replaceInputUndoably` sets `inputWriting` while its command
+     runs; a `quiet` write (`setInputText`) skips the box's listeners as a plain assignment did, and
+     a `deferred` one (`insertIntoInput`, the user's paste) runs the owed sync after the command.
+     Once a command ran the box holds the target value, so no caller inserts a second time.
 
 ## Special cases and non-obvious decisions
 
@@ -12896,6 +12927,20 @@ published on its own. It exists because the Marketplace is where people look and
 cannot live there, so what goes up is the **listing** — readme, screenshots, the video slot —
 plus the update watch below. [vscode-marketplace/extension.js](vscode-marketplace/extension.js)
 is the entire implementation.
+
+**HoverDeck's stub (2026-11-23), and how it differs from what the rest of this section
+describes.** The text below is the history of AI Browser's stub, which now lives in the frozen
+repository. HoverDeck's is `DenysDavydov.hoverdeck-promo`, ids `hoverdeck.promo.*`, context key
+`hoverdeck.fullBuildInstalled`, watching `DenysDavydov.hoverdeck` on Open VSX
+(`open-vsx.org/api/DenysDavydov/hoverdeck`) with `hoverdeck/main/package.json` and
+`hoverdeck.vsix` as the fallback. It keeps the rules (separate id, version shape and download
+validation, status bar instead of toasts, welcome 10 s after startup once per listing version)
+and drops two things on purpose: **no background update watch** — every HoverDeck release
+announces its own (`src/setup/updateCheck.ts`), so the network is asked only when the dialog
+opens — and **no status bar item once HoverDeck is installed**, since HoverDeck keeps nothing in
+the status bar. `Check for Updates` opens the same dialog. Verified against a stubbed `vscode`:
+not installed (button, welcome, dialog with three buttons), installed and behind (no button,
+dialog says an update is out), install during the session (button hides, key set).
 
 **Its id is its own**, `DenysDavydov.tab-browser-ultimate-promo`, and the whole design follows
 from that. The two are unrelated extensions to VS Code: nothing updates across them, and the

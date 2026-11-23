@@ -26,9 +26,10 @@ function sandbox(value: string, caret: number) {
 		pendingAttachmentPastes: new Map(),
 		isPinChip: (chip: { terminalId?: string }) => !!chip.terminalId,
 		post: (message: unknown) => posted.push(message),
+		document: { activeElement: undefined }, composingInput: false, inputWriting: undefined, inputSyncOwed: false,
 		rememberAttachmentCaret() {}, saveDraft() {}, autosize() {}, renderSend() {}, paintInput() {},
 	};
-	const code = transpileModule([pattern, ...['attachmentToken', 'draftChips', 'tokensIn', 'spacedToken', 'setInputText', 'syncAttachmentTokens'].map(lift),
+	const code = transpileModule([pattern, ...['attachmentToken', 'draftChips', 'tokensIn', 'spacedToken', 'setInputText', 'replaceInputUndoably', 'syncAttachmentTokens'].map(lift),
 		'globalThis.sync = syncAttachmentTokens;'].join('\n'), {
 		compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 },
 	}).outputText;

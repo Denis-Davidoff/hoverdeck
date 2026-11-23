@@ -471,6 +471,32 @@ function soundOnFinish(s: ChatViewState): void {
 	}
 	if (snd.notify) { notifyFinished(s, finished); }
 }
+/**
+ * Work in a terminal ended (`terminalFinished`, the host's `FinishTracker`): its sound, only while
+ * that terminal is out of sight — another tab in front, the view hidden, or the window not focused.
+ * A strip terminal follows `hoverdeck.chat.sound.terminal` alone; a conversation's own terminal
+ * (the composer's Terminal tab) follows `ownTerminal` and the speaker button as well (asked for).
+ */
+function terminalFinishedSound(id: string): void {
+	const s = state;
+	if (!s || !completionAlertsEnabled(s)) { return; }
+	const snd = effectiveSound(s);
+	if (!snd) { return; }
+	const own = composerTerminalIds.has(id);
+	const sound = own ? snd.ownTerminal : snd.terminal;
+	if (!sound || sound === 'none' || !Object.hasOwn(chatSoundLabels, sound)) { return; }
+	if (own && !soundOn()) { return; }
+	const windowFocused = remoteSurface(s) ? document.hasFocus() : (s.windowFocused ?? document.hasFocus());
+	const onScreen = (node: HTMLElement): boolean => {
+		const check = (node as HTMLElement & { checkVisibility?: (o?: { visibilityProperty?: boolean }) => boolean }).checkVisibility;
+		return check ? check.call(node, { visibilityProperty: true }) : node.getClientRects().length > 0;
+	};
+	const shown = own
+		? composerTerminalShown() && frontComposerTerminal(s)?.id === id && onScreen(composerTerminalPanel)
+		: visibleTerminalFront(s) === id;
+	if (shown && windowFocused && !document.hidden) { return; }
+	playChatSound(sound, snd.volume, 1);
+}
 /** The agent signal ids seen, per tab; seeded by the first state so a reload replays nothing. */
 let signalsSeen: Map<string, number> | undefined;
 /**
@@ -4675,6 +4701,9 @@ vscode.onMessage(message => {
    renderComposerGithub();
    return;
   }
+  case 'terminalFinished':
+   terminalFinishedSound(message.id);
+   return;
   case 'githubRunEnded': {
    githubWatched.delete(message.key);
    const snd = effectiveSound();
@@ -9826,14 +9855,84 @@ function tokensIn(text: string): { reference: string; label: string; start: numb
 	return [...text.matchAll(attachmentTokenPattern)].map(m => ({ reference: `@${m[1]}`, label: m[2], start: m.index!, end: m.index! + m[0].length, gap: m[0].charAt(m[1].length + 2) }));
 }
 
-function setInputText(value: string, caret: number): void {
-	input.value = value;
+function setInputText(value: string, caret: number, undoable = false): void {
+	// Programmatic: the box's own `input` listeners stand aside, as they did for a plain assignment.
+	if (!undoable || !replaceInputUndoably(value, 'quiet')) { input.value = value; }
 	input.setSelectionRange(caret, caret);
 	rememberAttachmentCaret();
 	saveDraft();
 	autosize();
 	renderSend();
 	paintInput();
+}
+
+/** Puts text over the box's selection as typing would, so ⌘Z takes it back; fires `input` either way. */
+function insertIntoInput(text: string): void {
+	const start = input.selectionStart, end = input.selectionEnd;
+	const value = input.value.slice(0, start) + text + input.value.slice(end);
+	if (!replaceInputUndoably(value, 'deferred')) {
+		input.setRangeText(text, start, end, 'end');
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		return;
+	}
+	input.setSelectionRange(start + text.length, start + text.length);
+	// The attachment sync the `input` event would have run, now that no editing command is under way.
+	if (inputSyncOwed) {
+		inputSyncOwed = false;
+		settleRecall();
+		if (state) { syncAttachmentTokens(state); }
+	}
+}
+
+let composingInput = false;
+input.addEventListener('compositionstart', () => { composingInput = true; });
+input.addEventListener('compositionend', () => { composingInput = false; });
+
+/**
+ * Set while `replaceInputUndoably` runs an editing command. That command fires the box's `input`
+ * event synchronously, and Chromium refuses an `execCommand` nested inside it (it returns false),
+ * so a listener that wrote the box from there fell back to an assignment the outer write then
+ * overwrote — a pasted attachment's token went, and its chip was removed. `quiet` (a programmatic
+ * write) skips the box's listeners, as a plain assignment did; `deferred` (the user's paste) owes
+ * the attachment sync, which `insertIntoInput` runs once the command is over.
+ */
+let inputWriting: 'quiet' | 'deferred' | undefined;
+let inputSyncOwed = false;
+
+/**
+ * Turns the box's text into `value` through the editing commands, so ⌘Z takes the change back.
+ * Assigning `input.value` (or `setRangeText`) clears the textarea's undo history instead: a badge
+ * that arrived after a paste could not be undone. Only the part that differs is replaced. Returns
+ * false only where the commands cannot act (the box is not focused, a composition is open, or a
+ * command is already running), and the caller then assigns the value. Once a command ran, the box
+ * holds `value` whatever happened: a caller never inserts a second time on top of it.
+ */
+function replaceInputUndoably(value: string, mode: 'quiet' | 'deferred'): boolean {
+	const old = input.value;
+	if (old === value) { return true; }
+	if (document.activeElement !== input || composingInput || inputWriting) { return false; }
+	let start = 0;
+	const limit = Math.min(old.length, value.length);
+	while (start < limit && old.charCodeAt(start) === value.charCodeAt(start)) { start++; }
+	let tail = 0;
+	while (tail < limit - start && old.charCodeAt(old.length - 1 - tail) === value.charCodeAt(value.length - 1 - tail)) { tail++; }
+	const text = value.slice(start, value.length - tail);
+	const selection = [input.selectionStart, input.selectionEnd] as const;
+	input.setSelectionRange(start, old.length - tail);
+	inputWriting = mode;
+	let done: boolean;
+	try {
+		done = text ? document.execCommand('insertText', false, text) : document.execCommand('delete');
+	} finally {
+		inputWriting = undefined;
+	}
+	if (!done) {
+		input.setSelectionRange(selection[0], selection[1]);
+		inputSyncOwed = false;
+		return false;
+	}
+	if (input.value !== value) { input.value = value; }
+	return true;
 }
 
 /**
@@ -9954,14 +10053,19 @@ function syncAttachmentTokens(s: ChatViewState): void {
 		known.add(chip.id);
 		changed = true;
 	}
-	if (changed) { setInputText(text, caret); }
+	if (changed) { setInputText(text, caret, true); }
 	// A placeholder whose token has gone — taken over by its chip, or deleted — draws nothing any more.
 	forgetPreviews(entry => entry.chat === s.chatId && !input.value.includes(entry.token));
 	sendWhenSettled();
 }
 
 // An edit of a recalled message makes it the draft: its badges are made then, before the sync.
-input.addEventListener('input', () => { settleRecall(); if (state) { syncAttachmentTokens(state); } });
+input.addEventListener('input', () => {
+	// An editing command of ours is running: a write from here would be refused (`inputWriting`).
+	if (inputWriting) { if (inputWriting === 'deferred') { inputSyncOwed = true; } return; }
+	settleRecall();
+	if (state) { syncAttachmentTokens(state); }
+});
 
 /**
  * A token put into text: a space before it only when it would otherwise touch the word before
@@ -10021,9 +10125,8 @@ function pasteAttachmentTokens(event: Pick<ClipboardEvent, 'clipboardData' | 'pr
 	// A badge at either edge of the paste is spaced off its neighbours as an inserted one is.
 	const before = input.value.slice(0, input.selectionStart), after = input.value.slice(input.selectionEnd);
 	const spaced = (text.startsWith('[') && before && !/\s$/.test(before) ? ' ' : '') + text + (text.endsWith(']') && after && !/^\s/.test(after) ? ' ' : '');
-	input.setRangeText(spaced, input.selectionStart, input.selectionEnd, 'end');
+	insertIntoInput(spaced);
 	rememberAttachmentCaret();
-	input.dispatchEvent(new Event('input', { bubbles: true }));
 	return true;
 }
 
@@ -10048,7 +10151,7 @@ function pastedAttachments(results: readonly { readonly token: string; readonly 
 		changed = true;
 	}
 	if (changed) {
-		if (active) { setInputText(text, caret); }
+		if (active) { setInputText(text, caret, true); }
 		else { drafts[chatId] = text; saveDraft(); }
 	}
 	if (!active) { forgetPreviews(entry => entry.chat === chatId && !text.includes(entry.token)); }
@@ -11212,10 +11315,7 @@ input.addEventListener('paste', event => {
 	const tabId = state.activeTab;
 	const chatId = state.chatId;
 	const text = event.clipboardData.getData('text/plain');
-	if (text) {
-		input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
-		input.dispatchEvent(new Event('input', { bubbles: true }));
-	}
+	if (text) { insertIntoInput(text); }
 	pendingPasteCount += files.length;
 	pasteStatus.hidden = false;
 	pasteStatus.textContent = 'Adding clipboard files…';
@@ -11252,6 +11352,8 @@ input.addEventListener('paste', event => {
 });
 
 input.addEventListener('input', () => {
+	// A programmatic write (`setInputText`) is not the user's edit: it moves no history walk and opens no palette.
+	if (inputWriting === 'quiet') { return; }
 	historyAt = inputHistory.length;
 	fromHistory &&= input.value !== '';
 	saveDraft();
@@ -17266,6 +17368,20 @@ function createSoundSettings(): HTMLElement {
 	const playRun = () => { if (runChoice.value !== 'none') { playChatSound(runChoice.value as ChatSound, Number(volume.value), 1); } };
 	runChoice.addEventListener('change', () => { if (!remote) { post({ type: 'soundSettings', action: 'set', githubRun: runChoice.value as ChatSound | 'none' }); } playRun(); });
 	runTest.addEventListener('click', playRun);
+	// Terminals: a sound when work ends out of sight, one for the strip's tabs and one for a chat's own terminal (asked for).
+	const terminalChoice = (value: ChatSound | 'none', label: string, key: 'terminal' | 'ownTerminal'): [HTMLSelectElement, HTMLButtonElement] => {
+		const select = el('select'); select.dataset.appearance = 'sound'; select.setAttribute('aria-label', label);
+		{ const o = el('option', { text: 'No sound' }); o.value = 'none'; select.append(o); }
+		for (const [k, text] of Object.entries(chatSoundLabels)) { const o = el('option', { text }); o.value = k; select.append(o); }
+		select.value = value;
+		const test = button([icon('play'), 'Test'], { class: 'ghost' });
+		const playIt = () => { if (select.value !== 'none') { playChatSound(select.value as ChatSound, Number(volume.value), 1); } };
+		select.addEventListener('change', () => { if (!remote) { post({ type: 'soundSettings', action: 'set', [key]: select.value as ChatSound | 'none' }); } playIt(); });
+		test.addEventListener('click', playIt);
+		return [select, test];
+	};
+	const tabTerminal = terminalChoice(current.terminal ?? 'none', 'Terminal tab sound', 'terminal');
+	const ownTerminal = terminalChoice(current.ownTerminal ?? 'none', 'Own terminal sound', 'ownTerminal');
 	const runNotify = el('input'); runNotify.type = 'checkbox'; runNotify.checked = current.githubRunNotify !== false;
 	runNotify.addEventListener('change', () => { if (!remote) { post({ type: 'soundSettings', action: 'set', githubRunNotify: runNotify.checked }); } });
 	const awayRow = settingsRow('eye-closed', 'Only when the window is not focused', away);
@@ -17284,6 +17400,9 @@ function createSoundSettings(): HTMLElement {
 		...(remote ? [] : settingsCard('GitHub Actions',
 			settingsRow('github-action', 'Sound when a watched run ends', [runChoice, runTest], 'For runs you ring the bell for in the GitHub tab. Uses the volume above.'),
 			settingsRow('bell-dot', 'System notification when the run ends', runNotify, 'Shown whether or not the window is focused.'))),
+		...(remote ? [] : settingsCard('Terminals',
+			settingsRow('terminal', 'Sound when a terminal tab finishes', tabTerminal, 'Plays when output stops after a busy spell, only while that tab is not in front or the window is not focused. Choose "No sound" to turn it off.'),
+			settingsRow('terminal-bash', 'Sound when the chat’s own terminal finishes', ownTerminal, 'For the Terminal tab under the message box. The same rule, and the speaker button beside the usage meter silences it too.'))),
 		el('p', { class: 'feature-settings-note', text: remote ? 'Stored on this device for this browser only. What is not changed here follows the settings in VS Code.' : 'Stored in VS Code settings (hoverdeck.chat.sound.*, hoverdeck.chat.notifications.*) for your user. Chrome and the website follow them unless changed there.' }));
 	return content;
 }

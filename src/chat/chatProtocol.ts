@@ -1055,6 +1055,10 @@ export interface ChatSoundSettings {
 	readonly githubRun?: ChatSound | 'none';
 	/** `hoverdeck.chat.notifications.githubRun`: a system notification when a watched run ends. Absent: true. */
 	readonly githubRunNotify?: boolean;
+	/** `hoverdeck.chat.sound.terminal`: when work in a terminal tab of the strip ends out of sight, or `none`. Absent: `none` (older hosts). */
+	readonly terminal?: ChatSound | 'none';
+	/** `hoverdeck.chat.sound.ownTerminal`: the same for a conversation's own terminal (the composer's Terminal tab); also silenced by the speaker button. Absent: `none`. */
+	readonly ownTerminal?: ChatSound | 'none';
 }
 
 export type ChatTabStatus = 'waiting' | 'working' | 'unread' | 'failed' | 'read';
@@ -1139,6 +1143,8 @@ export type HostToView =
 	/** The answer to `terminalAttach`: the screen's tail so far (`seq` of its last byte), then live `terminalData` follows. */
 	| { readonly type: 'terminalReplay'; readonly id: string; readonly seq: number; readonly data: string }
 	| { readonly type: 'terminalExit'; readonly id: string; readonly code?: number }
+	/** A busy spell in this terminal ended (`FinishTracker`): the view plays the terminal sound if the tab is out of sight. */
+	| { readonly type: 'terminalFinished'; readonly id: string }
 	| { readonly type: 'terminalSettings'; readonly settings: TerminalSettings }
 	/** The answer to `terminalPasteRequest`: the clipboard's text, to be pasted into that terminal. */
 	| { readonly type: 'terminalPaste'; readonly id: string; readonly text: string }
@@ -1242,7 +1248,7 @@ export type ViewToHost =
 	| { readonly type: 'temporaryStorage'; readonly action: 'refresh' | 'all' | 'project'; readonly project?: string }
 	/** The Remote terminals section: `load`, or `set` one of the three user settings (applies at once). */
 	| { readonly type: 'soundSettings'; readonly action: 'load' }
-	| { readonly type: 'soundSettings'; readonly action: 'set'; readonly enabled?: boolean; readonly activeChat?: boolean; readonly sound?: ChatSound; readonly volume?: number; readonly repeat?: number; readonly notify?: boolean; readonly notifyAway?: boolean; readonly githubRun?: ChatSound | 'none'; readonly githubRunNotify?: boolean }
+	| { readonly type: 'soundSettings'; readonly action: 'set'; readonly enabled?: boolean; readonly activeChat?: boolean; readonly sound?: ChatSound; readonly volume?: number; readonly repeat?: number; readonly notify?: boolean; readonly notifyAway?: boolean; readonly githubRun?: ChatSound | 'none'; readonly githubRunNotify?: boolean; readonly terminal?: ChatSound | 'none'; readonly ownTerminal?: ChatSound | 'none' }
 	/** An agent finished: the host shows it as a system notification (editor only; Chrome and the website use the page's own). */
 	| { readonly type: 'osNotify'; readonly title: string; readonly text: string }
 	/** The empty message box asks whether the clipboard holds text (`peek`), or for that text (`paste`). Editor only. */
