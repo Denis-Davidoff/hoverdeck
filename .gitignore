@@ -49,3 +49,10 @@ media/recording.js.map
 
 # Per-agent HoverDeck listings, built by scripts/package-listings.mjs
 listings/dist/
+
+# HoverDeck desktop (desktop/): build output, the stylesheet extracted from
+# dockview-core at build time, smoke screenshots
+desktop/out/
+desktop/dist/
+desktop/src/renderer/src/vendor/
+desktop/*.png

@@ -1,0 +1,106 @@
+:root {
+	color-scheme: light dark;
+	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+	font-size: 13px;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+	background: Canvas;
+	color: CanvasText;
+}
+
+/* The window's handle: dragged by any part that is not a control. 40px, as main places the page. */
+.mini-bar {
+	box-sizing: border-box;
+	height: 40px;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 0 8px;
+	-webkit-app-region: drag;
+	user-select: none;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+/* After the macOS window buttons. */
+body.platform-darwin .mini-bar {
+	padding-left: 80px;
+}
+
+.mini-button,
+.mini-to-tab,
+.mini-address {
+	-webkit-app-region: no-drag;
+}
+
+.mini-button {
+	display: grid;
+	place-items: center;
+	flex: 0 0 auto;
+	width: 28px;
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: color-mix(in srgb, CanvasText 70%, transparent);
+	cursor: pointer;
+}
+
+.mini-button:hover:not(:disabled) {
+	background: color-mix(in srgb, CanvasText 9%, transparent);
+	color: CanvasText;
+}
+
+.mini-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.mini-address {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 26px;
+	margin: 0 4px;
+	padding: 0 10px;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+	color: inherit;
+	font: inherit;
+	outline: none;
+}
+
+.mini-address:focus {
+	border-color: Highlight;
+	background: Canvas;
+}
+
+.mini-to-tab {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	flex: 0 0 auto;
+	height: 26px;
+	padding: 0 10px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	border-radius: 6px;
+	background: none;
+	color: CanvasText;
+	font: inherit;
+	cursor: pointer;
+}
+
+.mini-to-tab:hover {
+	background: color-mix(in srgb, CanvasText 9%, transparent);
+}
+
+.mini-button:focus-visible,
+.mini-to-tab:focus-visible {
+	outline: 1px solid Highlight;
+	outline-offset: -1px;
+}

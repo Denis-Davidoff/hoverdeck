@@ -1,0 +1,61 @@
+{
+	"name": "hoverdeck-desktop",
+	"productName": "HoverDeck",
+	"version": "0.1.0",
+	"private": true,
+	"description": "HoverDeck as a standalone Electron application",
+	"main": "./out/main/index.js",
+	"license": "MIT",
+	"scripts": {
+		"predev": "node scripts/vendor-dockview-css.mjs && node scripts/prepare-node-pty.mjs",
+		"dev": "electron-vite dev",
+		"prebuild": "node scripts/vendor-dockview-css.mjs && node scripts/prepare-node-pty.mjs",
+		"build": "electron-vite build",
+		"start": "electron-vite preview",
+		"typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+		"smoke": "node scripts/smoke.mjs",
+		"bundle:dev": "npm run build && node scripts/dev-bundle.mjs",
+		"check:browser": "node scripts/check-browser.mjs",
+		"check:extras": "node scripts/check-browser-extras.mjs",
+		"check:devtools": "node scripts/check-devtools.mjs",
+		"check:overlays": "node scripts/check-overlays.mjs",
+		"check:terminal": "node scripts/check-terminal.mjs",
+		"check": "npm run build && npm run check:browser -- /tmp && npm run check:extras && npm run check:devtools -- /tmp && npm run check:overlays -- /tmp && npm run check:terminal -- /tmp && npm run check:workspace -- /tmp && npm run check:editor -- /tmp && npm run check:viewers -- /tmp && npm run check:sidebar -- /tmp && npm run check:chat && npm run check:fullscreen",
+		"check:workspace": "node scripts/check-workspace.mjs",
+		"check:editor": "node scripts/check-editor.mjs",
+		"check:viewers": "node scripts/check-viewers.mjs",
+		"check:sidebar": "node scripts/check-sidebar.mjs",
+		"check:chat": "node scripts/check-chat.mjs",
+		"check:fullscreen": "node scripts/check-fullscreen.mjs",
+		"test": "node --test \"src/**/*.test.ts\""
+	},
+	"devDependencies": {
+		"@types/markdown-it": "^14.2.0",
+		"@types/node": "^24.19.2",
+		"electron": "^45.4.1",
+		"electron-vite": "^6.0.0",
+		"typescript": "^5.9.3",
+		"vite": "^8.3.8"
+	},
+	"dependencies": {
+		"@vscode/codicons": "^0.0.46-24",
+		"@xterm/addon-fit": "^0.11.0",
+		"@xterm/addon-web-links": "^0.12.0",
+		"@xterm/headless": "6.0.0",
+		"@xterm/xterm": "^6.0.0",
+		"dockview-core": "^8.9.1",
+		"dompurify": "^3.5.0",
+		"iconv-lite": "^0.7.3",
+		"jsonc-parser": "^3.3.1",
+		"markdown-it": "^15.0.3",
+		"monaco-editor": "^0.58.0",
+		"node-pty": "^1.1.0",
+		"shiki": "^4.6.0",
+		"vscode-uri": "^3.2.0",
+		"xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+	},
+	"allowScripts": {
+		"fsevents": false,
+		"node-pty@1.1.0": true
+	}
+}

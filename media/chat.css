@@ -5274,7 +5274,27 @@ body.vscode-light .pending-badge,
 	color: var(--fg-3);
 	font-size: 11px;
 }
-.workdir-status .workdir-button { flex: none; margin-left: 2px; }
+/* The folder icon and the path open one popup: one control, one hover (asked for). */
+.workdir-picker {
+	display: flex;
+	align-items: center;
+	flex: 0 1 auto;
+	min-width: 0;
+	padding-right: 4px;
+	border-radius: 999px;
+	cursor: pointer;
+	transition: background .12s, color .12s;
+}
+.workdir-picker:hover,
+.workdir-picker:has(> .workdir-button.active) {
+	background: var(--vscode-toolbar-hoverBackground, var(--soft-2));
+	color: var(--fg);
+}
+.workdir-picker:hover .workdir-button .codicon,
+.workdir-picker:has(> .workdir-button.active) .workdir-button .codicon { color: var(--fg); }
+.workdir-picker > .workdir-button:hover:not(:disabled),
+.workdir-picker > .workdir-button.active { background: transparent; }
+.workdir-status .workdir-button { flex: none; }
 .workdir-summary {
 	display: flex;
 	align-items: center;
@@ -5289,7 +5309,6 @@ body.vscode-light .pending-badge,
 	text-align: left;
 	cursor: pointer;
 }
-.workdir-summary:hover { color: var(--fg); }
 .workdir-summary:focus-visible { border-radius: 4px; }
 .workdir-mode { flex: none; font-weight: 600; }
 .workdir-location { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

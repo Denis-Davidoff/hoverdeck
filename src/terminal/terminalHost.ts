@@ -163,6 +163,21 @@ export const defaultLoader: PtyLoader = () => {
 
 const availabilityCache = new Map<string, TerminalAvailability>();
 
+/**
+ * The backend a host supplies when no node-pty is staged beside this module: the HoverDeck desktop app runs this
+ * file from its own bundle (`desktop/out/main`), where `vendor/node-pty` does not exist and `node_modules` does.
+ * Unset in the extension, which keeps its staged copy and its platform rules.
+ */
+let hostLoader: PtyLoader | undefined;
+let hostScreens: ScreenFactory | undefined;
+
+/** For a host bundling this module (HoverDeck desktop): what `new TerminalHost()` and `terminalAvailability()` use. */
+export function setTerminalHostDefaults(o: { loader: PtyLoader; screens?: ScreenFactory }): void {
+	hostLoader = o.loader;
+	hostScreens = o.screens;
+	availabilityCache.clear();
+}
+
 /** Forgets the cached answers (a test, or a build that has just been staged). */
 export function resetTerminalAvailability(): void {
 	availabilityCache.clear();
@@ -181,7 +196,7 @@ export function terminalAvailability(platform: NodeJS.Platform = process.platfor
 			return cached;
 		}
 	}
-	const answer = decideAvailability(platform, arch, loader);
+	const answer = decideAvailability(platform, arch, loader ?? hostLoader);
 	if (!loader) {
 		availabilityCache.set(key, answer);
 	}
@@ -898,8 +913,8 @@ export class TerminalHost {
 
 	/** `screens`: another screen factory (a test's), or `false` for none — the default is the compiled screen model. */
 	constructor(loader?: PtyLoader, screens?: ScreenFactory | false) {
-		this._loader = loader;
-		this._screens = screens;
+		this._loader = loader ?? hostLoader;
+		this._screens = screens ?? hostScreens;
 	}
 
 	/** Starts a shell. Throws an `Error` whose message is fit to show the user when it cannot. */

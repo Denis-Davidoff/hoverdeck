@@ -20,6 +20,11 @@ export interface ChatHost {
 	setState(state: ChatDraftState): void;
 	/** The website only: who may type into a remote terminal, and the Watch / Take control toggle. */
 	readonly terminalLease?: RemoteLeaseControl;
+	/**
+	 * The HoverDeck desktop app: its title bar switches projects for every window part, so the
+	 * chat draws no project bar or headings of its own and shows the project of the tab in front.
+	 */
+	readonly projectsInTitle?: boolean;
 }
 
 declare function acquireVsCodeApi(): Omit<ChatHost, 'onMessage'>;

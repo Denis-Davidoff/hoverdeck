@@ -1,0 +1,151 @@
+// Scripted check of browser tabs (step 2) against the built application and a loopback
+// test server. Prints one line per check and exits 1 on the first failure.
+//
+//   npm run build && node scripts/check-browser.mjs [screenshot-dir]
+import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { connect, launch, sleep } from './cdp.mjs';
+
+const shots = resolve(process.argv[2] ?? '.');
+
+const pages = {
+	'/a': `<!doctype html><title>Page A</title><body style="margin:0;background:#cfe8ff;font:20px sans-serif">
+		<h1>Page A</h1><a id="blank" href="/b" target="_blank">open B in a new tab</a>
+		<button id="popup">window.open</button>
+		<script>document.getElementById('popup').onclick = () => { window.popupRef = window.open('/b?popup', '_blank', 'width=400,height=300'); };</script>`,
+	'/b': `<!doctype html><title>Page B</title><body style="margin:0;background:#ffe3c7;font:20px sans-serif">
+		<h1>Page B</h1><p id="opener"></p><script>document.getElementById('opener').textContent = 'opener:' + (window.opener ? 'yes' : 'no');</script>`,
+	'/favicon.ico': null,
+};
+const server = createServer((req, res) => {
+	const path = new URL(req.url, 'http://x').pathname;
+	const body = pages[path];
+	if (body) {
+		res.writeHead(200, { 'content-type': 'text/html' }).end(body);
+	} else {
+		res.writeHead(404).end();
+	}
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+let failed = false;
+const check = (name, ok, detail = '') => {
+	console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`);
+	if (!ok) {
+		failed = true;
+		throw new Error(name);
+	}
+};
+
+const app = await launch();
+try {
+	const ui = await connect(await app.waitFor((t) => t.type === 'page' && t.url.startsWith('hoverdeck://'), 'the application window'));
+	await sleep(500);
+	/** A real mouse click at the centre of the element an expression names. */
+	const clickAt = async (expression) => {
+		const [x, y] = await ui.evaluate(`(() => { const r = (${expression}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+		for (const type of ['mousePressed', 'mouseReleased']) {
+			await ui.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+		}
+		await sleep(150);
+	};
+	const tabTitles = () => ui.evaluate('[...document.querySelectorAll(".dv-tab")].map(t => t.textContent)');
+	const type = (text) => ui.evaluate(`(() => {
+		const input = document.activeElement?.classList.contains('browser-address') ? document.activeElement : [...document.querySelectorAll('.browser-address')].find(i => i.offsetParent);
+		input.focus(); input.value = ${JSON.stringify(text)};
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	})()`);
+
+	await ui.evaluate(`document.querySelector('.new-browser-tab').click()`);
+	await sleep(400);
+	check('a new tab focuses its address bar', await ui.evaluate(`document.activeElement?.className === 'browser-address'`));
+
+	await type('127.0.0.1:' + base.split(':').pop() + '/a');
+	const a = await app.waitFor((t) => t.type !== 'page' || !t.url.startsWith('hoverdeck://') ? t.url.startsWith(`${base}/a`) : false, 'page A');
+	check('a typed address without a scheme loads over http', true, a.url);
+	await sleep(500);
+	check('the tab takes the page title', (await tabTitles()).includes('Page A'), JSON.stringify(await tabTitles()));
+
+	const pageA = await connect(a);
+	const geometry = await ui.evaluate(`(() => { const r = [...document.querySelectorAll('.browser-stage')].find(s => s.offsetParent).getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()`);
+	const inner = await pageA.evaluate('[innerWidth, innerHeight]');
+	check('the view is exactly where the panel is', Math.abs(geometry[0] - inner[0]) <= 1 && Math.abs(geometry[1] - inner[1]) <= 1, `stage ${geometry} page ${inner}`);
+	writeFileSync(join(shots, 'step2-page-a.png'), Buffer.from((await pageA.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+
+	await pageA.evaluate(`location.href = 'file:///etc/hosts'`);
+	await sleep(400);
+	check('a page cannot navigate its tab to file:', (await pageA.evaluate('location.href')).startsWith(`${base}/a`));
+
+	await pageA.evaluate(`document.getElementById('popup').click()`);
+	const popup = await app.waitFor((t) => t.url.startsWith(`${base}/b?popup`), 'the window.open tab');
+	await sleep(500);
+	const popupPage = await connect(popup);
+	const openerText = await popupPage.evaluate(`new Promise((resolve) => {
+		const read = () => document.getElementById('opener')?.textContent;
+		const tick = () => read() ? resolve(read()) : setTimeout(tick, 50);
+		tick();
+		setTimeout(() => resolve(read() ?? 'never loaded: ' + location.href), 4000);
+	})`);
+	check('window.open opens a tab and keeps window.opener', openerText === 'opener:yes', openerText);
+	check('the opener can reach the tab it opened', await pageA.evaluate(`!!window.popupRef && !window.popupRef.closed`));
+	check('the new tab is in the workbench', (await tabTitles()).filter((t) => t === 'Page B').length === 1, JSON.stringify(await tabTitles()));
+	popupPage.close();
+
+	await pageA.evaluate(`document.getElementById('blank').click()`);
+	await app.waitFor((t) => t.url === `${base}/b`, 'the target=_blank tab');
+	await sleep(400);
+	check('target=_blank opens another tab', (await tabTitles()).filter((t) => t === 'Page B').length === 2, JSON.stringify(await tabTitles()));
+
+	// Back to tab A, then address bar errors and navigation.
+	await clickAt(`[...document.querySelectorAll('.dv-tab')].find(t => t.textContent === 'Page A')`);
+	await sleep(300);
+	await type('tel:+123');
+	await sleep(200);
+	const hint = await ui.evaluate(`[...document.querySelectorAll('.browser-hint')].find(h => !h.hidden)?.textContent ?? ''`);
+	check('a non-web address is refused under the bar', hint.includes('Only http and https'), hint);
+
+	await type(`${base}/b`);
+	await app.waitFor((t) => t.id === a.id && t.url === `${base}/b`, 'tab A on page B');
+	await sleep(300);
+	check('back is enabled after a navigation', await ui.evaluate(`![...document.querySelectorAll('.browser-button[title="Back"]')].find(b => b.offsetParent).disabled`));
+	await clickAt(`[...document.querySelectorAll('.browser-button[title="Back"]')].find(b => b.offsetParent)`);
+	await app.waitFor((t) => t.id === a.id && t.url === `${base}/a`, 'tab A back on page A');
+	check('back returns to the previous page', true);
+
+	// Asked of main, not of the page: document.visibilityState follows the window's own
+	// occlusion on macOS too, so a page reads "hidden" behind another application whatever
+	// its tab does.
+	const views = () => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible()).map(v => { const u = new URL(v.webContents.getURL()); return u.pathname + u.search; }).sort().join(' ')`);
+	check('a tab behind another in its group is hidden', !(await views()).split(' ').includes('/b?popup'), await views());
+	await clickAt(`[...document.querySelectorAll('.dv-tab')].filter(t => t.textContent === 'Page B')[0]`);
+	await sleep(300);
+	const front = await views();
+	check('the tab brought to the front is shown, and only it', front.split(' ').length === 1 && front.startsWith('/b'), front);
+	check('and the one it covered is hidden', !front.split(' ').includes('/a'));
+	await clickAt(`[...document.querySelectorAll('.dv-tab')].find(t => t.textContent === 'Page A')`);
+	await sleep(300);
+
+	writeFileSync(join(shots, 'step2-workbench.png'), Buffer.from((await ui.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+
+	const before = (await app.targets()).filter((t) => t.url.startsWith(base)).length;
+	await clickAt(`[...document.querySelectorAll('.dv-tab')].find(t => t.textContent === 'Page A').querySelector('.dv-default-tab-action')`);
+	await sleep(600);
+	const after = (await app.targets()).filter((t) => t.url.startsWith(base)).length;
+	check('closing a tab ends its page', after === before - 1, `${before} → ${after}`);
+
+	const errors = ui.logs.filter((l) => /error|exception/i.test(l));
+	check('the application renderer logged no errors', errors.length === 0, errors.join(' | '));
+	pageA.close();
+	ui.close();
+} catch (error) {
+	if (!failed) {
+		console.log(`FAIL ${error.message}`);
+	}
+	console.log('targets:', JSON.stringify((await app.targets()).map((t) => [t.id.slice(0, 6), t.url])));
+	process.exitCode = 1;
+} finally {
+	app.close();
+	server.close();
+}

@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>HoverDeck</title>
+	</head>
+	<body>
+		<header class="titlebar"><span class="titlebar-title">HoverDeck</span></header>
+		<div class="shell">
+			<div id="activity" class="activity-bar"></div>
+			<aside id="sidebar" class="sidebar" aria-label="Sidebar"></aside>
+			<div id="sidebar-sash" class="sidebar-sash" role="separator" aria-label="Resize sidebar"></div>
+			<main id="workbench"></main>
+			<div id="chat-sash" class="chat-sash" role="separator" aria-label="Resize chat"></div>
+			<aside id="chat" class="chat-aside" aria-label="Chat"></aside>
+		</div>
+		<script type="module" src="./src/main.ts"></script>
+	</body>
+</html>

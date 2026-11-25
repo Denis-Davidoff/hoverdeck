@@ -697,7 +697,9 @@ gitStatus.addEventListener('mouseenter', () => refreshGitStatus());
 commitButton.addEventListener('focus', () => refreshGitStatus());
 setInterval(() => { if (!document.hidden) { refreshGitStatus(); } }, 15_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { refreshGitStatus(); } });
-const workdirFooter = el('div', { class: 'workdir-status' }, workdirButton, workdirSummary, gitStatus);
+// The folder icon and the path open the same popup, so they are one control with one hover (asked for).
+const workdirPicker = el('div', { class: 'workdir-picker' }, workdirButton, workdirSummary);
+const workdirFooter = el('div', { class: 'workdir-status' }, workdirPicker, gitStatus);
 const commitNoticeText = el('span', { class: 'git-commit-notice-text' });
 const commitFix = button(['Fix with current model'], { class: 'git-commit-fix' });
 const commitDismiss = button([icon('close')], { class: 'ghost round', title: 'Dismiss commit result' });
@@ -5833,6 +5835,8 @@ const foldedProjects = new Set<string>((() => { try { const v = JSON.parse(local
 const projectLastTab = new Map<string, string>();
 /** A project chosen in the bar whose tab is on its way to the front: the filter does not follow the old front meanwhile. */
 let projectHold: { readonly project: string; readonly until: number } | undefined;
+/** The desktop app's project: that of the conversation last in front (`ChatHost.projectsInTitle`). */
+let titleProject: string | undefined;
 let grouped: GroupedStrip<StripTab> | undefined;
 let projectBarShape = '';
 const projectBar = el('div', { class: 'project-bar' });
@@ -5910,7 +5914,7 @@ function projectTip(name: string, g: { tabs: number; thinking: number; unread: n
 }
 
 function renderProjectBar(groups: readonly ProjectGroup<StripTab>[]): void {
-	const show = groups.length >= 2 && !wideChat.matches;
+	const show = groups.length >= 2 && !wideChat.matches && !vscode.projectsInTitle;
 	projectBar.hidden = !show;
 	if (!show) { projectBarShape = ''; return; }
 	const shape = JSON.stringify([projectFilter, groups.map(g => [g.id, g.name, g.tabs.length, g.thinking, g.unread, g.waiting, g.failed, projectColorMap[g.id]])]);
@@ -6015,7 +6019,10 @@ function renderTabs(s: ChatViewState): void {
 		saveProjectFilter();
 	}
 	const ordered = byProject ? grouped.ordered : strip;
-	const narrowFilter = !wideChat.matches && byProject ? projectFilter : undefined;
+	// The desktop app's title bar chooses the project: only its tabs are shown, at any width,
+	// with no headings — the project of the conversation in front (`projectsInTitle`).
+	if (vscode.projectsInTitle && frontSummary && !frontSummary.terminal) { titleProject = projectOf(frontSummary); }
+	const narrowFilter = vscode.projectsInTitle ? (byProject ? titleProject : undefined) : !wideChat.matches && byProject ? projectFilter : undefined;
 	ordered.forEach((summary, i) => {
 		const node = tabNodes.get(summary.id) ?? tabNode(summary);
 		const pending = node.pendingTitle;
@@ -6037,7 +6044,7 @@ function renderTabs(s: ChatViewState): void {
 		node.label.setAttribute('aria-current', t.id === frontId ? 'page' : 'false');
 		node.root.classList.toggle('running', t.running);
 		node.root.classList.toggle('project-hidden', narrowFilter !== undefined && !t.terminal && projectOf(t) !== narrowFilter);
-		node.root.classList.toggle('group-folded', wideChat.matches && byProject && t.id !== frontId
+		node.root.classList.toggle('group-folded', wideChat.matches && byProject && !vscode.projectsInTitle && t.id !== frontId
 			&& foldedProjects.has(t.terminal ? '\u0000terminals' : projectOf(t)));
 		// What this surface allows on a tab (Chrome picks the conversation it shows, nothing more).
 		// A terminal is never dragged: the strip keeps conversations first.
@@ -6079,7 +6086,7 @@ function renderTabs(s: ChatViewState): void {
 			if (tabTail.children[k] !== b) { tabTail.insertBefore(b, tabTail.children[k] ?? null); }
 		});
 	}
-	renderProjectHeads(byProject, groups, grouped.terminals, adds);
+	renderProjectHeads(byProject && !vscode.projectsInTitle, groups, grouped.terminals, adds);
 	renderProjectBar(groups);
 	// Decided before the switch animation measures, so a tab coming out of the dropdown does not flash.
 	layoutTabOverflow();

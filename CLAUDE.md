@@ -6666,6 +6666,10 @@ table and the Chrome feature list keep it. The bullets below about the walk, `wo
 attaching a chosen path describe that host half; the search and default-row rules now apply to
 the folder and GitHub rows only, and nothing is chosen by default, query or not (#441).
 
+- **The folder icon and the working path are one control** (asked for): both open the folder
+  popup, so they sit in `.workdir-picker` with one hover for the pair; the icon's own hover
+  background is off inside it, and the pair stays lit while the popup is open (the button's
+  `active`).
 - **Git footer**: beside the working path, the branch dropdown searches local and known remote
   branches, switches or creates a branch, and deletes local branches with `git branch -d`.
   **The branch search keeps its text for two minutes after the last keystroke** across closing and reopening the window (`branchSearchKeepMs`), so a name can be typed in parts.
@@ -8388,6 +8392,10 @@ name are numbered. Nothing changes while only one project is open.
   (`newChat('here', agent)`: Connect, Open Chrome for an agent) still goes to that agent's empty
   chat in the project first, below the limit too. It was one empty chat per
   project before, and one for the whole view before that.
+- **A host that switches projects itself sets `ChatHost.projectsInTitle`** (the HoverDeck desktop
+  app, whose title bar holds the open projects): the chat then draws no project bar and no
+  headings, and shows only the tabs of the project of the conversation in front, at any width.
+  VS Code, Chrome and the website leave it unset, and nothing changes there.
 - **Dragging a tab onto another project's tab** reorders it in the host's list, and it stays shown
   under its own project: the order is within a project.
 

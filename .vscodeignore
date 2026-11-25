@@ -46,3 +46,6 @@ deploy-exchange.sh
 # Per-agent Open VSX listings: separate extensions, built from listings/
 listings/**
 vs-code-tab-browser-ultimate/**
+
+# Standalone Electron application: a separate project, never part of the VSIX
+desktop/**

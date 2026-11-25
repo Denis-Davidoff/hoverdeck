@@ -1,0 +1,2637 @@
+:root {
+	color-scheme: light dark;
+	--titlebar-height: 36px;
+	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+	font-size: 13px;
+}
+
+html,
+body {
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+	background: Canvas;
+	color: CanvasText;
+}
+
+body {
+	display: flex;
+	flex-direction: column;
+}
+
+.titlebar {
+	flex: 0 0 var(--titlebar-height);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	-webkit-app-region: drag;
+	user-select: none;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.titlebar-title {
+	opacity: 0.7;
+}
+
+/* The chat's title buttons (titleActions.ts), at the title bar's right end, above the chat. */
+.titlebar {
+	position: relative;
+}
+
+.titlebar-actions {
+	position: absolute;
+	right: 8px;
+	top: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	-webkit-app-region: no-drag;
+}
+
+.titlebar-button {
+	display: grid;
+	place-items: center;
+	width: 28px;
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: color-mix(in srgb, CanvasText 62%, transparent);
+	cursor: pointer;
+}
+
+.titlebar-button .codicon {
+	font-size: 16px;
+}
+
+.titlebar-button:hover {
+	background: color-mix(in srgb, CanvasText 9%, transparent);
+	color: CanvasText;
+}
+
+.titlebar-button:focus-visible {
+	outline: 1px solid Highlight;
+	outline-offset: -1px;
+}
+
+/*
+ * The open projects (projectBar.ts), at the title bar's left, after the macOS window buttons.
+ * They take the place of the centred title, which says the same.
+ */
+.project-tabs {
+	position: absolute;
+	left: var(--titlebar-inset, 8px);
+	right: 230px;
+	top: 0;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	pointer-events: none;
+}
+
+body.platform-darwin {
+	--titlebar-inset: 80px;
+}
+
+/* In the window's full screen macOS hides the traffic lights: their room goes too. */
+body.platform-darwin.window-full-screen {
+	--titlebar-inset: 8px;
+}
+
+body.has-projects .titlebar-title {
+	visibility: hidden;
+}
+
+.project-tabs-list {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-width: 0;
+	overflow-x: auto;
+	scrollbar-width: none;
+	pointer-events: auto;
+	-webkit-app-region: no-drag;
+}
+
+.project-tabs-list::-webkit-scrollbar {
+	display: none;
+}
+
+.project-tab {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	flex: 0 0 auto;
+	max-width: 220px;
+	height: 26px;
+	padding: 0 4px 0 8px;
+	border-radius: 6px;
+	color: color-mix(in srgb, CanvasText 62%, transparent);
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.project-tab:hover {
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+	color: CanvasText;
+}
+
+.project-tab.active {
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+	color: CanvasText;
+}
+
+.project-tab:focus-visible,
+.project-tabs-add:focus-visible {
+	outline: 1px solid Highlight;
+	outline-offset: -1px;
+}
+
+.project-tab-icon {
+	font-size: 14px;
+}
+
+.project-tab-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.project-tab-mark {
+	flex: 0 0 auto;
+	min-width: 7px;
+	height: 15px;
+	padding: 0 4px;
+	border-radius: 8px;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 15px;
+	text-align: center;
+	color: #fff;
+}
+
+.project-tab-mark.working {
+	background: #3b82f6;
+}
+
+.project-tab-mark.unread {
+	background: #22a35a;
+}
+
+/* A dot: an answer is awaited, or a conversation failed. */
+.project-tab-mark.waiting,
+.project-tab-mark.failed {
+	min-width: 0;
+	width: 7px;
+	height: 7px;
+	padding: 0;
+	border-radius: 50%;
+}
+
+.project-tab-mark.waiting {
+	background: #e0a33a;
+}
+
+.project-tab-mark.failed {
+	background: #e5484d;
+}
+
+.project-tab-close {
+	display: grid;
+	place-items: center;
+	width: 18px;
+	height: 18px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: inherit;
+	cursor: pointer;
+	visibility: hidden;
+}
+
+.project-tab:hover .project-tab-close,
+.project-tab.active .project-tab-close {
+	visibility: visible;
+}
+
+.project-tab-close:hover {
+	background: color-mix(in srgb, CanvasText 14%, transparent);
+}
+
+.project-tab-close .codicon {
+	font-size: 12px;
+}
+
+.project-tabs-add {
+	display: grid;
+	place-items: center;
+	flex: 0 0 auto;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: color-mix(in srgb, CanvasText 62%, transparent);
+	cursor: pointer;
+	pointer-events: auto;
+	-webkit-app-region: no-drag;
+}
+
+.project-tabs-add:hover {
+	background: color-mix(in srgb, CanvasText 9%, transparent);
+	color: CanvasText;
+}
+
+/* The chat's own buttons go with the chat; the toggle in the corner stays. */
+body.chat-hidden .titlebar-chat-commands {
+	display: none;
+}
+
+.titlebar-chat-commands {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+
+.titlebar-separator {
+	width: 1px;
+	height: 16px;
+	margin: 0 4px;
+	background: color-mix(in srgb, CanvasText 16%, transparent);
+}
+
+body.chat-hidden .titlebar-separator {
+	display: none;
+}
+
+body:not(.chat-hidden) .titlebar-toggle-chat {
+	color: CanvasText;
+}
+
+/* Keep Awake while the computer is held awake. */
+.titlebar-button.active {
+	color: #e0a33a;
+}
+
+/* Sidebar beside the workbench */
+.shell {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+}
+
+.sidebar {
+	flex: 0 0 var(--sidebar-width, 260px);
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+	border-right: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.sidebar-sash {
+	flex: 0 0 4px;
+	margin-left: -4px;
+	position: relative;
+	z-index: 5;
+	cursor: col-resize;
+}
+
+.sidebar-sash:hover,
+.sidebar-sash.dragging {
+	background: Highlight;
+}
+
+body.sidebar-hidden .sidebar,
+body.sidebar-hidden .sidebar-sash {
+	display: none;
+}
+
+/* The activity bar left of the sidebar (tabsSidebar.ts): which zone the sidebar shows, the page's
+   back, forward and reload, and at its foot the chat and the commands. Stays when the sidebar hides. */
+.activity-bar {
+	flex: 0 0 48px;
+	display: flex;
+	background: color-mix(in srgb, CanvasText 6%, Canvas);
+	border-right: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.activity {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+	align-items: stretch;
+	padding: 4px 0 6px;
+	min-height: 0;
+}
+
+.activity-button {
+	position: relative;
+	flex: 0 0 auto;
+	display: grid;
+	place-items: center;
+	height: 46px;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: color-mix(in srgb, CanvasText 50%, transparent);
+	cursor: pointer;
+}
+
+.activity-button .codicon {
+	font-size: 24px;
+}
+
+.activity-button:hover:not(:disabled) {
+	color: CanvasText;
+}
+
+.activity-button:focus-visible {
+	outline: 1px solid Highlight;
+	outline-offset: -3px;
+}
+
+.activity-button:disabled {
+	opacity: 0.3;
+	cursor: default;
+}
+
+/* The zone the sidebar shows: brighter, with a bar on the left edge, as in VS Code. */
+body:not(.sidebar-hidden) .activity-zone.active {
+	color: CanvasText;
+}
+
+body:not(.sidebar-hidden) .activity-zone.active::before {
+	content: '';
+	position: absolute;
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	background: CanvasText;
+}
+
+/* Back, forward and reload: the page's, smaller than the zones. */
+.activity-nav {
+	height: 36px;
+}
+
+.activity-nav .codicon {
+	font-size: 18px;
+}
+
+.activity-rule {
+	flex: 0 0 1px;
+	margin: 6px 12px;
+	background: color-mix(in srgb, CanvasText 14%, transparent);
+}
+
+.activity-badge {
+	position: absolute;
+	right: 6px;
+	bottom: 7px;
+	min-width: 16px;
+	height: 16px;
+	padding: 0 4px;
+	box-sizing: border-box;
+	border-radius: 8px;
+	background: #3c7fb1;
+	color: #fff;
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 16px;
+	text-align: center;
+	pointer-events: none;
+}
+
+/* The HoverDeck chat on the right: a frame of its own origin (chatPanel.ts). */
+.chat-aside {
+	flex: 0 0 var(--chat-width, 400px);
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	position: relative;
+	border-left: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+}
+
+.chat-frame {
+	flex: 1 1 auto;
+	width: 100%;
+	min-height: 0;
+	border: 0;
+	display: block;
+	background: transparent;
+}
+
+.chat-status {
+	position: absolute;
+	left: 12px;
+	right: 12px;
+	bottom: 8px;
+	padding: 4px 8px;
+	border-radius: 6px;
+	font-size: 12px;
+	background: color-mix(in srgb, CanvasText 10%, Canvas);
+	pointer-events: none;
+	transition: opacity 0.2s;
+}
+
+.chat-status[hidden] {
+	display: block;
+	opacity: 0;
+}
+
+.chat-sash {
+	flex: 0 0 4px;
+	margin-right: -4px;
+	position: relative;
+	z-index: 5;
+	cursor: col-resize;
+	order: 0;
+}
+
+.chat-sash:hover,
+.chat-sash.dragging {
+	background: Highlight;
+}
+
+body.chat-hidden .chat-aside,
+body.chat-hidden .chat-sash {
+	display: none;
+}
+
+/*
+ * The chat on the content's left (chatPanel.ts `setSide`): after the sidebar, before the
+ * workbench, its sash on its right edge. Only the order changes; the DOM stays as it is.
+ */
+body.chat-left .chat-aside {
+	order: 1;
+	border-left: 0;
+	border-right: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+body.chat-left .chat-sash {
+	order: 2;
+	margin-right: 0;
+	margin-left: -4px;
+}
+
+body.chat-left #workbench {
+	order: 3;
+}
+
+#workbench {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 0;
+	position: relative;
+}
+
+/*
+ * One workbench per open project, stacked (main.ts): the one behind keeps its size, so nothing in
+ * it is laid out again when it comes back — only it is not drawn and takes no pointer.
+ */
+.workbench-project {
+	position: absolute;
+	inset: 0;
+}
+
+.workbench-project.workbench-hidden {
+	visibility: hidden;
+	pointer-events: none;
+}
+
+.panel-text {
+	padding: 16px 20px;
+	line-height: 1.5;
+	height: 100%;
+	box-sizing: border-box;
+	overflow: auto;
+}
+
+button {
+	font: inherit;
+	color: inherit;
+}
+
+.primary-button {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 12px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+	background: color-mix(in srgb, CanvasText 8%, transparent);
+	cursor: pointer;
+}
+
+.primary-button:hover {
+	background: color-mix(in srgb, CanvasText 14%, transparent);
+}
+
+.muted {
+	opacity: 0.65;
+}
+
+/* Tabs */
+.icon-tab {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	max-width: 220px;
+}
+
+.icon-tab .dv-default-tab-content {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.icon-tab-icon {
+	flex: 0 0 16px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+}
+
+.icon-tab-icon img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+
+.icon-tab .codicon {
+	font-size: 14px;
+}
+
+/* A tab with unsaved changes shows a dot where its × is, the × on hover; always, not only
+   on the active tab, as in VS Code. */
+.icon-tab .codicon.icon-tab-dirty {
+	/* More specific than the codicon stylesheets' own display rule (Monaco loads one too). */
+	display: none;
+}
+
+.dv-tab .icon-tab.dirty .dv-default-tab-action {
+	visibility: visible;
+}
+
+.icon-tab.dirty:not(:hover) .codicon.icon-tab-close {
+	display: none;
+}
+
+.icon-tab.dirty:not(:hover) .codicon.icon-tab-dirty {
+	display: inline-block;
+	font-size: 10px;
+}
+
+.group-actions {
+	display: flex;
+	align-items: center;
+	height: 100%;
+	padding: 0 4px;
+}
+
+.group-action {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	border: 0;
+	border-radius: 5px;
+	background: none;
+	cursor: pointer;
+	opacity: 0.75;
+}
+
+.group-action:hover {
+	opacity: 1;
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+/* Browser panel */
+.browser {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.browser-bar {
+	flex: 0 0 auto;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 6px;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.browser-button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border: 0;
+	border-radius: 5px;
+	background: none;
+	cursor: pointer;
+}
+
+.browser-button:hover:not(:disabled) {
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.browser-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.browser-address {
+	flex: 1 1 200px;
+	min-width: 0;
+	height: 26px;
+	padding: 0 10px;
+	border-radius: 13px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 5%, Canvas);
+	color: inherit;
+	font: inherit;
+	outline: none;
+}
+
+.browser-address:focus {
+	border-color: Highlight;
+}
+
+.browser-hint {
+	flex: 1 0 100%;
+	padding: 2px 10px 0 86px;
+	color: #e5484d;
+	font-size: 12px;
+}
+
+/* Where the page's view goes. Visible only while the view is hidden. */
+.browser-stage {
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative;
+	background: color-mix(in srgb, CanvasText 4%, Canvas);
+}
+
+.browser-shot {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+	object-position: top left;
+}
+
+.browser-error {
+	position: absolute;
+	inset: 0;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 12px;
+	padding: 24px;
+	text-align: center;
+}
+
+.browser-error[hidden],
+.browser-shot[hidden],
+.browser-hint[hidden] {
+	display: none;
+}
+
+.primary-button.accent {
+	background: Highlight;
+	color: HighlightText;
+	border-color: transparent;
+}
+
+.icon-tab.attention .icon-tab-icon::after {
+	content: '';
+	position: absolute;
+	width: 7px;
+	height: 7px;
+	margin: -12px -12px 0 0;
+	border-radius: 50%;
+	background: #f5a623;
+}
+
+.icon-tab-icon {
+	position: relative;
+}
+
+.browser-zoom {
+	height: 22px;
+	padding: 0 8px;
+	border-radius: 11px;
+	border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+	background: none;
+	font-size: 12px;
+	cursor: pointer;
+}
+
+.browser-zoom[hidden],
+.browser-find[hidden],
+.downloads[hidden] {
+	display: none;
+}
+
+/* Questions a tab asks: rows between the address bar and the page. */
+.browser-prompts {
+	flex: 0 0 auto;
+}
+
+.browser-prompt {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 6px 10px;
+	background: color-mix(in srgb, #f5a623 14%, Canvas);
+	border-bottom: 1px solid color-mix(in srgb, #f5a623 40%, transparent);
+}
+
+.browser-prompt-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	overflow-wrap: anywhere;
+}
+
+.browser-prompt-detail {
+	font-size: 12px;
+	opacity: 0.7;
+}
+
+.browser-prompt-actions {
+	flex: 0 0 auto;
+	display: flex;
+	gap: 6px;
+}
+
+.browser-prompt-actions .primary-button {
+	padding: 3px 12px;
+}
+
+.browser-find {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	padding: 4px 8px;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.browser-find-input {
+	flex: 0 1 260px;
+	min-width: 80px;
+	height: 24px;
+	padding: 0 8px;
+	border-radius: 5px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 5%, Canvas);
+	color: inherit;
+	font: inherit;
+	outline: none;
+}
+
+.browser-find.no-match .browser-find-input {
+	border-color: #e5484d;
+}
+
+.browser-find-count {
+	min-width: 48px;
+	font-size: 12px;
+	opacity: 0.7;
+	font-variant-numeric: tabular-nums;
+}
+
+/* Downloads strip */
+.downloads {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	border-top: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.downloads-list {
+	flex: 1 1 auto;
+	display: flex;
+	gap: 8px;
+	overflow-x: auto;
+}
+
+.download {
+	position: relative;
+	flex: 0 0 260px;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 8px 8px;
+	border-radius: 6px;
+	border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+	overflow: hidden;
+}
+
+.download-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.download-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.download-status {
+	font-size: 11px;
+	opacity: 0.7;
+}
+
+.download.failed .download-status {
+	color: #e5484d;
+	opacity: 1;
+}
+
+.download-actions {
+	display: flex;
+}
+
+.download-bar {
+	position: absolute;
+	left: 0;
+	bottom: 0;
+	height: 3px;
+	width: 100%;
+	transform-origin: left;
+	transform: scaleX(var(--progress, 0));
+	background: Highlight;
+}
+
+.download.done .download-bar,
+.download.failed .download-bar {
+	display: none;
+}
+
+/* DevTools docked in the panel: the page, a splitter, then DevTools. */
+.browser-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.browser-body.dock-right {
+	flex-direction: row;
+}
+
+.browser-body > .browser-stage {
+	flex: 1 1 0;
+	min-width: 0;
+	min-height: 0;
+}
+
+.browser-splitter {
+	flex: 0 0 5px;
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+	cursor: row-resize;
+	outline: none;
+}
+
+.browser-body.dock-right .browser-splitter {
+	cursor: col-resize;
+}
+
+.browser-splitter:hover,
+.browser-splitter:focus-visible,
+.browser-splitter.dragging {
+	background: Highlight;
+}
+
+.browser-devtools {
+	flex: 0 0 40%;
+	min-width: 0;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+.browser-devtools-head {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 2px 4px 2px 8px;
+	font-size: 12px;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.browser-devtools-head span:not(.codicon) {
+	flex: 1 1 auto;
+	opacity: 0.8;
+}
+
+.browser-devtools-stage {
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative;
+	background: #202124;
+}
+
+.browser-button.active {
+	background: color-mix(in srgb, Highlight 30%, transparent);
+}
+
+.browser-devtools[hidden],
+.browser-splitter[hidden] {
+	display: none;
+}
+
+.browser-hint.info {
+	color: inherit;
+	opacity: 0.75;
+}
+
+/* A covered page: the picture is not the page, and a click on it closes what covers it.
+   Said after a moment, so a menu opened and closed again never flashes it. */
+.browser-stage.obscured::after {
+	content: 'Paused while this is covered — click to return to the page';
+	position: absolute;
+	/* At the top: notifications sit at the bottom right and would cover it. */
+	left: 50%;
+	top: 12px;
+	transform: translateX(-50%);
+	padding: 4px 10px;
+	border-radius: 12px;
+	background: color-mix(in srgb, Canvas 85%, transparent);
+	border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+	font-size: 12px;
+	max-width: calc(100% - 24px);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	pointer-events: none;
+	opacity: 0;
+	animation: obscured-label 0.2s ease-out 1.2s forwards;
+}
+
+@keyframes obscured-label {
+	to {
+		opacity: 1;
+	}
+}
+
+/* Menus */
+.menu {
+	position: fixed;
+	z-index: 1000;
+	min-width: 200px;
+	max-width: 360px;
+	overflow-y: auto;
+	padding: 4px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+	box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+	outline: none;
+	user-select: none;
+}
+
+.menu-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: 100%;
+	padding: 4px 8px;
+	border: 0;
+	border-radius: 5px;
+	background: none;
+	text-align: left;
+	cursor: pointer;
+	outline: none;
+}
+
+.menu-item.active {
+	background: Highlight;
+	color: HighlightText;
+}
+
+.menu-item[aria-disabled='true'] {
+	opacity: 0.4;
+	cursor: default;
+}
+
+.menu-item[aria-disabled='true'].active {
+	background: color-mix(in srgb, CanvasText 8%, transparent);
+	color: inherit;
+}
+
+.menu-icon {
+	flex: 0 0 16px;
+	display: inline-flex;
+	justify-content: center;
+}
+
+.menu-label {
+	flex: 1 1 auto;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.menu-keys {
+	flex: 0 0 auto;
+	opacity: 0.6;
+	font-size: 12px;
+	padding-left: 16px;
+}
+
+.menu-separator {
+	height: 1px;
+	margin: 4px 6px;
+	background: color-mix(in srgb, CanvasText 14%, transparent);
+}
+
+.browser-button.menu-open {
+	background: color-mix(in srgb, CanvasText 16%, transparent);
+}
+
+/* Notifications */
+.toasts {
+	position: fixed;
+	right: 12px;
+	bottom: 12px;
+	z-index: 900;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 8px;
+	pointer-events: none;
+}
+
+.toast {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	width: 360px;
+	max-width: calc(100vw - 24px);
+	box-sizing: border-box;
+	padding: 10px 10px 10px 12px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+	box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+	pointer-events: auto;
+}
+
+.toast > .codicon {
+	margin-top: 2px;
+}
+
+.toast-info > .codicon {
+	color: #3794ff;
+}
+
+.toast-warning > .codicon {
+	color: #cca700;
+}
+
+.toast-error > .codicon {
+	color: #e5484d;
+}
+
+.toast-body {
+	flex: 1 1 auto;
+	min-width: 0;
+	line-height: 1.4;
+	overflow-wrap: anywhere;
+}
+
+.toast-detail {
+	opacity: 0.7;
+	font-size: 12px;
+}
+
+.toast-actions {
+	display: flex;
+	gap: 6px;
+}
+
+.toast-actions:empty {
+	display: none;
+}
+
+.toast-close {
+	display: inline-flex;
+	border: 0;
+	background: none;
+	padding: 2px;
+	border-radius: 4px;
+	cursor: pointer;
+	opacity: 0.7;
+}
+
+.toast-close:hover {
+	opacity: 1;
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+/* Terminal panel */
+.terminal {
+	height: 100%;
+	box-sizing: border-box;
+	padding: 4px 0 0 8px;
+	background: var(--terminal-background);
+}
+
+.terminal-host {
+	height: 100%;
+}
+
+/* xterm.css paints the viewport black whatever the theme; the extension met the same. */
+.terminal .xterm-viewport {
+	background-color: var(--terminal-background) !important;
+}
+
+:root {
+	--terminal-background: #ffffff;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		--terminal-background: #1e1e1e;
+	}
+}
+
+.welcome-actions {
+	display: flex;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+/* Explorer */
+.explorer {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.explorer-header {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 32px;
+	padding: 0 6px 0 12px;
+	font-size: 11px;
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+}
+
+.explorer-title {
+	flex: 1 1 auto;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	opacity: 0.85;
+}
+
+.explorer-tools {
+	display: flex;
+	gap: 2px;
+	opacity: 0;
+}
+
+.explorer:hover .explorer-tools,
+.explorer:focus-within .explorer-tools {
+	opacity: 1;
+}
+
+.explorer-tool {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 22px;
+	height: 22px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	cursor: pointer;
+}
+
+.explorer-tool:hover:not(:disabled) {
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.explorer-tool:disabled {
+	opacity: 0.35;
+}
+
+.explorer-tree {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	outline: none;
+	padding-bottom: 12px;
+}
+
+.explorer-tree[hidden],
+.explorer-empty[hidden] {
+	display: none;
+}
+
+.explorer-row {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	height: 22px;
+	padding-right: 8px;
+	white-space: nowrap;
+	cursor: pointer;
+	user-select: none;
+}
+
+.explorer-row:hover {
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+}
+
+.explorer-row.selected {
+	background: color-mix(in srgb, Highlight 22%, transparent);
+}
+
+.explorer-row.active {
+	outline: 1px solid Highlight;
+	outline-offset: -1px;
+}
+
+.explorer-twisty {
+	flex: 0 0 16px;
+	display: inline-flex;
+	justify-content: center;
+	opacity: 0.8;
+}
+
+.explorer-name {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.explorer-link {
+	opacity: 0.5;
+	font-size: 12px;
+}
+
+.explorer-error {
+	padding: 6px 12px;
+	opacity: 0.7;
+	font-size: 12px;
+}
+
+.explorer-empty {
+	padding: 8px 12px;
+	line-height: 1.5;
+}
+
+.explorer-recent-heading {
+	margin: 18px 0 4px;
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.7;
+}
+
+.explorer-recent {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+
+.explorer-recent-item {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	width: 100%;
+	padding: 3px 4px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	text-align: left;
+	cursor: pointer;
+	color: LinkText;
+}
+
+.explorer-recent-item:hover {
+	background: color-mix(in srgb, CanvasText 8%, transparent);
+}
+
+/* File icon tints, VS Code's Seti colours */
+.file-icon[data-tint='blue'] { color: #519aba; }
+.file-icon[data-tint='sky'] { color: #42a5f5; }
+.file-icon[data-tint='yellow'] { color: #cbcb41; }
+.file-icon[data-tint='orange'] { color: #e37933; }
+.file-icon[data-tint='red'] { color: #cc3e44; }
+.file-icon[data-tint='green'] { color: #8dc149; }
+.file-icon[data-tint='purple'] { color: #a074c4; }
+.file-icon[data-tint='pink'] { color: #f55385; }
+.file-icon[data-tint='grey'] { color: #6d8086; }
+
+/* Editor tabs: a bar for what needs the user, Monaco, the status line */
+.editor-panel {
+	height: 100%;
+	display: flex;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.editor-host {
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative;
+	overflow: hidden;
+}
+
+.editor-host[hidden],
+.editor-bar[hidden],
+.editor-message[hidden],
+.editor-status[hidden] {
+	display: none;
+}
+
+.editor-bar {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 5px 10px;
+	font-size: 12px;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+	background: color-mix(in srgb, #3794ff 8%, Canvas);
+}
+
+.editor-bar-warning {
+	background: color-mix(in srgb, #f5a623 14%, Canvas);
+	border-bottom-color: color-mix(in srgb, #f5a623 40%, transparent);
+}
+
+.editor-bar-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+
+.bar-button {
+	flex: 0 0 auto;
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 10px;
+	border-radius: 4px;
+	border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+	background: transparent;
+	cursor: pointer;
+}
+
+.bar-button:hover {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+}
+
+.bar-button.primary {
+	background: #0e639c;
+	border-color: #0e639c;
+	color: #fff;
+}
+
+.bar-button.primary:hover {
+	background: #1177bb;
+}
+
+.bar-button:has(.codicon:only-child) {
+	padding: 2px 4px;
+	border-color: transparent;
+}
+
+.editor-message {
+	flex: 1 1 auto;
+	padding: 32px;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 12px;
+	opacity: 0.85;
+}
+
+.editor-message p {
+	margin: 0;
+}
+
+.editor-status {
+	flex: 0 0 22px;
+	display: flex;
+	justify-content: flex-end;
+	align-items: stretch;
+	gap: 2px;
+	padding: 0 8px;
+	font-size: 12px;
+	border-top: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+	user-select: none;
+}
+
+.status-item {
+	padding: 0 6px;
+	border: none;
+	background: none;
+	cursor: pointer;
+	opacity: 0.8;
+	white-space: nowrap;
+}
+
+.status-item:hover:not(:disabled) {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+	opacity: 1;
+}
+
+.status-item:disabled {
+	cursor: default;
+	color: inherit;
+}
+
+.status-item.warn {
+	color: #d18616;
+	opacity: 1;
+}
+
+/* Command palette */
+.palette {
+	position: fixed;
+	z-index: 1100;
+	top: calc(var(--titlebar-height) + 6px);
+	left: 50%;
+	transform: translateX(-50%);
+	width: min(600px, calc(100vw - 32px));
+	display: flex;
+	flex-direction: column;
+	padding: 6px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+	box-shadow: 0 8px 32px rgb(0 0 0 / 35%);
+}
+
+.palette-input {
+	height: 28px;
+	padding: 0 8px;
+	border-radius: 5px;
+	border: 1px solid Highlight;
+	background: Canvas;
+	color: inherit;
+	font: inherit;
+	outline: none;
+}
+
+.palette-list {
+	max-height: min(420px, 60vh);
+	overflow-y: auto;
+	margin-top: 4px;
+}
+
+.palette-item {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 24px;
+	padding: 0 8px;
+	border-radius: 4px;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.palette-item.active {
+	background: Highlight;
+	color: HighlightText;
+}
+
+.palette-item.active .file-icon {
+	color: inherit;
+}
+
+.palette-label {
+	flex: 0 1 auto;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.palette-detail {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	opacity: 0.6;
+	font-size: 12px;
+}
+
+.palette-keys {
+	margin-left: auto;
+	opacity: 0.65;
+	font-size: 12px;
+}
+
+.palette-note {
+	padding: 6px 8px 2px;
+	font-size: 12px;
+	opacity: 0.7;
+}
+
+.palette-note:empty {
+	display: none;
+}
+
+.palette-note.error {
+	color: var(--error-foreground, #f14c4c);
+	opacity: 1;
+}
+
+.palette-title {
+	padding: 2px 4px 6px;
+	font-size: 12px;
+	font-weight: 600;
+	opacity: 0.85;
+}
+
+.palette-separator {
+	padding: 6px 8px 2px;
+	font-size: 11px;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.55;
+}
+
+/* Viewers: the editor's frame (bar, view, status line) around a picture, a document, a table */
+.viewer-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	position: relative;
+	display: flex;
+	flex-direction: column;
+}
+
+.viewer-body[hidden] {
+	display: none;
+}
+
+.viewer-body > * {
+	flex: 1 1 auto;
+	min-height: 0;
+}
+
+/* A picture */
+.image-viewer {
+	overflow: auto;
+	outline: none;
+	cursor: zoom-in;
+	background: color-mix(in srgb, CanvasText 4%, Canvas);
+}
+
+.image-viewer:not(.zoomable) {
+	cursor: default;
+}
+
+.image-viewer.panning {
+	cursor: grabbing;
+}
+
+.image-stage {
+	min-width: 100%;
+	min-height: 100%;
+	box-sizing: border-box;
+	padding: 8px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: max-content;
+	height: max-content;
+}
+
+.image-picture {
+	display: block;
+	flex: 0 0 auto;
+	/* A checkerboard under the transparent parts, as image editors draw it. */
+	background-color: #fff;
+	background-image: linear-gradient(45deg, #e6e6e6 25%, transparent 25%), linear-gradient(-45deg, #e6e6e6 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e6e6e6 75%), linear-gradient(-45deg, transparent 75%, #e6e6e6 75%);
+	background-size: 16px 16px;
+	background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+	box-shadow: 0 0 0 1px color-mix(in srgb, CanvasText 12%, transparent);
+	user-select: none;
+}
+
+.image-viewer.pixelated .image-picture {
+	image-rendering: pixelated;
+}
+
+/* A PDF in Chromium's viewer */
+.pdf-viewer {
+	display: flex;
+}
+
+.pdf-frame {
+	flex: 1 1 auto;
+	border: 0;
+	width: 100%;
+	height: 100%;
+	background: #525659;
+}
+
+/* A recording */
+.media-viewer {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #000;
+	padding: 0;
+}
+
+.media-viewer.media-audio {
+	background: color-mix(in srgb, CanvasText 4%, Canvas);
+	padding: 24px;
+}
+
+.media-video .media-player {
+	max-width: 100%;
+	max-height: 100%;
+}
+
+.media-audio .media-player {
+	width: min(640px, 100%);
+}
+
+/* A table */
+.table-viewer {
+	display: flex;
+	flex-direction: column;
+}
+
+.grid {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow: auto;
+	outline: none;
+	font-size: 12px;
+	position: relative;
+	font-variant-numeric: tabular-nums;
+}
+
+.grid-sizer {
+	position: relative;
+}
+
+.grid-header,
+.grid-row {
+	display: flex;
+	height: 22px;
+}
+
+.grid-header {
+	position: sticky;
+	top: 0;
+	z-index: 2;
+	background: color-mix(in srgb, CanvasText 7%, Canvas);
+	font-weight: 600;
+}
+
+.grid-row {
+	position: absolute;
+	left: 0;
+}
+
+.grid-row:nth-child(even) {
+	background: color-mix(in srgb, CanvasText 2.5%, Canvas);
+}
+
+.grid-row:nth-child(odd) {
+	background: Canvas;
+}
+
+.grid-header > span,
+.grid-row > span {
+	flex: 0 0 auto;
+	box-sizing: border-box;
+	height: 22px;
+	line-height: 21px;
+	padding: 0 6px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	border-right: 1px solid color-mix(in srgb, CanvasText 9%, transparent);
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 9%, transparent);
+}
+
+.grid-header > .grid-spacer,
+.grid-row > .grid-spacer {
+	padding: 0;
+	border: 0;
+}
+
+.grid-number,
+.grid-corner {
+	position: sticky;
+	left: 0;
+	z-index: 1;
+	text-align: right;
+	opacity: 1;
+	color: color-mix(in srgb, CanvasText 55%, transparent);
+	background: color-mix(in srgb, CanvasText 7%, Canvas);
+}
+
+.grid-corner {
+	z-index: 3;
+}
+
+.grid-cell.selected {
+	outline: 2px solid #3794ff;
+	outline-offset: -2px;
+	background: color-mix(in srgb, #3794ff 14%, transparent);
+}
+
+.sheet-tabs {
+	flex: 0 0 auto;
+	display: flex;
+	gap: 2px;
+	padding: 3px 6px 0;
+	overflow-x: auto;
+	border-top: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
+	font-size: 12px;
+}
+
+.sheet-tabs[hidden] {
+	display: none;
+}
+
+.sheet-tab {
+	padding: 3px 12px;
+	border: 1px solid transparent;
+	border-bottom: 0;
+	border-radius: 4px 4px 0 0;
+	background: none;
+	cursor: pointer;
+	white-space: nowrap;
+	opacity: 0.75;
+}
+
+.sheet-tab:hover {
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+}
+
+.sheet-tab.active {
+	opacity: 1;
+	font-weight: 600;
+	border-color: color-mix(in srgb, CanvasText 15%, transparent);
+	background: Canvas;
+	box-shadow: inset 0 -2px 0 #3794ff;
+}
+
+.sheet-tab.hidden-sheet {
+	font-style: italic;
+}
+
+/* A Markdown preview, close to GitHub's */
+.markdown-viewer {
+	overflow: auto;
+	outline: none;
+}
+
+.markdown-body {
+	max-width: 880px;
+	margin: 0 auto;
+	padding: 24px 32px 64px;
+	font-size: 14px;
+	line-height: 1.6;
+	overflow-wrap: break-word;
+}
+
+.markdown-body > :first-child {
+	margin-top: 0;
+}
+
+.markdown-body h1,
+.markdown-body h2 {
+	padding-bottom: 0.3em;
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+	margin: 1.4em 0 0.6em;
+	line-height: 1.25;
+}
+
+.markdown-body a {
+	color: #3794ff;
+	text-decoration: none;
+	cursor: pointer;
+}
+
+.markdown-body a:hover {
+	text-decoration: underline;
+}
+
+.markdown-body code {
+	font-family: var(--md-code-font, monospace);
+	font-size: 0.9em;
+	padding: 0.15em 0.35em;
+	border-radius: 4px;
+	background: color-mix(in srgb, CanvasText 8%, transparent);
+}
+
+.markdown-body pre {
+	padding: 12px 14px;
+	border-radius: 6px;
+	overflow: auto;
+	background: color-mix(in srgb, CanvasText 6%, Canvas);
+	line-height: 1.45;
+}
+
+.markdown-body pre code {
+	padding: 0;
+	background: none;
+	font-size: 12px;
+	white-space: pre;
+}
+
+.markdown-body blockquote {
+	margin: 0 0 1em;
+	padding: 0 1em;
+	border-left: 4px solid color-mix(in srgb, CanvasText 20%, transparent);
+	opacity: 0.85;
+}
+
+.markdown-body table {
+	border-collapse: collapse;
+	margin: 0 0 1em;
+	display: block;
+	overflow: auto;
+}
+
+.markdown-body th,
+.markdown-body td {
+	padding: 6px 12px;
+	border: 1px solid color-mix(in srgb, CanvasText 15%, transparent);
+}
+
+.markdown-body tr:nth-child(even) {
+	background: color-mix(in srgb, CanvasText 3%, transparent);
+}
+
+.markdown-body img {
+	max-width: 100%;
+}
+
+.markdown-body img.md-missing {
+	min-width: 24px;
+	min-height: 24px;
+	outline: 1px dashed color-mix(in srgb, CanvasText 30%, transparent);
+}
+
+.markdown-body hr {
+	border: 0;
+	height: 1px;
+	background: color-mix(in srgb, CanvasText 15%, transparent);
+	margin: 1.5em 0;
+}
+
+.markdown-body li.md-task-item {
+	list-style: none;
+}
+
+.markdown-body .md-task {
+	margin: 0 0.4em 0 -1.4em;
+	vertical-align: -2px;
+}
+
+/* A JSON tree */
+.json-viewer {
+	overflow: auto;
+	outline: none;
+	padding: 6px 0;
+	font-family: Menlo, Monaco, 'Courier New', monospace;
+	font-size: 12px;
+}
+
+.json-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 22px;
+	white-space: nowrap;
+	cursor: default;
+	outline: none;
+}
+
+.json-row:hover {
+	background: color-mix(in srgb, CanvasText 6%, transparent);
+}
+
+.json-row:focus {
+	background: color-mix(in srgb, #3794ff 16%, transparent);
+}
+
+.json-twisty {
+	flex: 0 0 16px;
+	opacity: 0.7;
+}
+
+.json-key {
+	color: #9cdcfe;
+}
+
+.json-string { color: #ce9178; }
+.json-number { color: #b5cea8; }
+.json-boolean { color: #569cd6; }
+.json-null { color: #569cd6; }
+.json-summary { opacity: 0.6; }
+
+@media (prefers-color-scheme: light) {
+	.json-key { color: #0451a5; }
+	.json-string { color: #a31515; }
+	.json-number { color: #098658; }
+	.json-boolean,
+	.json-null { color: #0000ff; }
+}
+
+.json-value {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.json-more {
+	margin: 2px 0;
+	padding: 1px 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 20%, transparent);
+	border-radius: 4px;
+	background: none;
+	cursor: pointer;
+	font-size: 11px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The sidebar as Arc has it (sidebar/tabsSidebar.ts). Colours come from Canvas and CanvasText,
+ * so both themes work; the space's colour tints the top.
+ * ------------------------------------------------------------------------------------------- */
+
+/* dockview's tab strips: the sidebar is the list of tabs; "View: Toggle Tab Bars" brings them back. */
+body:not(.tab-bars) .dv-tabs-and-actions-container {
+	display: none !important;
+}
+
+/* The browser's own bar holds back, reload and the address, which the sidebar holds while it shows tabs. */
+body.side-mode-tabs:not(.sidebar-hidden) .browser > .browser-bar {
+	display: none;
+}
+
+.side {
+	--side-hover: color-mix(in srgb, CanvasText 7%, transparent);
+	--side-active: color-mix(in srgb, CanvasText 13%, transparent);
+	--side-card: color-mix(in srgb, CanvasText 7%, transparent);
+	--side-muted: color-mix(in srgb, CanvasText 55%, transparent);
+	--space-color: #7c6cf2;
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+	background: linear-gradient(180deg, color-mix(in srgb, var(--space-color) 12%, transparent), transparent 45%);
+}
+
+.side-grow {
+	flex: 1 1 auto;
+}
+
+.side-button {
+	flex: 0 0 auto;
+	display: inline-grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 0;
+	border-radius: 6px;
+	background: none;
+	color: var(--side-muted);
+	cursor: pointer;
+}
+
+.side-button:hover:not(:disabled) {
+	background: var(--side-hover);
+	color: CanvasText;
+}
+
+.side-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.side-button.active {
+	background: var(--side-active);
+	color: CanvasText;
+}
+
+.side-tabs,
+.side-files {
+	flex: 1 1 auto;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+}
+
+body:not(.side-mode-files) .side-files,
+body.side-mode-files .side-tabs {
+	display: none;
+}
+
+.side-tabs {
+	padding: 8px 8px 6px;
+	gap: 6px;
+}
+
+/* The address card */
+.side-card {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	min-height: 36px;
+	padding: 4px 4px 4px 10px;
+	border-radius: 9px;
+	background: var(--side-card);
+	cursor: text;
+}
+
+.side-card:hover {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+}
+
+.side-card.editing {
+	background: Canvas;
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--space-color) 70%, transparent);
+}
+
+.side-card-text {
+	flex: 1 1 auto;
+	min-width: 0;
+}
+
+.side-card-host,
+.side-card-sub {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.side-card.placeholder .side-card-host,
+.side-card-sub {
+	color: var(--side-muted);
+}
+
+.side-card-sub {
+	font-size: 11.5px;
+}
+
+.side-card-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+}
+
+.side-card-button {
+	width: 24px;
+	height: 24px;
+	opacity: 0;
+}
+
+.side-card:hover .side-card-button,
+.side-card:focus-within .side-card-button {
+	opacity: 1;
+}
+
+.side-card.editing .side-card-button,
+.side-card.editing .side-card-zoom {
+	display: none;
+}
+
+.side-card-zoom {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	border: 0;
+	border-radius: 9px;
+	background: var(--side-active);
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.side-card-hint {
+	margin-top: -2px;
+	padding: 0 4px;
+	font-size: 11.5px;
+	color: var(--side-muted);
+}
+
+.side-card-hint.error {
+	color: #e5534b;
+}
+
+/* Favorites */
+.side-favs {
+	flex: 0 0 auto;
+	display: grid;
+	gap: 6px;
+}
+
+.side-favs[hidden] {
+	display: none;
+}
+
+.side-favs.empty {
+	min-height: 36px;
+	border: 1px dashed color-mix(in srgb, CanvasText 20%, transparent);
+	border-radius: 9px;
+}
+
+.side-fav {
+	position: relative;
+	display: grid;
+	place-items: center;
+	height: 40px;
+	border-radius: 9px;
+	background: var(--side-card);
+	cursor: pointer;
+}
+
+.side-fav:hover {
+	background: color-mix(in srgb, CanvasText 11%, transparent);
+}
+
+.side-fav.active {
+	background: color-mix(in srgb, CanvasText 18%, transparent);
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.side-fav:not(.open) .side-icon {
+	opacity: 0.6;
+}
+
+.side-fav:focus-visible,
+.side-row:focus-visible {
+	outline: 1px solid color-mix(in srgb, var(--space-color) 80%, transparent);
+	outline-offset: -1px;
+}
+
+/* The list */
+.side-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+	margin: 0 -4px;
+	padding: 0 4px;
+}
+
+.side-space-title {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	height: 28px;
+	line-height: 28px;
+	padding: 0 2px 0 8px;
+	font-weight: 600;
+	color: var(--side-muted);
+	white-space: nowrap;
+}
+
+.side-space-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* New Folder and "…": shown on the heading's hover or keyboard focus, as Arc does. */
+.side-space-title .side-space-action {
+	width: 24px;
+	height: 24px;
+	opacity: 0;
+}
+
+.side-space-title:hover .side-space-action,
+.side-space-title:focus-within .side-space-action,
+.side-space-title .side-space-action[aria-expanded='true'] {
+	opacity: 1;
+}
+
+.side-rename-icon {
+	width: 3em;
+	text-align: center;
+}
+
+.side-zone {
+	min-height: 8px;
+	border-radius: 8px;
+}
+
+.side-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 30px;
+	padding: 0 4px 0 calc(4px + var(--depth, 0) * 16px);
+	border-radius: 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.side-row:hover {
+	background: var(--side-hover);
+}
+
+.side-row.active {
+	background: var(--side-active);
+}
+
+/* As in Arc, a folder says it is open by its icon; no chevron. */
+.side-chev {
+	display: none !important;
+	flex: 0 0 14px;
+	display: inline-grid;
+	place-items: center;
+	color: var(--side-muted);
+}
+
+.side-chev .codicon {
+	font-size: 12px;
+}
+
+.side-icon {
+	flex: 0 0 18px;
+	width: 18px;
+	height: 18px;
+	display: inline-grid;
+	place-items: center;
+}
+
+.side-icon img {
+	width: 16px;
+	height: 16px;
+	object-fit: contain;
+}
+
+.side-row.folder .side-icon {
+	color: color-mix(in srgb, var(--space-color) 75%, CanvasText);
+}
+
+.side-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.side-row.folder .side-title {
+	font-weight: 600;
+}
+
+.side-row.unloaded .side-title {
+	color: var(--side-muted);
+}
+
+.side-row-button {
+	width: 22px;
+	height: 22px;
+}
+
+.side-row-button[hidden],
+.side-row .codicon.side-dirty {
+	display: none;
+}
+
+.side-close {
+	opacity: 0;
+}
+
+.side-row:hover .side-close,
+.side-row.active .side-close,
+.side-row:focus-within .side-close {
+	opacity: 1;
+}
+
+.side-row.dirty .codicon.side-dirty {
+	display: inline-block;
+	font-size: 10px;
+	opacity: 0.8;
+}
+
+.side-row.dirty:hover .codicon.side-dirty,
+.side-row.dirty.active .codicon.side-dirty {
+	display: none;
+}
+
+.side-row.attention .side-title::after {
+	content: ' •';
+	color: #e5a34b;
+}
+
+.side-rename {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 1px 4px;
+	border: 1px solid color-mix(in srgb, var(--space-color) 80%, transparent);
+	border-radius: 4px;
+	background: Canvas;
+	color: inherit;
+	font: inherit;
+	outline: 0;
+}
+
+.side-divider {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 6px 4px 2px;
+}
+
+.side-divider::before {
+	content: '';
+	flex: 1 1 auto;
+	height: 1px;
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.side-clear {
+	display: none;
+	align-items: center;
+	gap: 2px;
+	padding: 1px 4px;
+	border: 0;
+	border-radius: 4px;
+	background: none;
+	color: var(--side-muted);
+	font: inherit;
+	font-size: 11.5px;
+	cursor: pointer;
+}
+
+.side-divider.has-tabs .side-clear {
+	display: inline-flex;
+}
+
+.side-clear:hover {
+	background: var(--side-hover);
+	color: CanvasText;
+}
+
+.side-clear .codicon {
+	font-size: 12px;
+}
+
+.side-newtab {
+	color: var(--side-muted);
+}
+
+/* Terminal and file beside New Tab: muted, lit under the pointer. Always shown, so the row says
+   what else can be opened. */
+.side-newtab .side-newtab-kind {
+	flex: none;
+	opacity: 0.75;
+}
+
+.side-newtab .side-newtab-kind:hover,
+.side-newtab .side-newtab-kind:focus-visible {
+	opacity: 1;
+	/* The row under it already has the hover background: a step darker, or the button vanishes. */
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.side-empty {
+	padding: 6px 8px;
+	font-size: 12px;
+	color: var(--side-muted);
+	opacity: 0.8;
+}
+
+/* Dragging inside the sidebar */
+.side-row.dragged,
+.side-fav.dragged {
+	opacity: 0.35;
+}
+
+.drop-before::before,
+.drop-after::after {
+	content: '';
+	position: absolute;
+	left: calc(4px + var(--depth, 0) * 16px);
+	right: 4px;
+	height: 2px;
+	border-radius: 2px;
+	background: var(--space-color);
+	pointer-events: none;
+}
+
+.drop-before::before {
+	top: -1px;
+}
+
+.drop-after::after {
+	bottom: -1px;
+}
+
+.side-fav.drop-before::before,
+.side-fav.drop-after::after {
+	top: 6px;
+	bottom: 6px;
+	width: 3px;
+	height: auto;
+}
+
+.side-fav.drop-before::before {
+	left: -5px;
+	right: auto;
+}
+
+.side-fav.drop-after::after {
+	left: auto;
+	right: -5px;
+}
+
+.drop-into {
+	background: color-mix(in srgb, var(--space-color) 28%, transparent) !important;
+}
+
+.drop-zone {
+	outline: 1px dashed color-mix(in srgb, var(--space-color) 70%, transparent);
+	outline-offset: 2px;
+}
+
+/* The New Tab box (launcher.ts): in the middle of the window, above the pages, one large field
+   and the suggestions under it. */
+.launcher {
+	position: fixed;
+	z-index: 1150;
+	top: max(calc(var(--titlebar-height) + 24px), 18vh);
+	left: 50%;
+	transform: translateX(-50%);
+	width: min(680px, calc(100vw - 48px));
+	display: flex;
+	flex-direction: column;
+	padding: 8px;
+	border-radius: 14px;
+	border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+	background: color-mix(in srgb, CanvasText 4%, Canvas);
+	box-shadow: 0 24px 64px rgb(0 0 0 / 0.35), 0 4px 16px rgb(0 0 0 / 0.2);
+	animation: launcher-in 0.12s ease-out;
+}
+
+@keyframes launcher-in {
+	from {
+		opacity: 0;
+		transform: translateX(-50%) translateY(-6px) scale(0.98);
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.launcher {
+		animation: none;
+	}
+}
+
+.launcher-field {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	height: 52px;
+	padding: 0 14px;
+	border-radius: 10px;
+	background: Canvas;
+	border: 1px solid color-mix(in srgb, Highlight 70%, transparent);
+}
+
+.launcher-field .launcher-glyph {
+	font-size: 20px;
+	color: color-mix(in srgb, CanvasText 55%, transparent);
+}
+
+.launcher-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	height: 100%;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-size: 20px;
+	outline: none;
+}
+
+.launcher-input::placeholder {
+	color: color-mix(in srgb, CanvasText 40%, transparent);
+}
+
+.launcher-list {
+	max-height: min(440px, 55vh);
+	overflow-y: auto;
+	margin-top: 6px;
+}
+
+.launcher-list[hidden] {
+	display: none;
+}
+
+.launcher-item {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	height: 40px;
+	padding: 0 12px;
+	border-radius: 8px;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.launcher-item.active {
+	background: color-mix(in srgb, Highlight 22%, transparent);
+}
+
+.launcher-favicon {
+	flex: none;
+	width: 16px;
+	height: 16px;
+	border-radius: 3px;
+}
+
+.launcher-item .launcher-icon {
+	flex: none;
+	width: 16px;
+	font-size: 16px;
+	color: color-mix(in srgb, CanvasText 60%, transparent);
+}
+
+.launcher-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+	overflow: hidden;
+}
+
+.launcher-label {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 14px;
+}
+
+.launcher-detail {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 12px;
+	color: color-mix(in srgb, CanvasText 50%, transparent);
+}
+
+.launcher-hint {
+	flex: none;
+	font-size: 12px;
+	color: color-mix(in srgb, CanvasText 50%, transparent);
+}
+
+.launcher-item:not(.active) .launcher-hint:not(:empty) {
+	visibility: hidden;
+}
