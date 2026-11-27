@@ -25,6 +25,7 @@ import { confirm, type ExtensionStore } from './extensions';
 import { describeAccess, summarize } from './extensionManifest';
 import { DnrHost } from './dnrHost';
 import { glob, matchesAny } from './matchPattern';
+import { WebRequestRelay } from './webRequestHost';
 
 export interface WindowTabs {
 	readonly window: BrowserWindow;
@@ -40,6 +41,8 @@ interface Located extends WindowTabs {
 interface Caller {
 	readonly extension: string;
 	readonly frame?: WebContents;
+	/** The calling page's own frame; none for the worker. */
+	readonly senderFrame?: WebFrameMain;
 	/** The calling script's or page's address: relative paths are relative to it, as in Chrome. */
 	readonly base: string;
 }
@@ -102,6 +105,8 @@ export class ExtensionHost {
 	private menuWrite: NodeJS.Timeout | undefined;
 	/** `chrome.declarativeNetRequest`, which Electron does not enforce. */
 	readonly dnr: DnrHost;
+	/** `chrome.webRequest`, which Electron stops delivering once the session listens itself. */
+	private readonly webRequest: WebRequestRelay;
 
 	constructor(
 		private readonly store: ExtensionStore,
@@ -114,6 +119,19 @@ export class ExtensionHost {
 			tabIdOf: (contentsId) => (contentsId !== undefined && this.locate(contentsId) ? contentsId : -1),
 			hasActiveTab: (ext, tabId) => !!this.granted.get(ext)?.has(tabId),
 			setBadgeCount: (ext, tabId, text) => void this.setAction(ext, { tabId }, 'badge', text),
+		});
+		this.webRequest = new WebRequestRelay(session, {
+			hasPermission: (ext) => this.permissions(ext).has('webRequest'),
+			mayAccess: (ext, url) => this.mayAccess(ext, url),
+			matches: (patterns, url) => matchesAny(patterns, url),
+			tabOf: (contentsId) => {
+				const located = contentsId === undefined ? undefined : this.locate(contentsId);
+				return located ? { tabId: located.contents.id, windowId: located.window.id } : { tabId: -1, windowId: -1 };
+			},
+			frameIdOf: (frame) => this.frameIdOf(frame),
+			parentFrameIdOf: (frame) => this.parentFrameIdOf(frame),
+			send: (ext, name, args) => this.send(ext, name, args),
+			isActive: (ext) => this.store.isActive(ext),
 		});
 	}
 
@@ -161,6 +179,8 @@ export class ExtensionHost {
 				}
 			}
 			if (menusChanged) this.saveMenus();
+			// A removed or disabled extension's listeners go; an updated one's worker registers anew.
+			this.webRequest.refresh();
 			this.iconCache.clear();
 			this.toolbarChanged();
 		});
@@ -297,7 +317,7 @@ export class ExtensionHost {
 			if (set.size >= 64) this.liveFrames(extension);
 			if (set.size < 64) set.add(frame);
 		}
-		return this.dispatch({ extension, frame: event.sender, base: url }, method, args);
+		return this.dispatch({ extension, frame: event.sender, senderFrame: frame ?? undefined, base: url }, method, args);
 	}
 
 	private async dispatch(caller: Caller, method: unknown, args: unknown): Promise<unknown> {
@@ -324,6 +344,13 @@ export class ExtensionHost {
 		// installs them for every extension, so the gate is here.
 		if (method.startsWith('contextMenus.') && !this.mayUseMenus(ext)) throw new Error('The "contextMenus" permission is required.');
 		if (method.startsWith('notifications.') && !this.permissions(ext).has('notifications')) throw new Error('The "notifications" permission is required.');
+		if (method.startsWith('webRequest.')) {
+			if (!this.permissions(ext).has('webRequest')) throw new Error('The "webRequest" permission is required.');
+			if (method === 'webRequest.listen') return void this.webRequest.listen(ext, caller.senderFrame, args);
+			if (method === 'webRequest.unlisten') return void this.webRequest.unlisten(ext, args);
+			if (method === 'webRequest.handlerBehaviorChanged') return undefined;
+			throw new Error(`chrome.${method} is not available in HoverDeck.`);
+		}
 		switch (method) {
 			case 'events.listen': {
 				let set = this.listened.get(ext);

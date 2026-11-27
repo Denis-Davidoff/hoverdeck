@@ -3,7 +3,10 @@
 // ruleset that blocks a script, redirects another to a data: URL, sets a request header and a
 // response header, and allows everything inside one frame; a second ruleset is switched on and
 // one of its rules off again from the extension's worker; a dynamic rule added there blocks a
-// script and is still in force after a restart. No network: everything is served on 127.0.0.1.
+// script and is still in force after a restart. The same worker watches the requests with
+// chrome.webRequest, which HoverDeck feeds itself (src/main/webRequestHost.ts): Electron's own
+// delivers nothing once the session has listeners of its own. No network: everything is served
+// on 127.0.0.1.
 //
 //   npm run build && node scripts/check-dnr.mjs
 import { createHash, generateKeyPairSync } from 'node:crypto';
@@ -61,12 +64,26 @@ writeFileSync(join(folder, 'manifest.json'), JSON.stringify({
 	version: '1.0',
 	key: der.toString('base64'),
 	background: { service_worker: 'bg.js' },
-	permissions: ['declarativeNetRequest'],
+	permissions: ['declarativeNetRequest', 'webRequest'],
 	host_permissions: ['<all_urls>'],
 	web_accessible_resources: [{ resources: ['noop.js'], matches: ['<all_urls>'] }],
 	declarative_net_request: { rule_resources: [{ id: 'main', enabled: true, path: 'main.json' }, { id: 'extra', enabled: false, path: 'extra.json' }] },
 }));
-writeFileSync(join(folder, 'bg.js'), 'self.ready = true;');
+writeFileSync(join(folder, 'bg.js'), `self.ready = true;
+self.wr = [];
+const note = (event) => (d) => {
+	if (d.url.includes('127.0.0.1')) self.wr.push({ event, path: new URL(d.url).pathname, type: d.type, tab: d.tabId > 0, status: d.statusCode, error: d.error, req: Array.isArray(d.requestHeaders), res: Array.isArray(d.responseHeaders) });
+};
+chrome.webRequest.onBeforeRequest.addListener(note('onBeforeRequest'), { urls: ['<all_urls>'], types: ['script', 'xmlhttprequest'] });
+chrome.webRequest.onBeforeSendHeaders.addListener(note('onBeforeSendHeaders'), { urls: ['<all_urls>'] }, ['requestHeaders']);
+chrome.webRequest.onHeadersReceived.addListener(note('onHeadersReceived'), { urls: ['<all_urls>'] }, ['responseHeaders']);
+chrome.webRequest.onCompleted.addListener(note('onCompleted'), { urls: ['<all_urls>'] });
+chrome.webRequest.onErrorOccurred.addListener(note('onErrorOccurred'), { urls: ['<all_urls>'] });
+chrome.webRequest.onBeforeRequest.addListener(note('imagesOnly'), { urls: ['<all_urls>'], types: ['image'] });
+const gone = (d) => self.wr.push({ event: 'removed', path: new URL(d.url).pathname });
+chrome.webRequest.onCompleted.addListener(gone, { urls: ['<all_urls>'] });
+chrome.webRequest.onCompleted.removeListener(gone);
+`);
 writeFileSync(join(folder, 'noop.js'), 'window.surrogate = "extension";');
 writeFileSync(join(folder, 'main.json'), JSON.stringify([
 	{ id: 1, priority: 1, condition: { urlFilter: '/blocked.js', resourceTypes: ['script'] }, action: { type: 'block' } },
@@ -120,6 +137,16 @@ async function run(phase) {
 			check('a response header is set', hdr?.res === 'ok', JSON.stringify(hdr));
 			check('allowAllRequests on a frame lets its requests through', (await page.frame('window.blockedLoaded')) === 1, JSON.stringify(seen.filter((s) => s.path.startsWith('/blocked'))));
 			check('the dynamic rule is not there yet', (await page.read('window.dyn')) === 1);
+
+			const wr = await inWorker('self.wr');
+			const saw = (event, path) => wr.find((e) => e.event === event && e.path === path);
+			check('chrome.webRequest is HoverDeck\'s', (await inWorker(`String(chrome.webRequest.onBeforeRequest.addListener).includes('native code')`)) === false);
+			check('webRequest: onBeforeRequest sees a script of the page, in its tab', !!saw('onBeforeRequest', '/ok.js')?.tab && saw('onBeforeRequest', '/ok.js')?.type === 'script', JSON.stringify(wr.slice(0, 8)));
+			check('webRequest: request and response headers when asked for', !!saw('onBeforeSendHeaders', '/ok.js')?.req && !!saw('onHeadersReceived', '/ok.js')?.res);
+			check('webRequest: onCompleted with the status', saw('onCompleted', '/ok.js')?.status === 200);
+			check('webRequest: a request a rule blocked ends in onErrorOccurred', /BLOCKED_BY_CLIENT/.test(saw('onErrorOccurred', '/blocked.js')?.error ?? ''), JSON.stringify(wr.filter((e) => e.path === '/blocked.js')));
+			check('webRequest: a filter\'s types are honoured, and a removed listener hears nothing', !wr.some((e) => e.event === 'imagesOnly' || e.event === 'removed'));
+			check('webRequest: the page itself is filtered out by types', !saw('onBeforeRequest', '/page.html') && !!saw('onCompleted', '/page.html'));
 
 			check('a dynamic rule is added', (await inWorker(`chrome.declarativeNetRequest.updateDynamicRules({ addRules: [{ id: 7, condition: { urlFilter: '/dyn.js' }, action: { type: 'block' } }] })`)) === null);
 			check('and listed', JSON.stringify(await inWorker('chrome.declarativeNetRequest.getDynamicRules().then((r) => r.map((x) => x.id))')) === '[7]');

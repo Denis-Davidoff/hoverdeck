@@ -61,6 +61,8 @@ function install(): void {
 
 	// ---- events -------------------------------------------------------------------------
 	const listeners = new Map<string, Set<(...args: unknown[]) => unknown>>();
+	/** chrome.webRequest's listeners, by the id main knows them by (`<context>:<n>`). */
+	const webRequestListeners = new Map<string, (details: unknown) => unknown>();
 	const event = (name: string): Record<string, (fn?: any) => any> => {
 		const set = new Set<(...args: unknown[]) => unknown>();
 		listeners.set(name, set);
@@ -82,6 +84,20 @@ function install(): void {
 	const fire = (name: string, args: unknown[]): void => {
 		if (!ready) {
 			queued.push([name, args]);
+			return;
+		}
+		if (name === 'webRequest.event') {
+			// `[listener ids, details]`: main has matched the filters; each listener gets its own copy.
+			const [ids, details] = args as [string[], Record<string, unknown>];
+			for (const id of Array.isArray(ids) ? ids : []) {
+				const fn = webRequestListeners.get(id);
+				if (!fn) continue;
+				try {
+					fn({ ...details });
+				} catch (error) {
+					console.error(error);
+				}
+			}
 			return;
 		}
 		if (name === 'contextMenus.onClicked') {
@@ -174,6 +190,69 @@ function install(): void {
 		define(permissions, name, fn(`permissions.${name}`));
 	}
 	define(permissions, 'onAdded', event('permissions.onAdded'));
+
+	// ---- chrome.webRequest, fed by HoverDeck (main/webRequestHost.ts) ----
+	// Electron delivers nothing to its own once the session listens itself, which HoverDeck's
+	// always does. Observation only, as Chrome gives a Web Store extension: what a listener
+	// returns changes nothing. Each listener is registered in main with its filter, under an id
+	// of this context, so main sends only what a filter takes.
+	let manifestPermissions: unknown[] = [];
+	try {
+		const declared = chrome.runtime?.getManifest?.()?.permissions;
+		manifestPermissions = Array.isArray(declared) ? declared : [];
+	} catch {
+		manifestPermissions = [];
+	}
+	if (manifestPermissions.includes('webRequest')) {
+		const context = (Math.random().toString(36).slice(2, 10) + Date.now().toString(36)).replace(/[^a-z0-9]/g, '').slice(0, 30).padEnd(6, '0');
+		let next = 0;
+		const webRequest: Record<string, any> = {};
+		const requestEvent = (name: string): Record<string, (...args: any[]) => any> => {
+			const ids = new Map<(details: unknown) => unknown, string>();
+			return {
+				addListener: (listener: any, filter?: any, spec?: any) => {
+					if (typeof listener !== 'function') throw new TypeError('The listener must be a function.');
+					if (!filter || typeof filter !== 'object' || !Array.isArray(filter.urls)) throw new TypeError('Invalid value for argument 2. Property \'urls\': Property is required.');
+					if (ids.has(listener)) return;
+					const id = `${context}:${++next}`;
+					ids.set(listener, id);
+					webRequestListeners.set(id, listener);
+					void call('webRequest.listen', [id, name, filter, spec]).catch((error: Error) => {
+						ids.delete(listener);
+						webRequestListeners.delete(id);
+						console.error(`chrome.webRequest.${name}.addListener: ${error.message}`);
+					});
+				},
+				removeListener: (listener: any) => {
+					const id = ids.get(listener);
+					if (id === undefined) return;
+					ids.delete(listener);
+					webRequestListeners.delete(id);
+					void host.invoke('webRequest.unlisten', [id]);
+				},
+				hasListener: (listener: any) => ids.has(listener),
+				hasListeners: () => ids.size > 0,
+			};
+		};
+		for (const name of ['onBeforeRequest', 'onBeforeSendHeaders', 'onSendHeaders', 'onHeadersReceived', 'onAuthRequired', 'onResponseStarted', 'onBeforeRedirect', 'onCompleted', 'onErrorOccurred']) {
+			webRequest[name] = requestEvent(name);
+		}
+		// Never fires: nothing here can ignore a listener's action, since none is taken.
+		webRequest.onActionIgnored = { addListener: () => {}, removeListener: () => {}, hasListener: () => false, hasListeners: () => false };
+		webRequest.handlerBehaviorChanged = fn('webRequest.handlerBehaviorChanged');
+		webRequest.MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES = 20;
+		webRequest.ResourceType = { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object', XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media', WEBSOCKET: 'websocket', WEBBUNDLE: 'webbundle', OTHER: 'other' };
+		webRequest.OnBeforeRequestOptions = { BLOCKING: 'blocking', REQUEST_BODY: 'requestBody', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnBeforeSendHeadersOptions = { REQUEST_HEADERS: 'requestHeaders', BLOCKING: 'blocking', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnSendHeadersOptions = { REQUEST_HEADERS: 'requestHeaders', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnHeadersReceivedOptions = { BLOCKING: 'blocking', RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnAuthRequiredOptions = { RESPONSE_HEADERS: 'responseHeaders', BLOCKING: 'blocking', ASYNC_BLOCKING: 'asyncBlocking', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnResponseStartedOptions = { RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnBeforeRedirectOptions = { RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnCompletedOptions = { RESPONSE_HEADERS: 'responseHeaders', EXTRA_HEADERS: 'extraHeaders' };
+		webRequest.OnErrorOccurredOptions = { EXTRA_HEADERS: 'extraHeaders' };
+		replace('webRequest', webRequest);
+	}
 
 	// ---- chrome.webNavigation, from the tab's own navigation events ----
 	const webNavigation = namespace('webNavigation');

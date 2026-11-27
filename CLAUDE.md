@@ -12240,7 +12240,11 @@ make it readable and keep it in sight.
   (still under reduced motion), done greyed, cancelled struck through. The raw status word (`inProgress`) is gone
   from the screen and kept for screen readers. No timeline dot: it overlapped the title.
 - **The pinned plan** (`planDock.ts`, in the footer after the question form): one line — title, the step under way,
-  "done/total", the bar — that unfolds into the list; ↑ scrolls to the card, × hides that plan until a new plan id.
+  "done/total", the bar — that unfolds into the list; ↑ scrolls to the card, × hides that plan until the next one.
+  **The next plan is told by its steps, not its id** (`isNextPlan` in `planState.ts`): Claude Code (`claude-plan`),
+  Gemini CLI and OpenCode (`acp-plan`) keep one id for the whole conversation and write each new list into it, so a
+  dismissal keyed by the id alone hid every later plan of the conversation. A list sharing none of the hidden one's
+  steps shows again; the same plan updated in place stays hidden.
   Which plan: `pinnedPlanIndex` in the leaf `planState.ts` (under test) — the most recently updated plan with steps
   still open, while the tab runs or when it was updated after the latest message (a plan left half done turns ago is
   not pinned). **Shown only on the Chat composer tab** (asked for) **and only while the card is not on screen**: an

@@ -1108,6 +1108,14 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     tab id, which finds its window each time it is asked, so a tab moved with its project is the
     same object; `closed` is ignored while another window still holds the id; `active` is the
     current window's.
+  - **A window's chat closing while the application runs on hands over what it owns**
+    (`outliveOwner` in chat/host.ts). The main window's provider is every other window's
+    `_lifetimeOwner`, and the extension registers each chat tab with that owner (`_windows`), whose
+    dispose disposes them all: closing the main window by hand on macOS (not a quit) closed the
+    chat tabs of every other window and stopped their agents. Not at a quit, its `_windows` is
+    emptied first, each other window's provider becomes its own owner (which keeps its saved panels
+    at the next quit: the extension reads `owner._shuttingDown`), and each chat tab's provider is
+    owned by the chat of the window holding the tab.
   - **At the quit the panels are kept, on a window closed they are forgotten**: the surface's
     dispose sets `_shuttingDown` on the provider and its owner when `quitting()` (index.ts) says
     so. A quit an unsaved file held up is not a quit.
@@ -1131,7 +1139,10 @@ view over the window, outside the renderer's own picture. Capture the page's tar
      page as `{ adopted: true }`, lists its pages and shells, and marks its workbench `leaving`, so
      dropping it does not save a layout over the one the target now owns (the layouts are in the
      one `localStorage` all windows share, by folder).
-  2. Main `release`s each page (`BrowserTabs.release`: the view leaves the window, no `closed`
+  2. Main points the project's chat tabs (by identity, in the layout) at the target window
+     (`handOverChatTabs`) before anything else can close the source: a window left with no project
+     closes, and its chat's dispose closes every chat tab still on it — the target's `restorePanel`
+     then found nothing, and the tab and its agents were gone. Main `release`s each page (`BrowserTabs.release`: the view leaves the window, no `closed`
      event; the target `take`s it) and each shell (`Terminals.release`/`take`: one `TerminalHost`
      for all windows, output routed by tab id; the target's `create` for that id answers with the
      replay of what was printed, then live output), and hands the layout to the target
@@ -1450,6 +1461,45 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     worker if it sleeps (`startWorkerForScope`) before `contextMenus.onClicked`. Items are kept in
     `userData/extensions/menus.json`, as Chrome keeps them across restarts, and a `create` with an
     existing id replaces it rather than failing (extensions that create their menu at every start).
+  - **A namespace HoverDeck provides is gated on its permission in main, not in the preload**
+    (`run` in extensionApi.ts): the preload installs `contextMenus` and `notifications` for every
+    extension, and their calls once worked without the permission — an extension that never asked
+    showed native notifications and added items to every page's menu, which the install question
+    had never listed. `contextMenus.*` needs `contextMenus` or `menus`, `notifications.*` needs
+    `notifications`, `webRequest.*` needs `webRequest`, as `webNavigation` and `cookies` already did;
+    kept menu items of an extension without the permission (removed, or an update dropped it) are
+    not shown. Removing an extension clears its menu items whether or not it ever set a button state.
+  - **`chrome.webRequest` is HoverDeck's** (`main/webRequestHost.ts`, the leaf `webRequestEvents.ts`
+    under test; the namespace replaced in the preload when the manifest declares `webRequest`).
+    Electron 45 stops delivering a single event to an extension's own `webRequest` as soon as the
+    session has a listener of its own (measured: nothing reached it once the session listened to
+    `onHeadersReceived` alone), and HoverDeck's always has one — the no-reporting headers, the
+    sign-in agent, the ad blocker, declarativeNetRequest. Each listener is registered in main with
+    its filter and extra info under an id of its context (`<context>:<n>`); main matches the filter
+    and sends `webRequest.event` with the listener ids; a new worker's listeners replace the old
+    worker's, a page's go when it leaves the extension. Fed from `NetHooks.setObserver`, which also
+    registers the five events no hook needs (`onSendHeaders`, `onResponseStarted`,
+    `onBeforeRedirect`, `onCompleted`, `onErrorOccurred`) while an observer is set; an observer sees
+    `onBeforeRequest` before any hook decides, and a request a hook cancels ends in
+    `onErrorOccurred` (`net::ERR_BLOCKED_BY_CLIENT`, checked). Shown only for an address and an
+    initiator its host permissions cover, never a request of the application or of an extension.
+    **Observation only**, as Chrome gives a Manifest V3 extension from the Web Store: a listener's
+    answer changes nothing (`blocking` is accepted and ignored), `onAuthRequired` and
+    `onActionIgnored` never fire, a sleeping worker is not woken for a request. `check:dnr` checks it.
+  - **An update that may do more is held until the user agrees** (`consentToMore` in extensions.ts,
+    `accessAdded` in the manifest leaf), as Chrome holds back an update that escalates permissions:
+    the consent at install covered what was listed then. New permissions or sites are listed in a
+    native question (Update / Not Now); declined, the installed version stays and the automatic check
+    does not ask again for that version in this run (Check for Updates from the palette asks again).
+    An update keeps the optional permissions the user granted (`optional` carried into the new record).
+  - **A tab moved with its project to another window is the same tab**: `BrowserTabs.release` /
+    `take` emit `detached` / `attached`, which the extension host turns into `tabs.onDetached` /
+    `onAttached` and re-keys under the window that has it, so its close there sends `tabs.onRemoved`
+    and clears its grants and button state.
+  - **Events go to an extension's pages by frame** (`WebFrameMain`, not WebContents), checked to
+    still be on the extension's origin before each send: a page left for a web address, or a
+    `chrome-extension://` iframe inside a web page, shares its WebContents with a site, and the
+    extension's events (cookie changes, addresses, selected text) went to that site's process.
   - **`permissions.contains` answers for what HoverDeck provides**: Electron answered "no" for any
     permission it does not know, and an extension asking before it made its menu never made it.
     **`permissions.request` grants only the optional permissions HoverDeck implements**
@@ -1462,7 +1512,7 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     the user choosing that tab: every background tab (`chrome.tabs.create({ active: false })`) came
     to the front. A page's `focus` counts only while its view is shown; otherwise the keyboard goes
     back to what had it (`giveFocusBack`).
-  - Not built: native messaging, `privacy`, `declarativeContent`, `fontSettings`, `downloads`, `history`,
+  - Not built: blocking `webRequest`, `onAuthRequired`, native messaging, `privacy`, `declarativeContent`, `fontSettings`, `downloads`, `history`,
     `identity`, `offscreen`, side panels, the store's publisher key pinned, other
     stores (Edge Add-ons, Firefox). `electron-chrome-extensions` covers much of the API surface;
     check its licence before reading its code.
@@ -1489,6 +1539,12 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     fails keeps its last copy; a body starting with `<` (an HTML error page) is refused.
   - **`FilterSet_addFilters(set, text, undefined)` throws "failed to downcast any to string"**:
     the binding takes an explicit `undefined` as an options object. Always pass an object.
+  - **An engine read from disk is asked about one request before it is used** (`engineProbe` in
+    `adblockOwnList.ts`, a request HoverDeck's own list — in every engine — blocks). adblock-rs's
+    binding throws away `deserialize`'s verdict (0.13.6, `js/src/lib.rs`), so a damaged
+    `engine.dat`, or one an earlier adblock-rs wrote (its format is not kept across minor
+    versions), loaded without an error into an engine with no filters, the shield reading ready.
+    One that lets the probe through is refused; with no engine, the next check builds one.
   - **The engine is built in a utility process** (`adblockBuilder.js`, a second main entry in
     `electron.vite.config.ts`) and written serialized to `userData/adblock/engine.dat`: parsing a
     quarter of a million filters takes a few hundred megabytes for a moment, which go back to the
@@ -1518,7 +1574,9 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   - **Requests**: the `netHooks` 'adblock' hook on http, https, ws, wss. `main_frame` is never
     blocked and resets the tab's counts; requests of extensions, DevTools and the application are
     left alone; an allowed site (`settings.json` `allow`, matched label by label through a set) is
-    left alone. The source is the frame's own document (`frame.parent` for a frame being loaded),
+    left alone — **a request its service worker sends on as well**: such a request has no tab and
+    no frame, only the site as its initiator, so with no tab the initiator's host is checked
+    (measured: `webContentsId` undefined, `initiatorOrigin` the site). The source is the frame's own document (`frame.parent` for a frame being loaded),
     else the initiator, else the tab's site. **The tab's site comes from its `did-navigate`
     (`tops`)**, not from `webContents.getURL()` on every request. A URL with no `?` is asked the
     plain yes-or-no first (`debug: false`); only a block or a URL with parameters gets the full
@@ -1553,6 +1611,14 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     procedural filters hit; every 2 s at most, less where counting costs, only on screen. Main
     sums the frames and tells the windows (`adblock:changed`, at most every 250 ms per tab, and on
     `did-navigate` so the shield names the new site).
+  - **The Rust crates linked into `index.node` have their notices in
+    `third-party/adblock-rs-crates.md`** (61 crates: MIT, Apache-2.0, ISC, Unicode-3.0, Unlicense,
+    MPL-2.0), written from `cargo tree -e normal,no-proc-macro` by `npm run notices:adblock`
+    (`scripts/adblock-notices.mjs`), each crate's licence files read from cargo's registry, identical
+    texts once. Three crates publish no licence file (flatbuffers, seahash, selectors): their
+    manifest's licence is written out with their authors. Commit the file after an adblock-rs
+    upgrade; `package:mac` copies it beside the binding as `NOTICES.md` and refuses one written for
+    another version.
   - **The checks** serve their own list and resources (`HOVERDECK_ADBLOCK_LISTS`,
     `HOVERDECK_ADBLOCK_RESOURCES`, honoured only with `HOVERDECK_CHECK=1`), so `check:adblock` needs
     no network. Element hiding works on an IP host here (the AdBlock extension skips them).
