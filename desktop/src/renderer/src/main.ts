@@ -6,14 +6,15 @@ import {
 	type DockviewGroupPanel,
 	type DockviewTheme,
 	type IContentRenderer,
+	type IDockviewPanel,
 	type IHeaderActionsRenderer,
 	type IGroupHeaderProps,
 } from 'dockview-core';
 import '@vscode/codicons/dist/codicon.css';
 import './vendor/dockview.css';
 import './styles.css';
-import type { AppCommand, TabId, WorkspaceState } from '../../shared/api';
-import { BrowserPanel, browserPanel, openPages, relayoutBrowsers, setAddressFocus, type BrowserPanelParams } from './browserPanel';
+import type { AppCommand, ChatAction, ProjectHandover, ProjectTarget, TabId, WorkspaceState } from '../../shared/api';
+import { BrowserPanel, browserPanel, openPages, relayoutBrowsers, setAddressCandidates, setAddressFocus, type BrowserPanelParams } from './browserPanel';
 import type { SpaceItem, SpaceNode } from '../../shared/spaces';
 import { SpaceStore } from './sidebar/spaceStore';
 import { TabsSidebar, type SidebarMode } from './sidebar/tabsSidebar';
@@ -33,7 +34,11 @@ import { dirtyDocs, dirtyDocsOf, dropDocumentScope, saveAll, setCompareHandler, 
 import { setPaletteSource, showPalette, type PaletteCommand } from './palette';
 import { notify } from './toasts';
 import { showLauncher } from './launcher';
+import { MetricsPanel, metricsPanelId } from './metricsPanel';
+import { ChatTabPanel, chatTabByKey, chatTabPanel, isChatTabParams, type ChatTabParams } from './chatTabPanel';
+import { beginReturn, installChatTabDnd } from './chatTabDnd';
 import { clearHistory, historyCandidates } from './history';
+import { addExtension, checkExtensionUpdates, manageExtensions, webStoreHome } from './extensionCommands';
 import type { Candidate } from '../../shared/launcherSuggest';
 import { ViewerPanel, viewerPanel, viewerPanelId, type ViewerPanelParams } from './viewers/viewerPanel';
 import { isTextKind, opensInViewer, setLinkOpener, setOpener, viewerKind, viewName, type OpenMode } from './viewers/kinds';
@@ -60,6 +65,8 @@ interface Workbench {
 	saveTimer: number;
 	/** Its saved tabs were put back (lazily, the first time it came to the front). */
 	restored: boolean;
+	/** Its project is moving to another window, which saves its layout from now on. */
+	leaving?: boolean;
 }
 const workbenches = new Map<string, Workbench>();
 let current: Workbench | undefined;
@@ -144,8 +151,8 @@ function newTabId(): TabId {
  * its suggestions; the tab is made when something is chosen, in the group in front when it was
  * opened. Programmatic opens (a link, the chat) call `openBrowserTab` directly.
  */
-export function newTabFromLauncher(): void {
-	const group = api.activeGroup;
+/** What an address field can suggest: the open tabs, the space's bookmarks and the history. */
+export function addressCandidates(): Candidate[] {
 	const flatten = (nodes: readonly SpaceNode[]): SpaceItem[] => nodes.flatMap((node) => node.type === 'folder' ? flatten(node.children) : [node]);
 	const space = spaceStore?.space;
 	const bookmarks: Candidate[] = space
@@ -154,8 +161,14 @@ export function newTabFromLauncher(): void {
 		}))
 		: [];
 	const tabs: Candidate[] = openPages().filter((page) => api.getPanel(page.id)).map((page) => ({ kind: 'tab', url: page.url, title: page.title, id: page.id, ...(page.favicon ? { favicon: page.favicon } : {}) }));
+	return [...tabs, ...bookmarks, ...historyCandidates()];
+}
+
+export function newTabFromLauncher(): void {
+	const group = api.activeGroup;
+	const candidates = addressCandidates();
 	showLauncher({
-		candidates: () => [...tabs, ...bookmarks, ...historyCandidates()],
+		candidates: () => candidates,
 		open: (input) => {
 			openBrowserTab(input || undefined, group && api.getGroup(group.id) ? group : undefined);
 		},
@@ -177,6 +190,36 @@ export function openBrowserTab(input?: string, group?: DockviewGroupPanel, inact
 		...(target ? { position: { referenceGroup: target } } : {}),
 	});
 	return id;
+}
+
+/**
+ * A link (a terminal's, a Markdown preview's): a mini window, as every link is; only ⌘T and New
+ * Tab make a browser tab. A tab still, where main would not open one (not a web address).
+ */
+function openLinkInMini(url: string): void {
+	void window.hoverdeck.browser.openMini(url).then((opened) => {
+		if (!opened) {
+			openBrowserTab(url);
+		}
+	});
+}
+
+/** The Process Explorer: one tab per workbench, brought forward when it is already open. */
+export function openProcessExplorer(): void {
+	const open = api.getPanel(metricsPanelId);
+	if (open) {
+		open.api.setActive();
+		return;
+	}
+	const target = api.activeGroup;
+	api.addPanel({
+		id: metricsPanelId,
+		component: 'metrics',
+		tabComponent: 'icon',
+		title: 'Process Explorer',
+		params: { icon: 'pulse' },
+		...(target ? { position: { referenceGroup: target } } : {}),
+	});
 }
 
 /** A terminal in `cwd`, else in the open folder, else in the home folder. */
@@ -301,6 +344,76 @@ function openProject(folder: string): void {
 	void window.hoverdeck.workspace.open(folder);
 }
 
+/**
+ * Moves a project to another window, its unsaved files settled first. Its pages and shells go
+ * running: their tabs are listed in what is handed over, with the layout to put them back in
+ * (a page as `adopted`, so the target does not load it again). This window then lets it go
+ * without saving its layout, which is the target's to save now.
+ */
+async function moveProject(folder: string, target: ProjectTarget): Promise<void> {
+	if (!(await settleUnsaved(dirtyDocsOf(folder), 'the project moves'))) {
+		return;
+	}
+	const wb = workbenches.get(folder);
+	const handover: { layout: string; browsers: TabId[]; terminals: TabId[] } = { layout: '', browsers: [], terminals: [] };
+	if (wb?.restored) {
+		const json = serializeLayout(wb.api) as { panels: Record<string, { contentComponent?: string; params?: Record<string, unknown> }> };
+		for (const [id, panel] of Object.entries(json.panels)) {
+			if (panel.contentComponent === 'browser') {
+				panel.params = { adopted: true } satisfies BrowserPanelParams;
+				handover.browsers.push(id);
+			} else if (panel.contentComponent === 'terminal') {
+				handover.terminals.push(id);
+			} else if (panel.contentComponent === 'chatTab') {
+				// Its conversations stay live: the target window takes the tab up by its identity.
+				chatTabPanel(id)?.detach();
+			}
+		}
+		handover.layout = JSON.stringify(json);
+	}
+	if (wb) {
+		clearTimeout(wb.saveTimer);
+		wb.saveTimer = 0;
+		wb.leaving = true;
+	}
+	const error = await window.hoverdeck.workspace.move(folder, target, handover satisfies ProjectHandover);
+	if (error) {
+		if (wb) {
+			wb.leaving = false;
+			for (const panel of wb.api.panels) {
+				chatTabPanel(panel.id)?.reattach();
+			}
+		}
+		notify(error, { level: 'error' });
+	}
+}
+
+/**
+ * The layout a project came with from another window, written where its workbench reads it
+ * before the workbench is made. States are applied in order, each after the handover before it.
+ */
+let applying = Promise.resolve();
+let waiting = 0;
+function receiveWorkspace(state: WorkspaceState): void {
+	// Nothing to wait for: applied at once, as it always was.
+	if (!waiting && !state.handover) {
+		applyWorkspace(state);
+		return;
+	}
+	waiting++;
+	applying = applying.then(async () => {
+		if (state.handover && state.folder) {
+			const handover = await window.hoverdeck.workspace.takeHandover(state.folder).catch(() => undefined);
+			if (handover?.layout && !workbenches.has(state.folder)) {
+				localStorage.setItem(layoutKey(state.folder), handover.layout);
+			}
+		}
+		applyWorkspace(state);
+	}).finally(() => {
+		waiting--;
+	});
+}
+
 /** The file selected with Explorer → Select for Compare. */
 let compareLeft: string | undefined;
 
@@ -415,6 +528,9 @@ function runCommand(command: AppCommand): void {
 		case 'toggleChat':
 			chat?.toggle();
 			break;
+		case 'processExplorer':
+			openProcessExplorer();
+			break;
 		case 'focusExplorer':
 			setSidebar(true);
 			sidebar.setMode('files');
@@ -443,6 +559,45 @@ async function openInMiniWindow(panelId: string): Promise<void> {
 		workbenchOf(panelId)?.api.getPanel(panelId)?.api.close();
 	} else {
 		panel.reattach();
+	}
+}
+
+/**
+ * What the chat asks of its tabs in the workbench (`ChatAction` `panel…`): a conversation or a
+ * terminal moved out of the side chat into a tab of its own, and that tab kept in step.
+ */
+function chatTabAction(action: Extract<ChatAction, { kind: `panel${string}` }>): void {
+	const tab = chatTabByKey(action.key);
+	const panel = (): IDockviewPanel | undefined => {
+		const id = [...workbenches.values()].flatMap((wb) => wb.api.panels).find((p) => chatTabPanel(p.id) === tab)?.id;
+		return id ? workbenchOf(id)?.api.getPanel(id) : undefined;
+	};
+	switch (action.kind) {
+		case 'panelOpen': {
+			const params: ChatTabParams = { key: action.key, icon: 'comment-discussion' };
+			api.addPanel({ id: `chat-tab-${crypto.randomUUID()}`, component: 'chatTab', tabComponent: 'icon', title: action.title || 'Chat', params });
+			return;
+		}
+		case 'panelIdentity':
+			panel()?.api.updateParameters({ key: action.key, identity: action.identity });
+			return;
+		case 'panelTitle': {
+			const found = panel();
+			if (found) {
+				found.api.setTitle(action.title);
+				found.api.updateParameters({ ...(found.params as ChatTabParams), icon: action.icon });
+			}
+			return;
+		}
+		case 'panelReload':
+			tab?.load();
+			return;
+		case 'panelReveal':
+			panel()?.api.setActive();
+			tab?.focus();
+			return;
+		case 'panelClose':
+			tab?.closeFromChat();
 	}
 }
 
@@ -478,10 +633,15 @@ function paletteCommands(): PaletteCommand[] {
 		{ id: 'openInEditor', label: 'View: Open in Editor', keys: keys('⇧⌘V', 'Ctrl+Shift+V'), run: run('openPreview'), when: () => isTextKind(viewerPanel(api.activePanel?.id ?? '')?.path ?? '') },
 		{ id: 'newBrowserTab', label: 'Browser: New Tab', keys: keys('⌘T', 'Ctrl+T'), run: run('newBrowserTab') },
 		{ id: 'clearHistory', label: 'Browser: Clear Browsing History', run: () => clearHistory() },
+		{ id: 'extensionsManage', label: 'Extensions: Manage Extensions', run: () => void manageExtensions((url) => openBrowserTab(url)) },
+		{ id: 'extensionsAdd', label: 'Extensions: Add from the Chrome Web Store…', run: () => void addExtension((url) => openBrowserTab(url)) },
+		{ id: 'extensionsStore', label: 'Extensions: Open the Chrome Web Store', run: () => openBrowserTab(webStoreHome) },
+		{ id: 'extensionsUpdate', label: 'Extensions: Check for Updates', run: () => void checkExtensionUpdates() },
 		{ id: 'newTerminal', label: 'Terminal: New Terminal', keys: keys('⌃⇧`', 'Ctrl+Shift+`'), run: run('newTerminal') },
 		{ id: 'clearTerminal', label: 'Terminal: Clear', keys: keys('⌘K', ''), run: run('clearTerminal'), when: () => !!terminalPanel(active() ?? '') },
 		{ id: 'toggleSidebar', label: 'View: Toggle Sidebar', keys: keys('⌘B', 'Ctrl+B'), run: run('toggleSidebar') },
 		{ id: 'toggleChat', label: 'View: Toggle Chat', keys: keys('⌥⌘B', 'Ctrl+Alt+B'), run: run('toggleChat') },
+		{ id: 'processExplorer', label: 'Developer: Open Process Explorer', run: run('processExplorer') },
 		{ id: 'chatLeft', label: 'View: Move Chat to the Left of the Content', run: () => chat?.setSide('left'), when: () => chat?.side !== 'left' },
 		{ id: 'chatRight', label: 'View: Move Chat to the Right of the Content', run: () => chat?.setSide('right'), when: () => chat?.side === 'left' },
 		{ id: 'focusExplorer', label: 'View: Show Explorer', keys: keys('⇧⌘E', 'Ctrl+Shift+E'), run: run('focusExplorer') },
@@ -577,7 +737,7 @@ function installSidebarSash(sash: HTMLElement): void {
 		sash.setPointerCapture(event.pointerId);
 		sash.classList.add('dragging');
 		freezeViews();
-		// Measured from the sidebar's own left edge: the activity bar stands before it.
+		// Measured from the sidebar's own left edge.
 		const left = document.getElementById('sidebar')!.getBoundingClientRect().left;
 		const move = (e: PointerEvent): void => setSidebar(true, Math.round(Math.min(600, Math.max(160, e.clientX - left))));
 		const up = (): void => {
@@ -621,6 +781,13 @@ function serializeLayout(from: DockviewApi): unknown {
 			case 'diff':
 				panel.params = isDiffParams(params) ? { ...params } : {};
 				break;
+			case 'metrics':
+				panel.params = { icon: 'pulse' };
+				break;
+			case 'chatTab':
+				// Its provider's identity: main finds the chat tab again by it.
+				panel.params = isChatTabParams(params) && params.identity ? { identity: params.identity, icon: params.icon ?? 'comment-discussion' } : {};
+				break;
 			case 'chatText':
 				// Only the keys: the texts are in memory and are not saved.
 				panel.params = isChatTextParams(params) ? { key: params.key, title: params.title, name: params.name, ...(params.before ? { before: params.before } : {}) } : {};
@@ -638,7 +805,7 @@ function saveLayout(wb: Workbench | undefined = current): void {
 	}
 	clearTimeout(wb.saveTimer);
 	wb.saveTimer = 0;
-	if (!restoring && wb.restored) {
+	if (!restoring && wb.restored && !wb.leaving) {
 		localStorage.setItem(layoutKey(wb.key || undefined), JSON.stringify(serializeLayout(wb.api)));
 	}
 }
@@ -859,6 +1026,10 @@ async function start(): Promise<void> {
 					return new DiffPanel(id);
 				case 'chatText':
 					return new ChatTextPanel(id);
+				case 'metrics':
+					return new MetricsPanel();
+				case 'chatTab':
+					return new ChatTabPanel(id);
 				default:
 					return new WelcomePanel();
 			}
@@ -886,7 +1057,14 @@ async function start(): Promise<void> {
 			relayoutBrowsers();
 			scheduleSave(wb);
 		});
-		wb.api.onWillDragPanel(dragStarted);
+		wb.api.onWillDragPanel((event) => {
+			dragStarted();
+			// A chat tab may go back into the side chat: its drop zone shows over it.
+			const key = chatTabPanel(event.panel.id)?.key;
+			if (key) {
+				beginReturn(key);
+			}
+		});
 		wb.api.onWillDragGroup(dragStarted);
 		sidebar?.bind(wb.api);
 		return wb;
@@ -911,7 +1089,7 @@ async function start(): Promise<void> {
 	installDownloads(document.body);
 	setTabMenu((panelId, event) => openMenu({ x: event.clientX, y: event.clientY }, tabMenuEntries(panelId), 'Tab actions'));
 	setOpener((path, mode, toSide) => openFile(path, mode, toSide));
-	setLinkOpener((url) => openBrowserTab(url));
+	setLinkOpener(openLinkInMini);
 	const store = await SpaceStore.load();
 	spaceStore = store;
 	sidebar = new TabsSidebar(store, {
@@ -920,6 +1098,7 @@ async function start(): Promise<void> {
 		},
 		folder: () => workspace.folder,
 		newBrowserTab: (input) => (input === undefined ? newTabFromLauncher() : void openBrowserTab(input)),
+		addressCandidates,
 		newTerminal: () => openTerminal(),
 		pickFile: () => showPalette(''),
 		openFile: (path) => openFile(path),
@@ -927,13 +1106,20 @@ async function start(): Promise<void> {
 		tabMenu: tabMenuEntries,
 		toggleSidebar: () => runCommand('toggleSidebar'),
 		sidebarHidden: () => document.body.classList.contains('sidebar-hidden'),
-		showCommands: () => showPalette('>'),
+		dragPanel: (panelId) => {
+			const key = chatTabPanel(panelId)?.key;
+			if (key) {
+				beginReturn(key);
+			}
+			return !!key;
+		},
 	});
 	sidebar.onMode = (mode) => {
 		writeSidebar({ mode });
 		relayoutBrowsers();
 	};
 	setAddressFocus(() => sidebar.focusAddress());
+	setAddressCandidates(addressCandidates);
 	explorer = new Explorer({
 		openFile: (path, mode) => openFile(path, mode),
 		newTerminal: (cwd) => openTerminal(undefined, cwd),
@@ -948,14 +1134,14 @@ async function start(): Promise<void> {
 	setCompareWithDisk((path) => openDiff({ kind: 'disk', path }));
 	window.hoverdeck.workspace.onOpenRequest((folder) => openProject(folder));
 	aside.append(sidebar.element);
-	document.getElementById('activity')!.append(sidebar.activity);
 	sidebar.files.append(explorer.element);
 	installSidebarSash(sash);
 	const side = readSidebar();
 	setSidebar(side.shown, side.width);
 	sidebar.setMode(side.mode);
 	// The chat on the right, shown at first unless a check asked for the classic layout.
-	chat = new ChatPanel(chatAside, chatSash, { openBrowser: (url, background) => openBrowserTab(url, undefined, background), openFile: (path) => openFile(path), openText: openChatText }, !classicLayout);
+	chat = new ChatPanel(chatAside, chatSash, { openBrowser: (url, background) => openBrowserTab(url, undefined, background), openFile: (path) => openFile(path), openText: openChatText, panel: chatTabAction }, !classicLayout);
+	installChatTabDnd({ chatAside, targets: () => [workbenchHost, aside] });
 	// The window in full screen keeps the whole workbench; only the traffic lights go (macOS hides
 	// them), so the title bar loses the room it kept for them.
 	const fullScreen = (on: boolean): void => {
@@ -964,13 +1150,18 @@ async function start(): Promise<void> {
 	window.hoverdeck.fullScreen.onChange(fullScreen);
 	void window.hoverdeck.fullScreen.get().then(fullScreen);
 	const titlebar = document.querySelector<HTMLElement>('.titlebar')!;
-	installTitleActions(titlebar, chat);
+	installTitleActions(titlebar, chat, () => showPalette('>'));
 	projectBar = new ProjectBar({
 		open: (path) => openProject(path),
 		// A project leaves with its editors: its own unsaved files are settled first.
 		close: (path) => void closeProject(path),
 		add: () => void window.hoverdeck.workspace.choose(),
+		move: (path, target) => void moveProject(path, target),
+		dragStarted,
+		toggleSidebar: () => runCommand('toggleSidebar'),
 	});
+	// A chip of this window dropped on another: that window asks for the project.
+	window.hoverdeck.workspace.onMoveRequest(({ folder, target }) => void moveProject(folder, target));
 	titlebar.prepend(projectBar.element);
 	projectBar.update(workspace);
 	const bars = localStorage.getItem(tabBarsKey);
@@ -990,8 +1181,10 @@ async function start(): Promise<void> {
 	});
 
 	window.hoverdeck.onCommand(runCommand);
-	setTerminalLinkHandler((url) => openBrowserTab(url));
+	setTerminalLinkHandler(openLinkInMini);
 	window.hoverdeck.browser.onFocused((id) => api.getPanel(id)?.api.setActive());
+	window.hoverdeck.browser.onRequestClose((id) => void closePanels([id]));
+	window.addEventListener('hoverdeck-extensions-manage', () => void manageExtensions((url) => openBrowserTab(url)));
 	// A page opens its popups beside itself, in its own project's workbench, in front or not.
 	window.hoverdeck.browser.onOpenUrl((open) => {
 		const into = workbenchOf(open.openerId)?.api ?? api;
@@ -1018,13 +1211,16 @@ async function start(): Promise<void> {
 			title: 'New Tab',
 			params,
 			inactive: tab.background,
-			...(opener ? { position: { referencePanel: opener, index: (opener.group.panels.indexOf(opener) + 1) } } : {}),
+			// With no opener and no active group (the window behind another), dockview makes a group
+			// of its own for the panel, where it is in front whatever `inactive` says: a background
+			// tab an extension opened (`chrome.tabs.create({ active: false })`) came to the front.
+			...(opener ? { position: { referencePanel: opener, index: (opener.group.panels.indexOf(opener) + 1) } } : (into.activeGroup ?? into.groups[0]) ? { position: { referenceGroup: (into.activeGroup ?? into.groups[0])! } } : {}),
 		});
 	});
 
 	// The folder main opened before this page loaded, and the tabs it had.
-	applyWorkspace(initial);
-	window.hoverdeck.workspace.onChanged((state) => applyWorkspace(state));
+	receiveWorkspace(initial);
+	window.hoverdeck.workspace.onChanged((state) => receiveWorkspace(state));
 	window.hoverdeck.ready();
 }
 

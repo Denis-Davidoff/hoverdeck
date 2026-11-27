@@ -2485,9 +2485,41 @@ export function geminiEvents(update: unknown): AgentEvent[] {
 			const window = typeof u.size === 'number' && u.size > 0 ? u.size : undefined;
 			return used !== undefined || window !== undefined ? [{ type: 'context', used, window }] : [];
 		}
+		case 'plan':
+			return acpPlan(u);
 		default:
 			return [];
 	}
+}
+
+/**
+ * An ACP `plan` update as the chat's plan card: `entries` of
+ * `{ content, priority, status: pending | in_progress | completed }`, the whole
+ * plan every time (the spec: a client replaces the plan it has). One plan per
+ * conversation, so one id, updated in place like Claude Code's TodoWrite. ACP has
+ * no cancelled step. An empty plan says nothing: the card keeps its last steps.
+ * Written twice — `opencodeProtocol.ts` is a leaf and may not import this.
+ */
+export function acpPlan(u: Record<string, unknown>): AgentEvent[] {
+	const entries = Array.isArray(u.entries) ? u.entries.filter(isRecord).filter(entry => typeof entry.content === 'string' && entry.content.trim()).slice(0, 100) : [];
+	if (!entries.length) {
+		return [];
+	}
+	let working = false;
+	const steps = entries.map((entry, index) => {
+		// The card shows one step under way; a second `in_progress` reads as waiting.
+		const status = entry.status === 'completed' ? 'done' as const
+			: entry.status === 'in_progress' && !working ? (working = true, 'inProgress' as const)
+			: 'pending' as const;
+		return { id: String(index), text: planText(entry.content as string), status };
+	});
+	return [{ type: 'plan', id: 'acp-plan', title: 'Plan', steps }];
+}
+
+/** A plan step's text, at most 2 000 code points, never splitting a surrogate pair. */
+function planText(text: string): string {
+	const points = Array.from(text.trim());
+	return points.length > 2000 ? `${points.slice(0, 2000).join('')}…` : points.join('');
 }
 
 function geminiToolUpdate(u: Record<string, unknown>): ToolUpdate {

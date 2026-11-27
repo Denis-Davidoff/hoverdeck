@@ -128,6 +128,7 @@ export function installMenu({ dev, recent, openRecent, defaultBrowser }: MenuCon
 				command('Actual Size', 'CmdOrCtrl+0', 'zoomReset'),
 				{ type: 'separator' },
 				command('Page Developer Tools', 'Alt+CmdOrCtrl+I', 'devtools'),
+				command('Process Explorer', '', 'processExplorer'),
 				{ role: 'togglefullscreen' },
 				...(dev ? [{ type: 'separator' as const }, { role: 'toggleDevTools' as const, label: 'Application Developer Tools', accelerator: 'Alt+Shift+CmdOrCtrl+I' }] : []),
 			],

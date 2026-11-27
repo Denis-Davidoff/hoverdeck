@@ -1353,6 +1353,12 @@ export type ViewToHost =
 	| { readonly type: 'placeTerminal'; readonly id: string; readonly target: string; readonly after: boolean }
 	| { readonly type: 'beginTabDrag'; readonly id: string; readonly draft: string }
 	| { readonly type: 'acceptTabDrop'; readonly source: string; readonly id: string; readonly token: string }
+	/** A terminal of another chat surface dropped here (`chatTerminalDragType`): it moves, live. */
+	| { readonly type: 'acceptTerminalDrop'; readonly source: string; readonly id: string; readonly token: string }
+	/** A terminal tab began to be dragged (the desktop app freezes its pages under the drag). */
+	| { readonly type: 'beginTerminalDrag'; readonly id: string }
+	/** A tab or terminal drag ended; `dropped` is whether anything took it (the desktop app reads it). */
+	| { readonly type: 'endTabDrag'; readonly id: string; readonly kind: 'chat' | 'terminal'; readonly dropped: boolean }
 	| { readonly type: 'moveTabTo'; readonly id: string; readonly target: string; readonly draft: string }
 	| { readonly type: 'moveTabToNew'; readonly id: string; readonly draft: string; readonly location: 'tab' | 'window' }
 	| { readonly type: 'selectTab'; readonly id: string }

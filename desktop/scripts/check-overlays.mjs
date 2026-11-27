@@ -67,7 +67,7 @@ try {
 		await sleep(500);
 	};
 	/** The pages main is showing, by path. */
-	const shown = () => app.mainEval(`${electron}.BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible()).map(v => new URL(v.webContents.getURL()).pathname).sort().join(',')`);
+	const shown = () => app.mainEval(`${electron}.BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible() && !v.webContents.getURL().startsWith('data:')).map(v => new URL(v.webContents.getURL()).pathname).sort().join(',')`);
 	const panel = (path) => `[...document.querySelectorAll('.browser')].find(p => p.querySelector('.browser-address').value.endsWith(${JSON.stringify(path)}))`;
 	const more = (path) => `${panel(path)}.querySelector('.browser-button[aria-label="More actions"]')`;
 	const menuItem = (label) => `[...document.querySelectorAll('.menu .menu-item')].find(i => i.querySelector('.menu-label').textContent.startsWith(${JSON.stringify(label)}))`;

@@ -20,6 +20,8 @@ import type { ScreenModel, ScreenModelOptions, ScreenRead, ScreenReadOptions, Sc
 
 /** What node-pty's `IPty` offers, cut to what the host uses. */
 export interface PtyProcess {
+	/** The shell's process id (node-pty has it; a stand-in in a test may not). */
+	readonly pid?: number;
 	onData(cb: (data: string) => void): void;
 	onExit(cb: (e: { exitCode: number }) => void): void;
 	write(data: string): void;
@@ -129,6 +131,7 @@ export const defaultLoader: PtyLoader = () => {
 			let killed = false;
 			pty.onExit(() => { exited = true; });
 			return {
+				pid: pty.pid,
 				onData: cb => { pty.onData(cb); },
 				onExit: cb => { pty.onExit(e => cb({ exitCode: e.exitCode })); },
 				write: data => pty.write(data),
@@ -581,6 +584,11 @@ export class TerminalSession {
 	private _lastOutputAt = Date.now();
 	/** When the keys last went to the shell (`Date.now()`), 0 before any. Stamped by `write`, whoever sent them. */
 	lastInputAt = 0;
+
+	/** The shell's process id, for a process list; undefined when the PTY layer does not say. */
+	get pid(): number | undefined {
+		return typeof this._pty.pid === 'number' ? this._pty.pid : undefined;
+	}
 
 	constructor(pty: PtyProcess, o: SessionOptions) {
 		this._pty = pty;

@@ -3,7 +3,7 @@
 // line), and the view itself is one of the viewers in this folder.
 import type { DockviewPanelApi, GroupPanelPartInitParameters, IContentRenderer } from 'dockview-core';
 import type { Doc } from '../editor/documents';
-import { fileIcon } from '../fileIcons';
+import { fileIconParam } from '../fileIcons';
 import { codicon, type TabParams } from '../iconTab';
 import { toggleMenu, type MenuEntry } from '../menu';
 import { isTextKind, openPath, viewerKind, viewName } from './kinds';
@@ -106,7 +106,7 @@ export class ViewerPanel implements IContentRenderer {
 		this.path = (params.params as ViewerPanelParams).path;
 		const name = this.path.split('/').pop() ?? this.path;
 		this.api.setTitle(name);
-		this.api.updateParameters({ icon: fileIcon(name, 'file').icon } satisfies TabParams as Record<string, unknown>);
+		this.api.updateParameters({ icon: fileIconParam(name) } satisfies TabParams as Record<string, unknown>);
 		this.cleanup.push(
 			window.hoverdeck.workspace.onFilesChanged((dirs) => {
 				const parent = this.path.includes('/') ? this.path.slice(0, this.path.lastIndexOf('/')) : '';

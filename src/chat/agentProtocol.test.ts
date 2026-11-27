@@ -1467,3 +1467,19 @@ test('Codex child failures and non-retrying errors settle the subtask with its a
   }
   assert.deepStrictEqual(codexAgentThreadEvents('child-thread', 'error', { error: { message: 'Retrying transport' }, willRetry: true }), []);
 });
+
+test('an ACP plan update becomes the plan card, one step under way', () => {
+	const events = geminiEvents({ sessionUpdate: 'plan', entries: [
+		{ content: 'Read the config', priority: 'high', status: 'completed' },
+		{ content: ' Patch the reader ', priority: 'medium', status: 'in_progress' },
+		{ content: 'Run the tests', priority: 'low', status: 'in_progress' },
+		{ content: '', priority: 'low', status: 'pending' },
+	] });
+	assert.deepStrictEqual(events, [{ type: 'plan', id: 'acp-plan', title: 'Plan', steps: [
+		{ id: '0', text: 'Read the config', status: 'done' },
+		{ id: '1', text: 'Patch the reader', status: 'inProgress' },
+		{ id: '2', text: 'Run the tests', status: 'pending' },
+	] }]);
+	assert.deepStrictEqual(geminiEvents({ sessionUpdate: 'plan', entries: [] }), []);
+	assert.deepStrictEqual(geminiEvents({ sessionUpdate: 'plan' }), []);
+});

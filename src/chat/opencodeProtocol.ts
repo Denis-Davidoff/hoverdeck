@@ -415,6 +415,8 @@ export class OpencodeUpdates {
 			}
 			case 'session_info_update':
 				return this._info(u);
+			case 'plan':
+				return acpPlan(u);
 			default:
 				return [];
 		}
@@ -602,6 +604,28 @@ export interface ApprovalHelpers {
 }
 
 /** How dangerous a card is, for choosing among the calls of one script: the lowest rank is shown. */
+/**
+ * An ACP `plan` update as the chat's plan card — the same rule as `acpPlan` in
+ * `agentProtocol.ts`, written twice because this file is a leaf: the whole plan
+ * each time, one id per conversation, at most one step under way, an empty plan
+ * ignored.
+ */
+function acpPlan(u: Record<string, unknown>): AgentEvent[] {
+	const entries = Array.isArray(u.entries) ? u.entries.filter(isRecord).filter(entry => typeof entry.content === 'string' && entry.content.trim()).slice(0, 100) : [];
+	if (!entries.length) {
+		return [];
+	}
+	let working = false;
+	const steps = entries.map((entry, index) => {
+		const status = entry.status === 'completed' ? 'done' as const
+			: entry.status === 'in_progress' && !working ? (working = true, 'inProgress' as const)
+			: 'pending' as const;
+		const points = Array.from((entry.content as string).trim());
+		return { id: String(index), text: points.length > 2000 ? `${points.slice(0, 2000).join('')}…` : points.join(''), status };
+	});
+	return [{ type: 'plan', id: 'acp-plan', title: 'Plan', steps }];
+}
+
 function rank(card: ApprovalRequest): number {
 	if (card.terminal && !card.terminal.read) {
 		return 0;

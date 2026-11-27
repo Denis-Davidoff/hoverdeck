@@ -75,3 +75,50 @@ Exchange website's chat script, which also serves `xterm.css`, for terminals sha
 website. The Chrome extension's side panel builds the same chat script without it and carries no
 xterm.js. node-pty and `@xterm/headless` run only in the VS Code extension. These packages use none
 of VS Code's proposed terminal APIs.
+
+## adblock-rust (HoverDeck desktop only) — MPL-2.0
+
+The HoverDeck desktop application includes Brave's adblock-rust, through the unmodified N-API
+binding of its npm package `adblock-rs` 0.13.6 (`node_modules/adblock-rs/js/index.node`, with its
+`LICENSE`). It is licensed under the [Mozilla Public License, v. 2.0](https://mozilla.org/MPL/2.0/);
+its source is at https://github.com/brave/adblock-rust. The VS Code extension does not include it.
+
+That binding statically links 61 Rust crates besides adblock-rust (MIT, Apache-2.0, ISC,
+Unicode-3.0, Unlicense and MPL-2.0 — among them `regex`, `serde`, `idna`, `neon`, `flatbuffers`
+and Servo's `cssparser` and `selectors`). Their names, versions, licences and the full licence and
+notice texts are in [desktop/third-party/adblock-rs-crates.md](desktop/third-party/adblock-rs-crates.md),
+which the packaged application carries beside the binding (`node_modules/adblock-rs/NOTICES.md`).
+It is written from cargo's own dependency tree by `desktop/scripts/adblock-notices.mjs`.
+
+The filter lists (uBlock Origin's, EasyList, EasyPrivacy, Fanboy's, AdGuard's, Brave's, RU AdList)
+and the scriptlets and redirect resources of uBlock Origin and Brave are not distributed with the
+application: it downloads them from their authors' repositories when it runs, under their own
+licences (GPL-3.0, CC BY-SA 3.0, MPL-2.0 and others).
+
+## Material Icon Theme (HoverDeck desktop only) — MIT
+
+The HoverDeck desktop application draws its file and folder icons with the SVG icons of the
+Material Icon Theme by Material Extensions (npm package `material-icon-theme` 5.40.0,
+https://github.com/material-extensions/vscode-material-icon-theme), copied unmodified at build into
+the application's renderer with the package's `LICENSE` beside them (`file-icons/LICENSE`).
+
+> MIT License
+>
+> Copyright (c) 2025 Material Extensions
+>
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+> associated documentation files (the "Software"), to deal in the Software without restriction,
+> including without limitation the rights to use, copy, modify, merge, publish, distribute,
+> sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or
+> substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+> NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+> NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+> DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT
+> OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The VS Code extension does not include them; there the editor's own file icon theme is used.

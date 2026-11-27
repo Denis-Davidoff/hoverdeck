@@ -9,7 +9,7 @@
 // `--register` tells Launch Services about the bundle at once (`lsregister -f`), so it appears in
 // System Settings → Desktop & Dock → Default web browser without being opened first.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -38,8 +38,8 @@ execFileSync('ditto', [source, target]);
 const plist = join(target, 'Contents', 'Info.plist');
 const set = (key, type, value) => execFileSync('plutil', ['-replace', key, `-${type}`, value, plist]);
 set('CFBundleIdentifier', 'string', 'io.hoverdeck.desktop.dev');
-set('CFBundleName', 'string', 'HoverDeck Dev');
-set('CFBundleDisplayName', 'string', 'HoverDeck Dev');
+set('CFBundleName', 'string', 'HoverDeck');
+set('CFBundleDisplayName', 'string', 'HoverDeck');
 // What makes macOS offer it as a browser. A role of Viewer, as Chrome and Safari declare.
 set('CFBundleURLTypes', 'json', JSON.stringify([
 	{ CFBundleURLName: 'Web site URL', CFBundleURLSchemes: ['http', 'https'], CFBundleTypeRole: 'Viewer' },
@@ -50,6 +50,15 @@ set('NSMicrophoneUsageDescription', 'string', 'A web page in HoverDeck asked to 
 set('NSLocationWhenInUseUsageDescription', 'string', 'A web page in HoverDeck asked for your location.');
 
 const resources = join(target, 'Contents', 'Resources');
+// The Dock, the Finder and the app switcher read the bundle's icon file: Electron's, replaced
+// by HoverDeck's (the extension's icon, made by prepare-icons.mjs at prebuild).
+const icns = join(root, 'resources', 'icon.icns');
+if (existsSync(icns)) {
+	copyFileSync(icns, join(resources, 'electron.icns'));
+} else {
+	console.warn('dev-bundle: no resources/icon.icns; run `npm run build` first. Keeping Electron\'s icon.');
+}
+
 // Electron runs `Resources/app` when it exists and its default app otherwise.
 rmSync(join(resources, 'default_app.asar'), { force: true });
 symlinkSync(root, join(resources, 'app'));

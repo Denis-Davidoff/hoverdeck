@@ -9,6 +9,7 @@
 // its own that offers only the bar's few messages (`preload/mini.ts`).
 import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type WebContents, type WebContentsView } from 'electron';
 import { join } from 'node:path';
+import { windowIcon } from './appIcon';
 import { Channel, type AppCommand, type MiniAction, type MiniState } from '../shared/api';
 import { exitPageFullScreen } from './fullScreen';
 
@@ -16,6 +17,14 @@ import { exitPageFullScreen } from './fullScreen';
 const barHeight = 40;
 /** The share of the screen's free area the window takes, each way. */
 const share = 0.7;
+/** How far each further mini window on a screen is moved down and right, and after how many it starts over. */
+const cascade = 28;
+const cascadeSteps = 6;
+
+export interface MiniOptions {
+	/** Shown without taking the focus (a link opened in the background). */
+	readonly background?: boolean;
+}
 
 export interface MiniHost {
 	navigate(input: string): void;
@@ -59,21 +68,36 @@ export class MiniWindow {
 	 * owner is not on screen (a link from another application, the main window still hidden), on
 	 * the screen the pointer is on.
 	 */
-	constructor(owner: BrowserWindow, private readonly view: WebContentsView, private readonly host: MiniHost) {
+	constructor(owner: BrowserWindow, private readonly view: WebContentsView, private readonly host: MiniHost, options: MiniOptions = {}) {
 		const display = owner.isVisible() ? screen.getDisplayMatching(owner.getBounds()) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
 		const area = display.workArea;
 		const width = Math.max(480, Math.round(area.width * share));
 		const height = Math.max(360, Math.round(area.height * share));
+		// Each mini window already on this screen moves the next one down and right, so a link
+		// opened from a mini window does not land exactly over it; back to the centre after a few.
+		const others = [...windows.values()].filter((mini) => !mini.window.isDestroyed() && screen.getDisplayMatching(mini.window.getBounds()).id === display.id).length;
+		const step = (others % cascadeSteps) * cascade;
+		// macOS makes a window opened while the application is in full screen a full-screen window
+		// too — a tab of the full-screen one, by the default "Prefer tabs: in full screen" — so a
+		// link opened from a main window in full screen took the whole screen (measured: 1800×1130
+		// instead of 70%). Such a window is made not full-screenable (macOS then leaves it a plain
+		// window) and a full-screen auxiliary (`visibleOnFullScreen` without joining every Space), so
+		// it shows over the full-screen window instead of on another desktop; once shown it gets its
+		// own full screen back (the green button, a page's `requestFullscreen`).
+		const overFullScreen = process.platform === 'darwin' && BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible() && w.isFullScreen());
 		this.window = new BrowserWindow({
-			x: Math.round(area.x + (area.width - width) / 2),
-			y: Math.round(area.y + (area.height - height) / 2),
+			x: Math.round(area.x + (area.width - width) / 2) + step,
+			y: Math.round(area.y + (area.height - height) / 2) + step,
 			width,
 			height,
 			minWidth: 360,
 			minHeight: 240,
 			show: false,
 			title: view.webContents.getTitle() || 'HoverDeck',
+			icon: windowIcon(),
 			titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
+			// Over a main window in full screen, not a full-screen window of its own (see below).
+			...(overFullScreen ? { fullscreenable: false } : {}),
 			trafficLightPosition: { x: 14, y: 13 },
 			backgroundColor: '#1e1e1e',
 			webPreferences: {
@@ -107,9 +131,21 @@ export class MiniWindow {
 			this.place();
 		});
 		bar.on('did-finish-load', () => this.host.refresh());
+		if (overFullScreen) {
+			this.window.setVisibleOnAllWorkspaces(false, { visibleOnFullScreen: true, skipTransformProcessType: true });
+			this.window.once('show', () => setTimeout(() => {
+				if (!this.window.isDestroyed()) this.window.setFullScreenable(true);
+			}, 500));
+		}
 		this.window.once('ready-to-show', () => {
-			this.window.show();
-			view.webContents.focus();
+			// A link opened in the background (⌘-click, a middle click) shows its window without
+			// taking the keyboard from the page it was clicked in.
+			if (options.background) {
+				this.window.showInactive();
+			} else {
+				this.window.show();
+				view.webContents.focus();
+			}
 		});
 		this.window.on('page-title-updated', (event) => event.preventDefault());
 		this.window.on('closed', () => {

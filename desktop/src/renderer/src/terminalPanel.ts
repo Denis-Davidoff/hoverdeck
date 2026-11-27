@@ -58,6 +58,8 @@ scheme.addEventListener('change', () => {
 
 export class TerminalPanel implements IContentRenderer {
 	readonly element = document.createElement('div');
+	/** Output that came while the shell was being started or attached. */
+	private held: Array<{ data: string; seq: number }> | undefined;
 	private readonly host = document.createElement('div');
 	private readonly term: Terminal;
 	private readonly fit = new FitAddon();
@@ -162,7 +164,12 @@ export class TerminalPanel implements IContentRenderer {
 		this.started = true;
 		// The size the PTY is made with; `size` from now on means "what the PTY has".
 		this.size = `${this.term.cols}x${this.term.rows}`;
+		// Output that arrives before the answer is held: for a shell attached from another window
+		// it may already be in the replay.
+		this.held = [];
 		const created = await window.hoverdeck.terminal.create(this.id, this.term.cols, this.term.rows, this.params.cwd);
+		const held = this.held;
+		this.held = undefined;
 		if (!live.has(this.id)) {
 			window.hoverdeck.terminal.close(this.id);
 			return;
@@ -173,6 +180,16 @@ export class TerminalPanel implements IContentRenderer {
 			return;
 		}
 		this.running = true;
+		// A running shell whose project came from another window: what it wrote, then what came since.
+		const after = created.replay?.seq ?? 0;
+		if (created.replay?.data) {
+			this.term.write(created.replay.data);
+		}
+		for (const output of held) {
+			if (output.seq > after) {
+				this.receive(output.data, output.seq);
+			}
+		}
 		this.name = created.name;
 		this.startedIn = created.cwd;
 		this.renderTitle();
@@ -183,7 +200,11 @@ export class TerminalPanel implements IContentRenderer {
 		this.scheduleFit();
 	}
 
-	receive(data: string, _seq: number): void {
+	receive(data: string, seq: number): void {
+		if (this.held) {
+			this.held.push({ data, seq });
+			return;
+		}
 		this.term.write(data, () => {
 			this.owed += data.length;
 			if (this.owed >= ackEvery) {

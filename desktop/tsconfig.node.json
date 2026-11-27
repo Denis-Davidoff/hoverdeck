@@ -13,5 +13,6 @@
 		"noEmit": true,
 		"allowImportingTsExtensions": true
 	},
+	"exclude": ["src/preload/adblock.ts", "src/preload/swipe.ts"],
 	"include": ["electron.vite.config.ts", "src/main/**/*", "src/preload/**/*", "src/shared/**/*", "../vscode.proposed.browser.d.ts", "../vscode.proposed.externalUriOpener.d.ts"]
 }

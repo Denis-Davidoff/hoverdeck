@@ -55,4 +55,7 @@ listings/dist/
 desktop/out/
 desktop/dist/
 desktop/src/renderer/src/vendor/
+desktop/src/renderer/public/file-icons/
+# The application icon, made from media/icon.png by scripts/prepare-icons.mjs
+desktop/resources/
 desktop/*.png

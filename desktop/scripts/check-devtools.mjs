@@ -49,7 +49,7 @@ try {
 	/** The bounds main gave each native view: [page, devtools]. */
 	const viewBounds = () => app.mainEval(`(() => {
 		const { BrowserWindow } = process.mainModule.require('electron');
-		const views = BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible && v.getVisible());
+		const views = BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible && v.getVisible() && !v.webContents.getURL().startsWith('data:'));
 		return views.map(v => { const b = v.getBounds(); return [v.webContents.getURL().startsWith('devtools:') ? 'devtools' : 'page', b.x, b.y, b.width, b.height]; });
 	})()`);
 

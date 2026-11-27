@@ -242,26 +242,30 @@ try {
 		check('the folder is named', !!(await until(() => ui.evaluate(`!!${row('Work', 'pinned')}`), (v) => v)));
 		check('a folder row has neither ↺ nor ×', await ui.evaluate(`[...${row('Work', 'pinned')}.querySelectorAll('.side-row-button')].every(b => b.hidden)`));
 
-		// The activity bar left of the sidebar: the zones, the page's buttons, the badge.
-		const bars = JSON.parse(await ui.evaluate(`JSON.stringify([document.getElementById('activity').getBoundingClientRect(), document.getElementById('sidebar').getBoundingClientRect()])`));
-		check('the activity bar stands left of the sidebar', bars[0].left === 0 && Math.abs(bars[0].right - bars[1].left) <= 1 && bars[0].width >= 40, JSON.stringify(bars[0]));
+		// No activity bar: the page's buttons above the address, the zones at their right, the
+		// commands in the title bar's top right corner.
+		check('there is no activity bar left of the sidebar', await ui.evaluate(`!document.getElementById('activity') && !document.querySelector('.activity-bar') && Math.round(document.getElementById('sidebar').getBoundingClientRect().left) === 0`));
+		const nav = JSON.parse(await ui.evaluate(`JSON.stringify([document.querySelector('.side-nav').getBoundingClientRect(), document.querySelector('.side-card').getBoundingClientRect()])`));
+		check('back, forward and reload are above the address', await ui.evaluate(`[...document.querySelectorAll('.side-nav .side-nav-page')].map(b => b.getAttribute('aria-label')).join(',')`) === 'Back,Forward,Reload' && nav[0].bottom <= nav[1].top + 1, JSON.stringify(nav));
+		const corner = JSON.parse(await ui.evaluate(`JSON.stringify((() => { const b = document.querySelector('.titlebar-commands'); const r = b.getBoundingClientRect(); return { right: innerWidth - r.right, top: r.top, icon: b.querySelector('.codicon').className }; })())`));
+		check('the commands button is in the top right corner, with its own icon', corner.right < 80 && corner.top < 10 && /codicon-settings\b/.test(corner.icon) && !/gear/.test(corner.icon), JSON.stringify(corner));
+		await click(`document.querySelector('.titlebar-commands')`);
+		check('it opens the command palette', await until(() => ui.evaluate(`!!document.querySelector('.palette input') && document.querySelector('.palette input').value.startsWith('>')`), (v) => v));
+		await key('Escape', 'Escape', 27);
 		// Every row of today, the loose ones (the welcome tab) included.
 		const todayCount = await ui.evaluate(`document.querySelectorAll('.side-today > .side-row').length`);
-		const badge = await ui.evaluate(`document.querySelector('.activity-badge').hidden ? '' : document.querySelector('.activity-badge').textContent`);
+		const badge = await ui.evaluate(`document.querySelector('.side-nav-badge').hidden ? '' : document.querySelector('.side-nav-badge').textContent`);
 		check('the Tabs icon counts today\'s tabs', badge === String(todayCount), `${badge} vs ${todayCount}`);
-		check('back, forward and reload are under the zones', await ui.evaluate(`[...document.querySelectorAll('.activity .activity-nav')].map(b => b.getAttribute('aria-label')).join(',')`) === 'Back,Forward,Reload');
-		const zones = `[...document.querySelectorAll('.activity-zone')]`;
+		const zones = `[...document.querySelectorAll('.side-nav .side-mode')]`;
 		await click(`${zones}[1]`);
 		check('the Explorer icon shows the Explorer', await until(() => ui.evaluate(`document.body.classList.contains('side-mode-files') && ${zones}[1].classList.contains('active')`), (v) => v));
-		await click(`${zones}[1]`);
-		check('pressed again, it hides the sidebar', await until(() => ui.evaluate(`document.body.classList.contains('sidebar-hidden')`), (v) => v));
-		check('and the activity bar stays', await ui.evaluate(`document.getElementById('activity').getBoundingClientRect().width >= 40`));
+		check('with the row above it still there', await ui.evaluate(`document.querySelector('.side-nav').getBoundingClientRect().height > 20`));
 		await click(`${zones}[0]`);
-		check('the Tabs icon shows the sidebar again, with the tabs', await until(() => ui.evaluate(`!document.body.classList.contains('sidebar-hidden') && document.body.classList.contains('side-mode-tabs')`), (v) => v));
+		check('the Tabs icon shows the tabs again', await until(() => ui.evaluate(`!document.body.classList.contains('sidebar-hidden') && document.body.classList.contains('side-mode-tabs')`), (v) => v));
 
 		// A file from the Explorer and a terminal land in today.
 		await command('focusExplorer');
-		check('Files mode shows the Explorer', await ui.evaluate(`getComputedStyle(document.querySelector('.side-files')).display !== 'none' && getComputedStyle(document.querySelector('.side-tabs')).display === 'none'`));
+		check('Files mode shows the Explorer', await until(() => ui.evaluate(`getComputedStyle(document.querySelector('.side-files')).display !== 'none' && getComputedStyle(document.querySelector('.side-tabs')).display === 'none'`), (v) => v));
 		check('and the page gets its own bar back', await until(() => ui.evaluate(`[...document.querySelectorAll('.browser-bar')].some(b => getComputedStyle(b).display !== 'none')`), (v) => v));
 		await click(`[...document.querySelectorAll('.explorer-row')].find(r => r.textContent.includes('notes.md'))`);
 		await sleep(600);
@@ -269,7 +273,7 @@ try {
 		await command('newTerminal');
 		const today = await until(() => rows('today'), (r) => r.includes('notes.md') && r.split('|').length === 2);
 		check('a file and a terminal are tabs of today', today.includes('notes.md') && today.split('|').length === 2, today);
-		check('a file row has the file\'s icon', await ui.evaluate(`!!${row('notes.md', 'tabs')}?.querySelector('.side-icon .codicon')`));
+		check('a file row has the file\'s icon', await until(() => ui.evaluate(`${row('notes.md', 'tabs')}?.querySelector('.side-icon .file-icon-picture img')?.getAttribute('src') ?? ''`), (src) => src === '/file-icons/markdown.svg'));
 
 		// Drag the file into the folder: a bookmark now, inside it.
 		await ui.evaluate(`(() => {

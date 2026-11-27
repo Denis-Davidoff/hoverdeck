@@ -2,8 +2,8 @@
 // title: New Chat, History, All Agents, Keep Awake (lit while the computer is held awake) and
 // Chat Settings. Each shows the chat first — which starts it — and then asks main to run the
 // command, as VS Code's view title does (`ChatApi.command`). They go while the chat is hidden.
-// In the window's top right corner, the chat's toggle (⌥⌘B), which stays; its context menu puts
-// the chat on the content's left or right.
+// In the window's top right corner, the commands (⇧⌘P) and the chat's toggle (⌥⌘B), which stay;
+// the toggle's context menu puts the chat on the content's left or right.
 import type { ChatTitleCommand } from '../../shared/api';
 import { codicon } from './iconTab';
 import { keys, openMenu } from './menu';
@@ -23,7 +23,7 @@ const buttons: ReadonlyArray<{ id: ChatTitleCommand; icon: string; label: string
 	{ id: 'settings', icon: 'gear', label: 'Chat Settings' },
 ];
 
-export function installTitleActions(titlebar: HTMLElement, chat: TitleChat): void {
+export function installTitleActions(titlebar: HTMLElement, chat: TitleChat, showCommands: () => void): void {
 	const bar = document.createElement('div');
 	bar.className = 'titlebar-actions';
 	bar.setAttribute('role', 'toolbar');
@@ -47,6 +47,13 @@ export function installTitleActions(titlebar: HTMLElement, chat: TitleChat): voi
 	}
 	const separator = document.createElement('div');
 	separator.className = 'titlebar-separator';
+	// The application's commands, apart from the chat's own settings (the gear beside it).
+	const commandsButton = document.createElement('button');
+	commandsButton.className = 'titlebar-button titlebar-commands';
+	commandsButton.title = `Commands and Settings (${keys('⇧⌘P', 'Ctrl+Shift+P')})`;
+	commandsButton.setAttribute('aria-label', 'Commands and Settings');
+	commandsButton.append(codicon('settings'));
+	commandsButton.addEventListener('click', () => showCommands());
 	const toggle = document.createElement('button');
 	toggle.className = 'titlebar-button titlebar-toggle-chat';
 	toggle.title = `Toggle Chat (${keys('⌥⌘B', 'Ctrl+Alt+B')})`;
@@ -69,7 +76,7 @@ export function installTitleActions(titlebar: HTMLElement, chat: TitleChat): voi
 	};
 	pressed();
 	new MutationObserver(pressed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-	bar.append(commands, separator, toggle);
+	bar.append(commands, separator, commandsButton, toggle);
 	titlebar.append(bar);
 	window.hoverdeck.chat.onAction((action) => {
 		if (action.kind === 'context' && action.key === 'keepAwakeActive') {

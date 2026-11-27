@@ -1,9 +1,12 @@
 // A browser tab's panel. The page itself is a WebContentsView main lays over `stage`, and its
 // DevTools a second one over `devtoolsStage`; this panel is everything around them, and it
 // tells main, after every layout change, where both are.
+import { attachAddressSuggest } from './addressSuggest';
+import { ExtensionBar } from './extensionBar';
 import { recordPage } from './history';
-import type { DockviewPanelApi, GroupPanelPartInitParameters, IContentRenderer } from 'dockview-core';
+import type { DockviewApi, DockviewPanelApi, GroupPanelPartInitParameters, IContentRenderer } from 'dockview-core';
 import type { BrowserPrompt, BrowserTabState, Rect, TabId } from '../../shared/api';
+import type { Candidate } from '../../shared/launcherSuggest';
 import { freezeViews, thawViews } from './freeze';
 import { codicon, type TabParams } from './iconTab';
 import { keys, toggleMenu, type MenuEntry } from './menu';
@@ -60,6 +63,11 @@ export function relayoutBrowsers(): void {
 
 /** Who takes ⌘L instead of the panel's own bar: the sidebar, while it shows the tabs. */
 let addressFocus: ((id: TabId) => boolean) | undefined;
+/** What the address bar suggests (main.ts's `addressCandidates`; set there to avoid an import cycle). */
+let addressCandidates: () => Candidate[] = () => [];
+export function setAddressCandidates(source: () => Candidate[]): void {
+	addressCandidates = source;
+}
 export function setAddressFocus(handler: (id: TabId) => boolean): void {
 	addressFocus = handler;
 }
@@ -133,6 +141,7 @@ export class BrowserPanel implements IContentRenderer {
 	private readonly devtoolsShot = document.createElement('img');
 	private readonly devtoolsButton = button('tools', `Developer Tools (${keys('⌥⌘I', 'Ctrl+Shift+I')})`);
 	private readonly moreButton = button('ellipsis', 'More actions');
+	private readonly extensions = new ExtensionBar(4, 'browser-extensions', 'browser-button');
 	private hintTimer = 0;
 	private readonly dockButton = button('layout-sidebar-right', 'Dock to the right');
 	private readonly shot = document.createElement('img');
@@ -146,6 +155,7 @@ export class BrowserPanel implements IContentRenderer {
 	private readonly findCount = document.createElement('span');
 	private promptsShown = '';
 	private api: DockviewPanelApi | undefined;
+	private container: DockviewApi | undefined;
 	private state: BrowserTabState | undefined;
 	/** The address last counted as a visit (history.ts). */
 	private recorded = '';
@@ -174,7 +184,9 @@ export class BrowserPanel implements IContentRenderer {
 		this.moreButton.setAttribute('aria-haspopup', 'menu');
 		this.moreButton.setAttribute('aria-expanded', 'false');
 		this.moreButton.addEventListener('click', (event) => toggleMenu(this.moreButton, this.menuEntries(), 'Browser tab actions', event.detail === 0, 'end'));
-		bar.append(this.back, this.forward, this.reload, this.address, this.zoomBadge, this.devtoolsButton, this.moreButton, this.hint);
+		bar.append(this.back, this.forward, this.reload, this.address, this.zoomBadge, this.extensions.element, this.devtoolsButton, this.moreButton, this.hint);
+		this.extensions.setTab(id);
+		this.disposers.push(() => this.extensions.dispose());
 
 		// Questions and the find bar sit between the address bar and the page: nothing HTML
 		// can be drawn over the page's native view.
@@ -225,10 +237,27 @@ export class BrowserPanel implements IContentRenderer {
 				window.hoverdeck.browser.focus(this.id);
 			}
 		});
+		const suggest = attachAddressSuggest(this.address, this.address, {
+			candidates: () => addressCandidates(),
+			choose: (candidate) => {
+				const panel = candidate.kind === 'tab' && candidate.id && candidate.id !== this.id ? this.container?.getPanel(candidate.id) : undefined;
+				if (panel) {
+					this.editing = false;
+					this.renderAddress();
+					panel.api.setActive();
+					window.hoverdeck.browser.focus(panel.id);
+				} else {
+					this.address.value = candidate.url;
+					void this.go(candidate.url);
+				}
+			},
+		});
+		this.disposers.push(() => suggest.dispose());
 	}
 
 	init(params: GroupPanelPartInitParameters): void {
 		this.api = params.api;
+		this.container = params.containerApi;
 		live.set(this.id, this);
 		const options = params.params as BrowserPanelParams;
 		if (!options.adopted) {

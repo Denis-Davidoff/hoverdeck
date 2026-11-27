@@ -8,6 +8,7 @@ import { freezeViews, thawViews } from './freeze';
 import { relayoutBrowsers } from './browserPanel';
 import { notify } from './toasts';
 import { askQuestion } from './palette';
+import { chatDragEnded, chatDragStarted } from './chatTabDnd';
 
 const chatOrigin = 'hoverdeck-chat://view';
 const storageKey = 'hoverdeck.chat';
@@ -30,6 +31,8 @@ export interface ChatPanelHost {
 	openFile(path: string): void;
 	/** Read-only text in a tab; with `before`, the two compared. */
 	openText(title: string, name: string, text: string, before?: string): void;
+	/** A chat tab of the workbench: opened, named, reloaded, shown or closed. */
+	panel(action: Extract<ChatAction, { kind: `panel${string}` }>): void;
 }
 
 export class ChatPanel {
@@ -39,7 +42,10 @@ export class ChatPanel {
 	private statusTimer = 0;
 	private started = false;
 	private loads = 0;
+	/** The window's key, which names its chat's page; told by main with the page. */
+	private key = 'main';
 	private ready = false;
+	private readonly waiting: unknown[] = [];
 
 	constructor(private readonly aside: HTMLElement, sash: HTMLElement, private readonly host: ChatPanelHost, private readonly shownByDefault: boolean) {
 		this.frame.className = 'chat-frame';
@@ -62,13 +68,23 @@ export class ChatPanel {
 		});
 		this.frame.addEventListener('load', () => {
 			this.ready = true;
-		});
-		window.hoverdeck.chat.onMessage((message) => {
-			if (this.ready) {
+			for (const message of this.waiting.splice(0)) {
 				this.frame.contentWindow?.postMessage({ channel: 'hoverdeck-chat', message }, chatOrigin);
 			}
 		});
-		window.hoverdeck.chat.onReload(() => this.load());
+		// The page says it is ready while it runs, before its `load` event: answers that come first
+		// are kept until then, or a message said once (a draft handed over) would be lost.
+		window.hoverdeck.chat.onMessage((message) => {
+			if (this.ready) {
+				this.frame.contentWindow?.postMessage({ channel: 'hoverdeck-chat', message }, chatOrigin);
+			} else if (this.waiting.length < 500) {
+				this.waiting.push(message);
+			}
+		});
+		window.hoverdeck.chat.onReload((key) => {
+			this.key = key;
+			this.load();
+		});
 		window.hoverdeck.chat.onReveal(() => this.show(true));
 		window.hoverdeck.chat.onAction((action) => this.act(action));
 		this.installSash(sash);
@@ -110,9 +126,15 @@ export class ChatPanel {
 		window.hoverdeck.chat.setVisible(shown);
 		if (shown && !this.started) {
 			this.started = true;
-			void window.hoverdeck.chat.open().then((running) => {
-				if (!running) {
+			void window.hoverdeck.chat.open().then((key) => {
+				if (!key) {
 					this.started = false;
+					return;
+				}
+				this.key = key;
+				// Started before this page listened (a window a project moved into): load it now.
+				if (!this.loads) {
+					this.load();
 				}
 			});
 		}
@@ -134,7 +156,8 @@ export class ChatPanel {
 	/** Loads the page again; the address changes so nothing cached answers. */
 	private load(): void {
 		this.ready = false;
-		this.frame.src = `${chatOrigin}/index.html?v=${++this.loads}`;
+		this.waiting.length = 0;
+		this.frame.src = `${chatOrigin}/index.html?w=${encodeURIComponent(this.key)}&v=${++this.loads}`;
 	}
 
 	private act(action: ChatAction): void {
@@ -157,6 +180,20 @@ export class ChatPanel {
 				return;
 			case 'context':
 			case 'projects':
+				return;
+			case 'panelOpen':
+			case 'panelIdentity':
+			case 'panelTitle':
+			case 'panelReload':
+			case 'panelReveal':
+			case 'panelClose':
+				this.host.panel(action);
+				return;
+			case 'chatDrag':
+				chatDragStarted();
+				return;
+			case 'chatDragEnd':
+				chatDragEnded(action.x, action.y, action.drop);
 				return;
 			case 'ask':
 				void askQuestion(action.question).then((answer) => window.hoverdeck.chat.answer(action.id, answer));

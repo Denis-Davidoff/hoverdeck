@@ -17,9 +17,14 @@ import {
 } from 'electron';
 import { Channel, type BrowserTabOpened, type BrowserTabState, type DownloadAction, type Rect, type TabId } from '../shared/api';
 import { MiniWindow } from './miniWindow';
+import { SnapshotStore, type Snapshot } from './snapshotStore';
 import { blankPage, isExternal, isOpenable, isPageNavigable, resolveInput, searchUrl } from './address';
+import { extensionStore } from './extensions';
+import { extensionHost } from './extensionApi';
+import { webStoreId } from './webStore';
 import { showContextMenu } from './contextMenu';
 import { Downloads } from './downloads';
+import { netHooks } from './netHooks';
 import { Permissions } from './permissions';
 import { clip, Prompts } from './prompts';
 import { exitPageFullScreen, FullScreenHint, isPlainEscape, leaveFullScreen, siteOf } from './fullScreen';
@@ -31,6 +36,10 @@ const idPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const maxFaviconBytes = 256 * 1024;
 /** Load failures that are not failures: an aborted load (a click on another link). */
 const ignoredLoadErrors = new Set([-3]);
+/** How long a loading state shown (spinner or not) stays at least, and how long a load other than a navigation must last to show one (`syncLoading`). */
+const loadingDwellMs = 700;
+const loadingDelayMs = 500;
+
 /** Chrome's zoom steps, in percent. */
 const zoomSteps = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 
@@ -38,12 +47,31 @@ interface Tab {
 	readonly id: TabId;
 	readonly view: WebContentsView;
 	rect: Rect | null;
+	/** When the main frame last committed a page (for judging a picture taken as it left). */
+	committedAt?: number;
+	/** The picture taken a moment after the page settles, in case the one on leaving fails. */
+	settleTimer?: NodeJS.Timeout;
+	/** The loading state shown (spinner, Stop), smoothed from `isLoading()` by `syncLoading`. */
+	shownLoading?: boolean;
+	loadingShownAt?: number;
+	/** When the page last began loading while the spinner was off. */
+	loadingSince?: number;
+	loadingTimer?: NodeJS.Timeout;
+	/** A main-frame navigation is under way: its spinner shows at once. */
+	navigating?: boolean;
+	/** When the last picture of this tab was kept. */
+	pictureAt?: number;
+	/** Which document each history entry was made in (a counter per tab): a step between two entries of one document is the page's own (`step`). */
+	docs?: Map<number, number>;
+	doc?: number;
 	favicon?: string;
 	faviconUrl?: string;
 	error?: string;
 	unresponsive?: string;
 	/** One "open in another application?" question at a time; a newer one replaces it. */
 	externalPrompt?: string;
+	/** The Chrome Web Store page's "add to HoverDeck" bar: the extension it is for and its prompt. */
+	storePrompt?: { readonly extension: string; readonly prompt: string };
 	/** The renderer is being ended on purpose, to load the page again once it has gone. */
 	restarting?: boolean;
 	/** The page's DevTools, docked in the panel: a second view beside the page. */
@@ -57,11 +85,47 @@ interface Tab {
 	windowWasFull?: boolean;
 	/** When the page's own full screen last ended, for a tab closed right after (`close`). */
 	pageFullEndedAt?: number;
-	/** An Esc press held back while the page is asked whether it is its own (`onKey`). */
+}
+
+/** A tab on its way from one window to another (`release` / `take`); nothing to read in it. */
+export interface MovingTab {
+	readonly id: TabId;
+}
+
+/** A tab's WebContents, for the process list (metrics.ts). */
+export interface TabProcessInfo {
+	readonly id: TabId;
+	readonly contentsId: number;
+	readonly devtoolsId?: number;
+	readonly title: string;
+	readonly url: string;
+	/** Its view is on screen (a tab behind another in its group, or in a project behind, is not). */
+	readonly shown: boolean;
+	readonly fullscreen: boolean;
+	readonly mini: boolean;
 }
 
 /** Which window and tab a page's WebContents belongs to, for the session-wide handlers. */
 const owners = new WeakMap<WebContents, { readonly tabs: BrowserTabs; readonly id: TabId }>();
+/** Every window's tabs (the checks read their covers). */
+const allTabSets = new Set<BrowserTabs>();
+/** Pictures of pages left behind, for an instant back and forward (snapshotStore.ts). */
+const snapshots = new SnapshotStore();
+/** The cover's page: a picture filling the view; a press or a wheel on it says so in its title. */
+const coverPage = `data:text/html,${encodeURIComponent('<!doctype html><meta charset=utf-8><style>html,body{margin:0;height:100%;overflow:hidden;background:transparent}img{display:block;width:100%;height:auto}</style><img id=i alt=""><script>const i=document.getElementById("i");window.show=async(src,bg)=>{document.body.style.background=bg;i.src=src;try{await i.decode()}catch{}};window.clear=()=>{i.removeAttribute("src");document.body.style.background="transparent"};let n=0;for(const t of ["pointerdown","wheel","keydown"])addEventListener(t,()=>{document.title="input-"+(++n)},{passive:true});</script>')}`;
+/** Back or forward in the tab a WebContents belongs to, through its pictures when it has them. */
+export function historyStep(contents: WebContents, delta: -1 | 1): void {
+	const owner = owners.get(contents);
+	if (owner) {
+		owner.tabs.step(owner.id, delta);
+	} else if (delta < 0 ? contents.navigationHistory.canGoBack() : contents.navigationHistory.canGoForward()) {
+		contents.navigationHistory.goToOffset(delta);
+	}
+}
+if (process.env['HOVERDECK_CHECK'] === '1') {
+	(globalThis as { __hoverdeckSnapshots?: unknown }).__hoverdeckSnapshots = snapshots;
+	(globalThis as { __hoverdeckCovers?: unknown }).__hoverdeckCovers = () => [...allTabSets].map((set) => set.coverState());
+}
 
 let browserSession: Session | undefined;
 /** Downloads are session-wide; their actions come from whichever window shows them. */
@@ -97,6 +161,10 @@ function presentAgentFor(contents: WebContents, url: string): void {
 }
 
 /** The session every tab uses, configured once. */
+export function tabsSession(): Session {
+	return tabSession();
+}
+
 function tabSession(): Session {
 	if (browserSession) {
 		return browserSession;
@@ -109,8 +177,26 @@ function tabSession(): Session {
 	ses.setUserAgent(cleanAgent);
 	// The requests themselves, the first navigation and the page's own fetches included; the
 	// tab's `navigator.userAgent` follows in `presentAgentFor`.
-	ses.webRequest.onBeforeSendHeaders({ urls: [...signInHosts].map((host) => `https://${host}/*`) }, (details, callback) => {
-		callback({ requestHeaders: { ...details.requestHeaders, 'User-Agent': honestAgent } });
+	// Through the shared hooks: Electron keeps one listener per event, and the extensions'
+	// declarativeNetRequest rules (dnrHost.ts) change request headers too.
+	netHooks(ses).setSendHeaders('sign-in-agent', {
+		urls: [...signInHosts].map((host) => `https://${host}/*`),
+		run: (details, headers) => (isSignInPage(details.url) ? { ...headers, 'User-Agent': honestAgent } : undefined),
+	});
+	// No error reports to the sites' collectors (Network Error Logging, the Reporting API): a site
+	// asks for them with these headers and the network service sends them on its own, outside
+	// `webRequest`, so the only way to stop them is never to take the policy. Chromium has no
+	// switch for it. See CLAUDE.md, "No tracking".
+	const reportingHeaders = new Set(['nel', 'report-to', 'reporting-endpoints']);
+	netHooks(ses).setHeadersReceived('no-reporting', {
+		urls: ['http://*/*', 'https://*/*'],
+		run: (_details, headers) => {
+			const names = Object.keys(headers);
+			if (!names.some((name) => reportingHeaders.has(name.toLowerCase()))) {
+				return undefined;
+			}
+			return Object.fromEntries(Object.entries(headers).filter(([name]) => !reportingHeaders.has(name.toLowerCase())));
+		},
 	});
 	new Permissions(async (contents, question, detail) => {
 		const owner = owners.get(contents);
@@ -134,6 +220,26 @@ function tabSession(): Session {
 	return ses;
 }
 
+/** Typed or programmatic input, with one addition to `resolveInput`: an installed extension's own pages. */
+function resolveTabInput(input: string): ReturnType<typeof resolveInput> {
+	const trimmed = input.trim();
+	if (/^chrome-extension:\/\//i.test(trimmed)) {
+		return extensionStore()?.isExtensionPage(trimmed) ? { url: trimmed } : { error: 'That extension is not installed.' };
+	}
+	return resolveInput(input);
+}
+
+/** A page of an extension going to another page of the same extension. */
+function sameExtension(from: string, to: string): boolean {
+	try {
+		const a = new URL(from);
+		const b = new URL(to);
+		return a.protocol === 'chrome-extension:' && b.protocol === 'chrome-extension:' && a.hostname === b.hostname && !!extensionStore()?.isExtensionPage(to);
+	} catch {
+		return false;
+	}
+}
+
 function validId(value: unknown): value is TabId {
 	return typeof value === 'string' && idPattern.test(value);
 }
@@ -153,6 +259,9 @@ const tabPreferences = (): Electron.WebPreferences => ({
 	nodeIntegration: false,
 	webSecurity: true,
 	safeDialogs: true,
+	// Runs the session's preloads (the ad blocker's, an extension frame's) in iframes too. Despite
+	// its name it gives no frame Node: the frames stay sandboxed, as the main frame is.
+	nodeIntegrationInSubFrames: true,
 	// Chromium's PDF viewer is a plugin; nothing else is.
 	plugins: true,
 });
@@ -161,6 +270,10 @@ const tabPreferences = (): Electron.WebPreferences => ({
 export interface BrowserTabsListener {
 	opened?(id: TabId): void;
 	closed?(id: TabId): void;
+	/** Taken into this window from another (`take`), its page running on. */
+	attached?(id: TabId): void;
+	/** Released to another window (`release`): not closed, but no longer this window's. */
+	detached?(id: TabId): void;
 	/** Its address, title or icon changed. */
 	changed?(id: TabId): void;
 	/** The browser tab in front, if the active panel is one. */
@@ -171,6 +284,17 @@ export interface BrowserTabsListener {
 
 export class BrowserTabs {
 	private readonly tabs = new Map<TabId, Tab>();
+	/** What last took the keyboard by the user's doing: the workbench or a page that was shown. */
+	private focusedBefore: Electron.WebContents | undefined;
+	/** A view over a tab showing the picture of the page it is going back or forward to. */
+	private cover: WebContentsView | undefined;
+	private covering: { tab: Tab; timer: NodeJS.Timeout; shownAt: number } | undefined;
+	/**
+	 * A tab brought back from its mini window ("Open as Tab"), until the renderer has put it in
+	 * front. Focusing the window hands the keyboard back to the page that was on screen, whose
+	 * `focus` would bring that page back to the front over the tab just added.
+	 */
+	private poppingIn: { id: TabId; until: number; shown: boolean } | undefined;
 	private readonly listeners = new Set<BrowserTabsListener>();
 	private activeId: TabId | undefined;
 	private wantedActive: TabId | undefined;
@@ -192,7 +316,11 @@ export class BrowserTabs {
 		private readonly isAppFrame: (url: string) => boolean,
 	) {
 		this.prompts = new Prompts((kind, payload) => this.send(kind === 'prompt' ? Channel.Prompt : Channel.PromptDone, payload));
+		allTabSets.add(this);
 		window.on('closed', () => this.dispose());
+		window.webContents.on('focus', () => {
+			this.focusedBefore = window.webContents;
+		});
 		// The window going full screen or back: the workbench stays as it is (the renderer only
 		// gives up the title bar's room for the traffic lights). Leaving it ends a page's own full
 		// screen too: Electron leaves the page thinking it still has the screen (measured,
@@ -226,6 +354,29 @@ export class BrowserTabs {
 	/** Whether a page of this window (not of a mini window) has the screen to itself. */
 	private pageFullScreen(): boolean {
 		return [...this.tabs.values()].some((tab) => tab.fullscreen && !tab.mini);
+	}
+
+	/** Every tab's WebContents, for the process list. */
+	describe(): TabProcessInfo[] {
+		const list: TabProcessInfo[] = [];
+		for (const tab of this.tabs.values()) {
+			const wc = tab.view.webContents;
+			if (wc.isDestroyed()) {
+				continue;
+			}
+			const devtools = tab.devtools?.webContents;
+			list.push({
+				id: tab.id,
+				contentsId: wc.id,
+				devtoolsId: devtools && !devtools.isDestroyed() ? devtools.id : undefined,
+				title: wc.getTitle(),
+				url: wc.getURL(),
+				shown: !!tab.mini || tab.view.getVisible(),
+				fullscreen: !!tab.fullscreen,
+				mini: !!tab.mini,
+			});
+		}
+		return list;
 	}
 
 	isFullScreen(): boolean {
@@ -345,6 +496,72 @@ export class BrowserTabs {
 		return this.tabs.get(id)?.faviconUrl;
 	}
 
+	/** The window these tabs are in. */
+	get browserWindow(): BrowserWindow {
+		return this.window;
+	}
+
+	/** The tab whose page has this `webContents.id` (the id Chrome extensions know a tab by). */
+	idOfContents(contentsId: number): TabId | undefined {
+		for (const [id, tab] of this.tabs) {
+			if (!tab.view.webContents.isDestroyed() && tab.view.webContents.id === contentsId) {
+				return id;
+			}
+		}
+		return undefined;
+	}
+
+	sizeOf(id: TabId): { width: number; height: number } | undefined {
+		const rect = this.tabs.get(id)?.rect;
+		return rect ? { width: Math.round(rect.width), height: Math.round(rect.height) } : undefined;
+	}
+
+	/**
+	 * A tab an extension opens (`chrome.tabs.create`): made here and handed to the renderer as a
+	 * page it adopts, so its id is known at once. `url` is a web address or the extension's page.
+	 */
+	openForExtension(url: string, background: boolean): TabId | undefined {
+		if (!isOpenable(url) && !extensionStore()?.isExtensionPage(url)) {
+			return undefined;
+		}
+		const id = `t-${randomUUID()}`;
+		const view = new WebContentsView({ webPreferences: tabPreferences() });
+		this.adopt(id, view);
+		void view.webContents.loadURL(url).catch(() => {});
+		this.send(Channel.Opened, { id, openerId: '', url, background } satisfies BrowserTabOpened);
+		if (!background) {
+			this.window.focus();
+		}
+		return id;
+	}
+
+	/** The keyboard back to what had it before a hidden view took it: the address bar or a page. */
+	giveFocusBack(): void {
+		const before = this.focusedBefore;
+		if (before && !before.isDestroyed()) {
+			before.focus();
+		} else if (!this.window.isDestroyed()) {
+			this.window.webContents.focus();
+		}
+	}
+
+	/** Brings a tab to the front of its group, and its window to the front. */
+	reveal(id: TabId): void {
+		if (this.tabs.has(id)) {
+			this.send(Channel.Focused, id);
+			if (!this.window.isDestroyed()) {
+				this.window.focus();
+			}
+		}
+	}
+
+	/** Asks the renderer to close a tab's panel; its dispose closes the tab here. */
+	requestClose(id: TabId): void {
+		if (this.tabs.has(id)) {
+			this.send(Channel.RequestClose, id);
+		}
+	}
+
 	get active(): TabId | undefined {
 		return this.activeId;
 	}
@@ -378,6 +595,19 @@ export class BrowserTabs {
 		if (next !== this.activeId) {
 			this.activeId = next;
 			this.emit((listener) => listener.activated?.(next));
+			if (this.covering && this.covering.tab.id !== next) {
+				this.uncover(this.covering.tab);
+			}
+		}
+		// The renderer's own choice of another tab after it showed the popped-in one ends the hold.
+		if (this.poppingIn?.shown && next !== this.poppingIn.id) {
+			this.poppingIn = undefined;
+		} else if (next && this.poppingIn?.id === next && !this.poppingIn.shown) {
+			this.poppingIn.shown = true;
+			const wc = this.tabs.get(next)!.view.webContents;
+			setTimeout(() => {
+				if (!wc.isDestroyed() && this.activeId === next) wc.focus();
+			}, 0);
 		}
 	}
 
@@ -387,7 +617,7 @@ export class BrowserTabs {
 		}
 		const view = new WebContentsView({ webPreferences: tabPreferences() });
 		this.adopt(id, view);
-		const resolved = resolveInput(input ?? '');
+		const resolved = resolveTabInput(input ?? '');
 		void view.webContents.loadURL('url' in resolved ? resolved.url : blankPage).catch(() => {});
 	}
 
@@ -409,11 +639,14 @@ export class BrowserTabs {
 
 	private wire(tab: Tab): void {
 		const wc = tab.view.webContents;
-		const update = (): void => this.queueState(tab.id);
+		// The window the tab belongs to now: a tab can move to another window with its project
+		// (`release` / `take`), and its handlers follow it rather than the window that made it.
+		const o = (): BrowserTabs => owners.get(wc)?.tabs ?? this;
+		const update = (): void => o().queueState(tab.id);
 
 		wc.setWindowOpenHandler((details) => {
 			if (isExternal(details.url)) {
-				this.offerExternal(tab, details.url);
+				o().offerExternal(tab, details.url);
 				return { action: 'deny' };
 			}
 			// A popup starts blank and navigates itself (OAuth windows do); anything else must
@@ -425,15 +658,21 @@ export class BrowserTabs {
 				action: 'allow',
 				outlivesOpener: true,
 				// The page's own WebContents goes into a tab, so `window.opener` keeps working.
+				// It opens in a mini window: a link a page opens (target=_blank, window.open, a
+				// ⌘-click) is a quick look, and only ⌘T and New Tab make a tab. "Open as Tab" in
+				// the mini window takes it into the workbench.
 				createWindow: (options) => {
 					const childId = `t-${randomUUID()}`;
 					const adopted = (options as { webContents?: WebContents }).webContents;
 					const child = adopted ? new WebContentsView({ webContents: adopted }) : new WebContentsView({ webPreferences: tabPreferences() });
-					this.adopt(childId, child);
+					const owner = o();
+					owner.adopt(childId, child);
 					if (!adopted) {
 						void child.webContents.loadURL(details.url || blankPage).catch(() => {});
 					}
-					this.send(Channel.Opened, { id: childId, openerId: tab.id, url: details.url, background: details.disposition === 'background-tab' });
+					if (!owner.popOut(childId, details.disposition === 'background-tab')) {
+						owner.send(Channel.Opened, { id: childId, openerId: tab.id, url: details.url, background: details.disposition === 'background-tab' });
+					}
 					return child.webContents;
 				},
 			};
@@ -442,12 +681,12 @@ export class BrowserTabs {
 		// A page may only take its own tab to another web page. A link for another
 		// application is offered to the user; anything else (file:, script schemes) stops.
 		wc.on('will-navigate', (event) => {
-			if (isPageNavigable(event.url)) {
+			if (isPageNavigable(event.url) || sameExtension(wc.getURL(), event.url)) {
 				return;
 			}
 			event.preventDefault();
 			if (isExternal(event.url)) {
-				this.offerExternal(tab, event.url);
+				o().offerExternal(tab, event.url);
 			}
 		});
 		wc.on('will-redirect', (event) => {
@@ -458,23 +697,90 @@ export class BrowserTabs {
 
 		wc.on('did-start-navigation', (details) => {
 			if (details.isMainFrame && !details.isSameDocument) {
+				tab.navigating = true;
+				o().syncLoading(tab);
 				presentAgentFor(wc, details.url);
+				// A picture of the page being left, for coming back to it (`step`).
+				void o().keepPicture(tab);
 			}
 		});
 
 		// Questions belong to the page that asked them, so they go when another page
 		// commits. Not at `did-start-navigation`: a link to a file starts as a navigation,
 		// becomes a download, and leaves the page (and its question) where they were.
-		wc.on('did-navigate', () => {
-			this.prompts.dropFor(tab.id);
+		wc.on('did-navigate', (_event, url) => {
+			o().prompts.dropFor(tab.id);
 			tab.externalPrompt = undefined;
 			tab.unresponsive = undefined;
+			tab.storePrompt = undefined;
+			o().offerStoreExtension(tab, url);
+		});
+		// The store is a single-page application: going from one extension to another is an
+		// in-page navigation.
+		wc.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+			if (isMainFrame) {
+				o().offerStoreExtension(tab, url);
+			}
 		});
 		wc.on('did-start-loading', () => {
 			tab.error = undefined;
+			o().syncLoading(tab);
 			update();
 		});
-		wc.on('did-stop-loading', update);
+		wc.on('did-stop-loading', () => {
+			tab.navigating = false;
+			o().syncLoading(tab);
+			update();
+		});
+		// The cover goes once the page it stands for is drawn, or could not load.
+		wc.on('did-finish-load', () => void o().uncoverWhenDrawn(tab));
+		// A picture of the page once it has settled: after it loads, and again once the user stops
+		// scrolling, clicking or typing. The picture taken on leaving is often too late (a fast next
+		// page commits before the capture comes back), so this is the one usually shown.
+		const settle = (ms: number): void => {
+			clearTimeout(tab.settleTimer);
+			tab.settleTimer = setTimeout(() => void o().keepPicture(tab, false), ms);
+		};
+		// The main frame's load, not `did-stop-loading`: that fires for every frame's load too, and a
+		// page reloading a widget or a benchmark loading a frame per test would be captured again and
+		// again (a GPU read-back and a JPEG encode each time).
+		wc.on('did-finish-load', () => settle(600));
+		wc.on('input-event', (_event, input) => {
+			if (input.type === 'mouseWheel' || input.type === 'mouseUp' || input.type === 'keyUp' || input.type === 'gestureScrollEnd') {
+				settle(700);
+			} else if (input.type === 'mouseDown' && Date.now() - (tab.pictureAt ?? 0) > 300) {
+				// A press is often a link about to be followed: the page as it is now, before the click.
+				void o().keepPicture(tab, false);
+			}
+		});
+		// A cover whose page never loads again: a step within one document (a single-page app's own
+		// history), a load that stopped without finishing, a page that kept itself (beforeunload).
+		wc.on('did-navigate-in-page', (_event, _url, isMainFrame) => {
+			if (isMainFrame) {
+				tab.docs?.set(wc.navigationHistory.getActiveIndex(), tab.doc ?? 0);
+				void o().uncoverWhenDrawn(tab);
+			}
+		});
+		wc.on('did-stop-loading', () => void o().uncoverWhenDrawn(tab));
+		wc.on('will-prevent-unload', () => o().uncover(tab));
+		wc.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => {
+			if (isMainFrame && code !== -3) {
+				o().uncover(tab);
+			}
+		});
+		wc.on('did-navigate', () => {
+			tab.committedAt = Date.now();
+			const history = wc.navigationHistory;
+			tab.doc = (tab.doc ?? 0) + 1;
+			tab.docs ??= new Map();
+			for (const index of tab.docs.keys()) {
+				if (index >= history.length()) {
+					tab.docs.delete(index);
+				}
+			}
+			tab.docs.set(history.getActiveIndex(), tab.doc);
+			snapshots.prune(String(wc.id), history.getActiveIndex(), history.length(), (index) => history.getEntryAtIndex(index)?.url);
+		});
 		wc.on('did-navigate', update);
 		wc.on('did-navigate-in-page', update);
 		wc.on('page-title-updated', update);
@@ -485,7 +791,7 @@ export class BrowserTabs {
 			}
 		});
 		wc.on('render-process-gone', (_event, details) => {
-			this.endUnresponsive(tab);
+			o().endUnresponsive(tab);
 			if (tab.restarting) {
 				tab.restarting = false;
 				// Not in this event: the WebContents is still being torn down here.
@@ -505,7 +811,7 @@ export class BrowserTabs {
 			if (tab.unresponsive) {
 				return;
 			}
-			const { id, answer } = this.prompts.ask(tab.id, 'This page is not responding.', [
+			const { id, answer } = o().prompts.ask(tab.id, 'This page is not responding.', [
 				{ id: 'wait', label: 'Wait' },
 				{ id: 'reload', label: 'Reload', primary: true },
 			]);
@@ -525,11 +831,11 @@ export class BrowserTabs {
 				}
 			});
 		});
-		wc.on('responsive', () => this.endUnresponsive(tab));
+		wc.on('responsive', () => o().endUnresponsive(tab));
 		wc.on('enter-html-full-screen', () => {
-			const owner = tab.mini?.window ?? this.window;
+			const owner = tab.mini?.window ?? o().window;
 			tab.windowWasFull = !owner.isDestroyed() && owner.isFullScreen();
-			this.setPageFullScreen(tab, true);
+			o().setPageFullScreen(tab, true);
 		});
 		// The page left its own full screen — Esc, its own button, `document.exitFullscreen()`:
 		// the window goes back to what it was before. Full screen because of the page, it leaves
@@ -539,35 +845,51 @@ export class BrowserTabs {
 		// which clears `fullscreen` first.
 		wc.on('leave-html-full-screen', () => {
 			const theirs = !!tab.fullscreen;
-			this.setPageFullScreen(tab, false);
-			const owner = tab.mini?.window ?? this.window;
+			o().setPageFullScreen(tab, false);
+			const owner = tab.mini?.window ?? o().window;
 			if (theirs && tab.windowWasFull === false) {
 				leaveFullScreen(owner);
 			}
 		});
-		wc.on('before-input-event', (_event, input) => this.onKey(tab, input));
-		wc.on('page-favicon-updated', (_event, urls) => void this.loadFavicon(tab, urls[0]));
-		wc.on('focus', () => this.send(Channel.Focused, tab.id));
-		// DevTools closed from inside (a page navigating to devtools://, a crash): the
-		// docked view goes with them.
-		wc.on('devtools-closed', () => this.dropDevtools(tab));
-		wc.on('found-in-page', (_event, result) => {
-			if (result.finalUpdate) {
-				this.send(Channel.Found, { id: tab.id, active: result.activeMatchOrdinal ?? 0, matches: result.matches ?? 0 });
+		wc.on('before-input-event', (_event, input) => o().onKey(tab, input));
+		wc.on('page-favicon-updated', (_event, urls) => void o().loadFavicon(tab, urls[0]));
+		// Only a page that is shown can be chosen by focusing it. On macOS a view just added to the
+		// window takes the keyboard by itself, and reading that as the user's choice brought every
+		// background tab to the front (`chrome.tabs.create({ active: false })`).
+		wc.on('focus', () => {
+			const popping = o().poppingIn;
+			if (popping && popping.id !== tab.id && Date.now() < popping.until) {
+				return;
+			}
+			if (tab.view.getVisible() || tab.mini) {
+				o().focusedBefore = wc;
+				o().send(Channel.Focused, tab.id);
+			} else {
+				o().giveFocusBack();
 			}
 		});
-		wc.on('zoom-changed', (_event, direction) => this.zoom(tab.id, direction === 'in' ? 'in' : 'out'));
+		// DevTools closed from inside (a page navigating to devtools://, a crash): the
+		// docked view goes with them.
+		wc.on('devtools-closed', () => o().dropDevtools(tab));
+		wc.on('found-in-page', (_event, result) => {
+			if (result.finalUpdate) {
+				o().send(Channel.Found, { id: tab.id, active: result.activeMatchOrdinal ?? 0, matches: result.matches ?? 0 });
+			}
+		});
+		wc.on('zoom-changed', (_event, direction) => o().zoom(tab.id, direction === 'in' ? 'in' : 'out'));
 		wc.on('context-menu', (_event, params) => {
-			showContextMenu(this.window, wc, params, {
-				openInNewTab: (url) => this.send(Channel.OpenUrl, { openerId: tab.id, url, background: true }),
-				search: (text) => this.send(Channel.OpenUrl, { openerId: tab.id, url: searchUrl(text), background: false }),
+			showContextMenu(o().window, wc, params, {
+				openInMini: (url) => void o().openInMini(url),
+				step: (delta) => o().step(tab.id, delta),
+				openInNewTab: (url) => o().send(Channel.OpenUrl, { openerId: tab.id, url, background: true }),
+				search: (text) => void o().openInMini(searchUrl(text)),
 				// Opened docked first; called on closed DevTools, `inspectElement` would
 				// open Electron's own detached window instead.
 				inspect: (x, y) => {
-					this.showDevtools(tab, true);
+					o().showDevtools(tab, true);
 					wc.inspectElement(x, y);
 				},
-			});
+			}, extensionHost()?.contextMenuItems(wc, params));
 		});
 	}
 
@@ -599,6 +921,55 @@ export class BrowserTabs {
 			if (choice === 'open') {
 				void shell.openExternal(url).catch(() => {});
 			}
+		});
+	}
+
+	/**
+	 * On a Chrome Web Store page about one extension, a bar offers to add it to HoverDeck.
+	 * The store's own button says to switch to Chrome: it needs `chrome.webstorePrivate`, which
+	 * only Chrome has, and no script of ours goes into the store's page to fake it.
+	 */
+	private offerStoreExtension(tab: Tab, url: string): void {
+		const store = extensionStore();
+		const extension = webStoreId(url);
+		if (tab.storePrompt && tab.storePrompt.extension === extension) {
+			return;
+		}
+		if (tab.storePrompt) {
+			this.prompts.withdraw(tab.storePrompt.prompt);
+			tab.storePrompt = undefined;
+		}
+		if (!store || !extension) {
+			return;
+		}
+		const installed = store.has(extension);
+		const { id, answer } = this.prompts.ask(
+			tab.id,
+			installed ? 'This extension is installed in HoverDeck.' : 'This extension can be added to HoverDeck.',
+			installed
+				? [{ id: 'dismiss', label: 'OK' }, { id: 'update', label: 'Check for Update' }]
+				: [{ id: 'dismiss', label: 'Not Now' }, { id: 'add', label: 'Add to HoverDeck', primary: true }],
+			installed ? undefined : 'The store’s own button asks for Google Chrome; this one installs it here.',
+		);
+		tab.storePrompt = { extension, prompt: id };
+		void answer.then(async (choice) => {
+			if (choice !== 'add' && choice !== 'update') {
+				return;
+			}
+			const result = await store.install(extension, this.window);
+			if (tab.storePrompt?.prompt !== id) {
+				// The tab went on to another page meanwhile.
+				return;
+			}
+			const text = result.ok
+				? result.updated ? `Updated “${result.extension.name}” to ${result.extension.version}.` : installed ? `“${result.extension.name}” is up to date.` : `Added “${result.extension.name}”.`
+				: result.cancelled ? undefined : `Could not add the extension: ${result.error}`;
+			if (!text) {
+				tab.storePrompt = undefined;
+				return;
+			}
+			const done = this.prompts.ask(tab.id, clip(text), [{ id: 'ok', label: 'OK', primary: true }], result.ok && result.extension.error ? clip(`It did not load: ${result.extension.error}`) : undefined);
+			tab.storePrompt = { extension, prompt: done.id };
 		});
 	}
 
@@ -651,6 +1022,41 @@ export class BrowserTabs {
 		});
 	}
 
+	/**
+	 * The spinner and the Reload/Stop button follow `isLoading()` with a lag, so a page that loads in
+	 * short bursts (frames, ads, a feed polling) does not make them blink (asked for: "a delay of
+	 * 0.5–1 s"). A state shown stays at least `loadingDwellMs`; a load that is not the page's own
+	 * navigation must last `loadingDelayMs` before the spinner comes on. A navigation shows it at once.
+	 */
+	syncLoading(tab: Tab): void {
+		const wc = tab.view.webContents;
+		clearTimeout(tab.loadingTimer);
+		tab.loadingTimer = undefined;
+		if (wc.isDestroyed()) {
+			return;
+		}
+		const actual = wc.isLoading();
+		const shown = tab.shownLoading ?? false;
+		const now = Date.now();
+		if (actual === shown) {
+			tab.loadingSince = undefined;
+			return;
+		}
+		let wait = loadingDwellMs - (now - (tab.loadingShownAt ?? 0));
+		if (actual && !tab.navigating) {
+			tab.loadingSince ??= now;
+			wait = Math.max(wait, loadingDelayMs - (now - tab.loadingSince));
+		}
+		if (wait > 0) {
+			tab.loadingTimer = setTimeout(() => this.syncLoading(tab), wait);
+			return;
+		}
+		tab.shownLoading = actual;
+		tab.loadingShownAt = now;
+		tab.loadingSince = undefined;
+		this.queueState(tab.id);
+	}
+
 	private stateOf(tab: Tab): BrowserTabState {
 		const wc = tab.view.webContents;
 		return {
@@ -658,7 +1064,7 @@ export class BrowserTabs {
 			url: wc.getURL(),
 			title: wc.getTitle(),
 			favicon: tab.favicon,
-			loading: wc.isLoading(),
+			loading: tab.shownLoading ?? wc.isLoading(),
 			canGoBack: wc.navigationHistory.canGoBack(),
 			canGoForward: wc.navigationHistory.canGoForward(),
 			error: tab.error,
@@ -711,6 +1117,13 @@ export class BrowserTabs {
 			view.setVisible(true);
 		};
 		put(tab.view, tab.rect);
+		if (this.covering?.tab === tab) {
+			if (tab.view.getVisible() && tab.rect) {
+				this.cover?.setBounds(tab.view.getBounds());
+			} else {
+				this.uncover(tab);
+			}
+		}
 		// DevTools are shown only beside a page that is shown.
 		put(tab.devtools, tab.rect ? tab.devtoolsRect : null);
 	}
@@ -774,7 +1187,7 @@ export class BrowserTabs {
 		if (!tab) {
 			return 'That tab is closed.';
 		}
-		const resolved = resolveInput(input);
+		const resolved = resolveTabInput(input);
 		if ('error' in resolved) {
 			return resolved.error;
 		}
@@ -789,14 +1202,10 @@ export class BrowserTabs {
 		}
 		switch (action) {
 			case 'back':
-				if (wc.navigationHistory.canGoBack()) {
-					wc.navigationHistory.goBack();
-				}
+				this.step(id, -1);
 				break;
 			case 'forward':
-				if (wc.navigationHistory.canGoForward()) {
-					wc.navigationHistory.goForward();
-				}
+				this.step(id, 1);
 				break;
 			case 'reload':
 				wc.reload();
@@ -927,7 +1336,7 @@ export class BrowserTabs {
 	 * The tab's page into a mini window of its own, as it is: the view moves, nothing reloads.
 	 * The renderer closes the tab's panel without closing the tab. Answers whether it moved.
 	 */
-	popOut(id: TabId): boolean {
+	popOut(id: TabId, background = false): boolean {
 		const tab = this.tabs.get(id);
 		if (!tab || tab.mini || this.window.isDestroyed() || tab.view.webContents.isDestroyed()) {
 			return false;
@@ -951,19 +1360,24 @@ export class BrowserTabs {
 					this.close(id);
 				}
 			},
-		});
+		}, { background });
 		this.queueState(id);
 		return true;
 	}
 
 	/**
-	 * A link from another application (HoverDeck as the default browser): a new tab whose page
-	 * opens straight into a mini window. The tab is this window's, so "Open as Tab" lands here.
+	 * A link opened anywhere but ⌘T and New Tab — another application (HoverDeck as the default
+	 * browser), a page's context menu, a terminal, the chat, a Markdown preview: a new tab whose
+	 * page opens straight into a mini window. The tab is this window's, so "Open as Tab" lands
+	 * here. Only web addresses: anything else opens nothing.
 	 */
-	openInMini(url: string): boolean {
+	openInMini(url: string, background = false): boolean {
+		if (!isOpenable(url) || this.window.isDestroyed()) {
+			return false;
+		}
 		const id = `t-${randomUUID()}`;
 		this.create(id, url);
-		return this.popOut(id);
+		return this.popOut(id, background);
 	}
 
 	/** Whether any page of this window is in a mini window. */
@@ -1011,9 +1425,61 @@ export class BrowserTabs {
 		mini.release();
 		tab.view.setVisible(false);
 		this.window.contentView.addChildView(tab.view);
+		this.poppingIn = { id, until: Date.now() + 2000, shown: false };
 		this.send(Channel.Opened, { id, openerId: '', url: tab.view.webContents.getURL(), background: false } satisfies BrowserTabOpened);
 		this.window.focus();
 		this.queueState(id);
+	}
+
+	/**
+	 * The tab taken out of this window as it is, for another window to `take`: its page keeps
+	 * running and nothing reloads (a project moving to another window, its pages with it). A tab
+	 * in a mini window stays where it is. Nothing is told closed: the tab goes on, elsewhere.
+	 */
+	release(id: TabId): MovingTab | undefined {
+		const tab = this.tabs.get(id);
+		if (!tab || tab.mini || tab.view.webContents.isDestroyed()) {
+			return undefined;
+		}
+		if (tab.fullscreen) {
+			this.endPageFullScreen(tab);
+		}
+		// The docked DevTools are a view of this window's; they open again in the new one.
+		this.dropDevtools(tab);
+		this.prompts.dropFor(id);
+		tab.externalPrompt = undefined;
+		tab.unresponsive = undefined;
+		this.obscured.delete(id);
+		this.tabs.delete(id);
+		tab.rect = null;
+		tab.devtoolsRect = null;
+		if (this.activeId === id) {
+			this.setActive(undefined);
+		}
+		if (!this.window.isDestroyed()) {
+			this.window.contentView.removeChildView(tab.view);
+		}
+		this.emit((listener) => listener.detached?.(id));
+		return tab as unknown as MovingTab;
+	}
+
+	/** A tab another window `release`d, now this window's; its panel here attaches to it (`adopted`). */
+	take(moving: MovingTab): void {
+		const tab = moving as unknown as Tab;
+		if (this.tabs.has(tab.id) || tab.view.webContents.isDestroyed()) {
+			return;
+		}
+		this.tabs.set(tab.id, tab);
+		owners.set(tab.view.webContents, { tabs: this, id: tab.id });
+		tab.view.setVisible(false);
+		if (!this.window.isDestroyed()) {
+			this.window.contentView.addChildView(tab.view);
+		}
+		this.queueState(tab.id);
+		this.emit((listener) => listener.attached?.(tab.id));
+		if (this.wantedActive === tab.id) {
+			this.setActive(tab.id);
+		}
 	}
 
 	/** The page's address on the clipboard; answers what was copied. */
@@ -1054,6 +1520,12 @@ export class BrowserTabs {
 		}
 		this.tabs.delete(id);
 		this.obscured.delete(id);
+		this.uncover(tab);
+		clearTimeout(tab.settleTimer);
+		clearTimeout(tab.loadingTimer);
+		if (!tab.view.webContents.isDestroyed()) {
+			snapshots.dropTab(String(tab.view.webContents.id));
+		}
 		if (this.activeId === id) {
 			this.setActive(undefined);
 		}
@@ -1092,7 +1564,201 @@ export class BrowserTabs {
 		}
 	}
 
+	/** Whether a tab is shown in this window's workbench, where a cover can stand over it. */
+	private shownHere(tab: Tab): boolean {
+		return !tab.mini && !!tab.rect && !tab.fullscreen && !this.frozen && !this.obscured.has(tab.id) && tab.view.getVisible() && !this.window.isDestroyed();
+	}
+
+	/**
+	 * A picture of the page the tab is leaving, kept under its history entry. Taken only of a page
+	 * on screen, and dropped if the tab committed the next page before the picture came back (the
+	 * frame could already be the new page's).
+	 */
+	async keepPicture(tab: Tab, leaving = true): Promise<void> {
+		const wc = tab.view.webContents;
+		if (wc.isDestroyed() || !this.shownHere(tab) || this.covering?.tab === tab || (!leaving && wc.isLoading())) {
+			return;
+		}
+		if (leaving) {
+			clearTimeout(tab.settleTimer);
+		}
+		const url = wc.getURL();
+		const index = wc.navigationHistory.getActiveIndex();
+		// During a back or forward the active index moves before the address does: that frame is not
+		// the entry's.
+		if (!/^https?:/.test(url) || index < 0 || wc.navigationHistory.getEntryAtIndex(index)?.url !== url) {
+			return;
+		}
+		const askedAt = Date.now();
+		try {
+			let image = await wc.capturePage();
+			// Behind another window the compositor may have no frame for a moment (as in `shoot`);
+			// the settled picture can wait for one, the one on leaving cannot.
+			for (let attempt = 1; !leaving && image.isEmpty() && attempt < 3; attempt++) {
+				await new Promise((resolve) => setTimeout(resolve, 80));
+				if (wc.isDestroyed()) {
+					return;
+				}
+				image = await wc.capturePage();
+			}
+			if (image.isEmpty() || wc.isDestroyed()) {
+				return;
+			}
+			// The next page committed meanwhile: the frame is still this page's only if the commit came
+			// well after the picture was asked for (the compositor answers with the frame it has then).
+			const moved = wc.getURL() !== url || wc.navigationHistory.getActiveIndex() !== index;
+			if (moved && (!leaving || (tab.committedAt ?? 0) - askedAt < 25)) {
+				return;
+			}
+			const size = image.getSize();
+			snapshots.put(String(wc.id), index, { url, image: image.toJPEG(78), width: size.width, height: size.height });
+			tab.pictureAt = Date.now();
+			// Made now, so the first Back does not wait for the cover's own page to load.
+			this.ensureCover();
+		} catch {
+			// No picture: going back loads as before.
+		}
+	}
+
+	/** Back or forward: the picture of the page it goes to is shown at once, the page loads under it. */
+	step(id: TabId, delta: -1 | 1): void {
+		const tab = this.tabs.get(id);
+		const wc = tab?.view.webContents;
+		if (!tab || !wc || wc.isDestroyed()) {
+			return;
+		}
+		const history = wc.navigationHistory;
+		const target = history.getActiveIndex() + delta;
+		if (target < 0 || target >= history.length()) {
+			return;
+		}
+		const url = history.getEntryAtIndex(target)?.url;
+		// Within one document the page redraws itself at once; a picture would only stand in its way.
+		const doc = tab.docs?.get(target);
+		const sameDocument = doc !== undefined && doc === tab.docs?.get(target - delta);
+		const picture = url && !sameDocument ? snapshots.get(String(wc.id), target, url) : undefined;
+		void (async () => {
+			// The page being left is pictured while the cover goes up: a capture reads the tab's own
+			// surface, not the views over it. The navigation waits for both, or the picture would be of
+			// the next page.
+			const kept = Promise.race([this.keepPicture(tab), new Promise((resolve) => setTimeout(resolve, 120))]);
+			if (picture && this.shownHere(tab)) {
+				await this.showCover(tab, picture);
+			}
+			await kept;
+			if (!wc.isDestroyed() && wc.navigationHistory.getActiveIndex() === target - delta) {
+				history.goToOffset(delta);
+			}
+		})();
+	}
+
+	private ensureCover(): WebContentsView {
+		if (!this.cover || this.cover.webContents.isDestroyed()) {
+			const cover = new WebContentsView({ webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false } });
+			// Transparent while parked (below), so the parked pixel shows nothing.
+			cover.setBackgroundColor('#00000000');
+			this.park(cover);
+			void cover.webContents.loadURL(coverPage).catch(() => {});
+			// A press, a wheel or a key on the picture: the user wants the page, not the picture.
+			cover.webContents.on('page-title-updated', () => {
+				if (this.covering) {
+					this.uncover(this.covering.tab);
+				}
+			});
+			// macOS gives the keyboard to a view put on top; it belongs to the page under it.
+			cover.webContents.on('focus', () => {
+				const under = this.covering?.tab.view.webContents;
+				if (under && !under.isDestroyed()) {
+					under.focus();
+				}
+			});
+			this.cover = cover;
+		}
+		return this.cover;
+	}
+
+	/**
+	 * Out of sight but not hidden: a hidden view's renderer draws no frames, so a picture set in it
+	 * never finishes decoding (measured: `decode()` still pending after 250 ms). Parked as one pixel
+	 * at the window's corner, under the workbench's own views.
+	 */
+	private park(cover: WebContentsView): void {
+		if (this.window.isDestroyed()) {
+			return;
+		}
+		cover.setBounds({ x: 0, y: 0, width: 1, height: 1 });
+		this.window.contentView.addChildView(cover, 0);
+		cover.setVisible(true);
+	}
+
+	private async showCover(tab: Tab, picture: Snapshot): Promise<void> {
+		const cover = this.ensureCover();
+		if (this.covering) {
+			this.uncover(this.covering.tab);
+		}
+		const src = `data:image/jpeg;base64,${Buffer.from(picture.image).toString('base64')}`;
+		const shown = async (): Promise<void> => {
+			if (cover.webContents.isLoading()) {
+				await new Promise<void>((resolve) => cover.webContents.once('did-finish-load', () => resolve()));
+			}
+			await cover.webContents.executeJavaScript(`show(${JSON.stringify(src)}, '#ffffff')`);
+		};
+		// Shown once the picture is decoded, so it never flashes white; a slow one is not waited for.
+		await Promise.race([shown().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 250))]);
+		if (!this.shownHere(tab) || cover.webContents.isDestroyed()) {
+			return;
+		}
+		cover.setBounds(tab.view.getBounds());
+		// Added again to be on top of every page view.
+		this.window.contentView.addChildView(cover);
+		cover.setVisible(true);
+		const hadKeyboard = tab.view.webContents.isFocused();
+		this.covering = { tab, shownAt: Date.now(), timer: setTimeout(() => this.uncover(tab), 3000) };
+		if (hadKeyboard) {
+			tab.view.webContents.focus();
+		}
+	}
+
+	/** Once the page has drawn a frame of its own (two animation frames after its load), or soon anyway. */
+	async uncoverWhenDrawn(tab: Tab): Promise<void> {
+		if (this.covering?.tab !== tab) {
+			return;
+		}
+		const wc = tab.view.webContents;
+		await Promise.race([
+			wc.executeJavaScriptInIsolatedWorld(999, [{ code: 'new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))' }]).catch(() => undefined),
+			new Promise((resolve) => setTimeout(resolve, 400)),
+		]);
+		this.uncover(tab);
+	}
+
+	uncover(tab: Tab): void {
+		if (this.covering?.tab !== tab) {
+			return;
+		}
+		clearTimeout(this.covering.timer);
+		this.covering = undefined;
+		const cover = this.cover;
+		if (cover && !cover.webContents.isDestroyed()) {
+			void cover.webContents.executeJavaScript('clear()').catch(() => undefined);
+			this.park(cover);
+		}
+	}
+
+	/** For the checks: whether the cover is up, and over which tab. */
+	coverState(): { tab: TabId | undefined; visible: boolean } {
+		return { tab: this.covering?.tab.id, visible: !!this.covering };
+	}
+
 	dispose(): void {
+		allTabSets.delete(this);
+		if (this.covering) {
+			clearTimeout(this.covering.timer);
+			this.covering = undefined;
+		}
+		if (this.cover && !this.cover.webContents.isDestroyed()) {
+			this.cover.webContents.close();
+		}
 		this.hint.hide();
 		this.prompts.dispose();
 		for (const id of [...this.tabs.keys()]) {
@@ -1196,6 +1862,10 @@ export function registerBrowserIpc(tabsFor: (sender: WebContents) => BrowserTabs
 			return {};
 		}
 		return tabs.obscure(ids);
+	});
+	ipcMain.handle(Channel.OpenMini, (event, url: unknown) => {
+		const tabs = window(event);
+		return !!tabs && typeof url === 'string' && url.length <= 8192 && tabs.openInMini(url);
 	});
 	ipcMain.handle(Channel.PopOut, (event, id: unknown) => {
 		const target = route(event, id);

@@ -300,11 +300,7 @@ export class Explorer {
 		if (node.kind === 'dir') {
 			twisty.append(codicon(open ? 'chevron-down' : 'chevron-right'));
 		}
-		const { icon, tint } = fileIcon(node.name, node.kind, open);
-		const glyph = codicon(icon, 'file-icon');
-		if (tint) {
-			glyph.dataset.tint = tint;
-		}
+		const glyph = fileIcon(node.name, node.kind, open);
 		const name = document.createElement('span');
 		name.className = 'explorer-name';
 		name.textContent = node.name;

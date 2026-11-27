@@ -1,4 +1,6 @@
 export const chatTabDragType = 'application/x-ai-browser-chat-tab';
+/** A terminal tab, across chat surfaces: the same opaque identities as a conversation's. */
+export const chatTerminalDragType = 'application/x-ai-browser-chat-terminal';
 
 /** Only opaque identities travel through the OS drag clipboard, never draft text. */
 export function parseChatTabTransfer(text: string): { source: string; id: string; token: string } | undefined {

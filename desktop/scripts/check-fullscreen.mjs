@@ -110,14 +110,14 @@ try {
 	// --- The window's own full screen: the workbench stays as it is. ---
 	// macOS can refuse a window of an application that is not in front (the checks run behind
 	// the developer's own): `enterFull` brings it forward and asks again.
-	const parts = ['.titlebar', '.activity-bar', '.sidebar', '.chat-aside'];
+	const parts = ['.titlebar', '.sidebar', '.chat-aside'];
 	const shownBefore = await Promise.all(parts.map(shown));
 	const barsBefore = await ui.evaluate(`document.querySelectorAll('.browser-bar, .dv-tabs-and-actions-container').length`);
 	await enterFull();
 	check('View: Toggle Full Screen takes the window full screen', await until(isFull, (v) => v, 6000));
 	check('the renderer is told', await until(() => body('window-full-screen'), (v) => v, 3000));
 	const shownFull = await Promise.all(parts.map(shown));
-	check('the title bar, activity bar, sidebar and chat stay as they were', JSON.stringify(shownFull) === JSON.stringify(shownBefore) && shownFull[0], JSON.stringify([shownBefore, shownFull]));
+	check('the title bar, sidebar and chat stay as they were', JSON.stringify(shownFull) === JSON.stringify(shownBefore) && shownFull[0], JSON.stringify([shownBefore, shownFull]));
 	check('and so do the address bars and tab strips', (await ui.evaluate(`document.querySelectorAll('.browser-bar, .dv-tabs-and-actions-container').length`)) === barsBefore);
 	const inset = await ui.evaluate(`getComputedStyle(document.body).getPropertyValue('--titlebar-inset').trim()`);
 	check('the title bar gives up the room of the hidden traffic lights', process.platform !== 'darwin' || inset === '8px', inset);

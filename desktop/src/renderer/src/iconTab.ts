@@ -1,8 +1,9 @@
 import type { ITabRenderer, PanelUpdateEvent, TabPartInitParameters } from 'dockview-core';
+import { fileIconElement, fileIconPrefix } from './fileIcons';
 
 /** What a panel may tell its tab through `api.updateParameters`. */
 export interface TabParams {
-	/** A codicon name, or a `data:` URL (a page's favicon). */
+	/** A codicon name, a `data:` URL (a page's favicon), or `file-icon:<id>` (`fileIconParam`). */
 	readonly icon?: string;
 	readonly busy?: boolean;
 	/** The tab asks the user something. */
@@ -118,6 +119,8 @@ export class IconTab implements ITabRenderer {
 			img.src = icon;
 			img.alt = '';
 			this.iconSlot.append(img);
+		} else if (icon?.startsWith(fileIconPrefix)) {
+			this.iconSlot.append(fileIconElement(icon.slice(fileIconPrefix.length)));
 		} else if (icon) {
 			this.iconSlot.append(codicon(icon));
 		}

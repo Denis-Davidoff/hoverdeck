@@ -106,7 +106,8 @@ export type AppCommand =
 	| 'saveAll'
 	| 'revert'
 	| 'compareWithSaved'
-	| 'openPreview';
+	| 'openPreview'
+	| 'processExplorer';
 
 export interface BrowserApi {
 	/** Make the view for a new tab. `url` is what was typed; main decides what it opens. */
@@ -145,6 +146,11 @@ export interface BrowserApi {
 	 * renderer then closes its panel without closing the tab. Answers whether it moved.
 	 */
 	popOut(id: TabId): Promise<boolean>;
+	/**
+	 * A web address opened as a link (a terminal, a Markdown preview, the chat): in a mini window
+	 * of this window, not a tab. Answers whether it opened (only http and https do).
+	 */
+	openMini(url: string): Promise<boolean>;
 	/** The page in the system's default browser; answers an error sentence when refused. */
 	openExternal(id: TabId): Promise<string | undefined>;
 	find(id: TabId, text: string, forward: boolean, next: boolean): void;
@@ -162,12 +168,21 @@ export interface BrowserApi {
 	onDownload(listener: (download: DownloadState) => void): () => void;
 	onOpenUrl(listener: (open: BrowserOpenUrl) => void): () => void;
 	onOpened(listener: (tab: BrowserTabOpened) => void): () => void;
+	/** Main asks for a tab's panel to close (an extension's `chrome.tabs.remove`). */
+	onRequestClose(listener: (id: TabId) => void): () => void;
 	/** The page in a view took the keyboard focus. */
 	onFocused(listener: (id: TabId) => void): () => void;
 }
 
 /** A terminal tab's shell started, or why it could not. */
-export type TerminalCreated = { readonly name: string; readonly cwd: string } | { readonly error: string };
+export type TerminalCreated =
+	| {
+		readonly name: string;
+		readonly cwd: string;
+		/** A running shell attached (its project came from another window): what it last wrote, and up to which `seq`. */
+		readonly replay?: { readonly data: string; readonly seq: number };
+	}
+	| { readonly error: string };
 
 /** Output of a terminal's shell; `seq` counts UTF-16 units up to and including this chunk. */
 export interface TerminalOutput {
@@ -202,6 +217,12 @@ export interface ClipboardApi {
 export interface WorkspaceState {
 	readonly folder?: string;
 	readonly name?: string;
+	/** This is the first window, the one a project goes back to ("Move to Main Window"). */
+	readonly main?: boolean;
+	/** This window's key (`main` for the first), what a project chip dragged out of it carries. */
+	readonly key?: string;
+	/** The project in front came from another window, which handed its tabs over (`takeHandover`). */
+	readonly handover?: boolean;
 	readonly recent: readonly string[];
 	/** The projects open in the window, in the order of the title bar; `folder` is the one in front. */
 	readonly projects: readonly WorkspaceProject[];
@@ -241,6 +262,36 @@ export type FileText =
  * The open folder and what is in it. Paths are relative to the folder and `/`-separated;
  * main refuses any that leads out of it.
  */
+/** Another application window, as the project chip's menu lists it. */
+export interface ProjectWindow {
+	readonly key: string;
+	/** Its project in front, or "No folder". */
+	readonly title: string;
+	readonly main: boolean;
+}
+
+/** Where a project goes: a new window (near a point of the screen), or an open one. */
+/** A project chip being dragged: its folder and the window it comes from. */
+export interface ProjectDrag {
+	readonly folder: string;
+	readonly key: string;
+}
+
+export type ProjectTarget =
+	| { readonly kind: 'new'; readonly x?: number; readonly y?: number }
+	/** `at`: where in that window's title bar it goes (an index among its projects); the end if absent. */
+	| { readonly kind: 'window'; readonly key: string; readonly at?: number };
+
+/**
+ * A project on its way to another window: its layout as dockview saved it, with the browser and
+ * terminal tabs whose pages and shells go along running (they attach there, nothing reloads).
+ */
+export interface ProjectHandover {
+	readonly layout: string;
+	readonly browsers: readonly TabId[];
+	readonly terminals: readonly TabId[];
+}
+
 export interface WorkspaceApi {
 	get(): Promise<WorkspaceState>;
 	/** The system's folder picker; the change arrives through `onChanged`. */
@@ -271,6 +322,26 @@ export interface WorkspaceApi {
 	onOpenRequest(listener: (folder: string) => void): () => void;
 	/** Every editor is clean: quitting or reloading needs no question. */
 	setDirty(count: number): void;
+	/** The title bar's chips in a new order (the same projects). */
+	reorder(paths: readonly string[]): Promise<void>;
+	/** The other application windows, for "Move to…". */
+	windows(): Promise<ProjectWindow[]>;
+	/**
+	 * Moves an open project of this window to another, its unsaved files settled first: its pages
+	 * and shells go running (`handover`), the rest of its tabs open there as they were saved.
+	 * Answers an error sentence.
+	 */
+	move(folder: string, target: ProjectTarget, handover: ProjectHandover): Promise<string | undefined>;
+	/** What the window a project came from handed over, once; `undefined` for a project opened normally. */
+	takeHandover(folder: string): Promise<ProjectHandover | undefined>;
+	/** A chip of window `from` dropped on this window: main asks that window to move it here. */
+	requestMove(folder: string, from: string, at?: number): void;
+	/** A chip of this window is being dragged (`null`: no longer): every window takes drops on its title bar meanwhile. */
+	dragProject(folder: string | null): void;
+	/** A chip is being dragged in some window (this one included), or no longer. */
+	onProjectDrag(listener: (drag: ProjectDrag | null) => void): () => void;
+	/** Another window asked for one of this window's projects (its chip was dropped there). */
+	onMoveRequest(listener: (move: { folder: string; target: ProjectTarget }) => void): () => void;
 }
 
 /** The encodings a document can be read and saved in; `utf8bom` is UTF-8 with its mark. */
@@ -341,7 +412,38 @@ export type ChatAction =
 	/** A context key the chat set (`setContext`): `hoverdeck.keepAwakeActive` lights the title bar's cup. */
 	| { readonly kind: 'context'; readonly key: string; readonly value: boolean }
 	/** Each project's conversations as the chat counts them: the title bar's chips carry the marks. */
-	| { readonly kind: 'projects'; readonly marks: readonly ChatProjectMarks[] };
+	| { readonly kind: 'projects'; readonly marks: readonly ChatProjectMarks[] }
+	/**
+	 * The chat opened a chat tab of the workbench (VS Code's `createWebviewPanel`: "Move to a new
+	 * tab" of a conversation or a terminal, or one dropped on the workbench). Its page is
+	 * `index.html?w=<key>`; `identity` names it across a restart, once main knows it.
+	 */
+	| { readonly kind: 'panelOpen'; readonly key: string; readonly title: string }
+	| { readonly kind: 'panelIdentity'; readonly key: string; readonly identity: string }
+	| { readonly kind: 'panelTitle'; readonly key: string; readonly title: string; readonly icon: 'terminal' | 'comment-discussion' }
+	/** The chat tab's page changed: load it again. */
+	| { readonly kind: 'panelReload'; readonly key: string }
+	| { readonly kind: 'panelReveal'; readonly key: string }
+	/** The chat closed it (its last conversation and terminal moved out). */
+	| { readonly kind: 'panelClose'; readonly key: string }
+	/**
+	 * A conversation or a terminal began to be dragged in a chat's strip: the pages become
+	 * pictures (a native view would take the drag), so the workbench can take the drop.
+	 */
+	| { readonly kind: 'chatDrag' }
+	/**
+	 * That drag ended. With `drop`, nothing in a chat took it and the pointer was over this window at
+	 * `x`, `y` (its content's coordinates): over the workbench or the sidebar it becomes a chat tab.
+	 */
+	| { readonly kind: 'chatDragEnd'; readonly x?: number; readonly y?: number; readonly drop?: ChatTabDrop };
+
+/** A chat tab or a chat terminal dropped from the chat's strip onto the workbench: `chatTabDragType`'s JSON. */
+export interface ChatTabDrop {
+	readonly kind: 'chat' | 'terminal';
+	readonly source: string;
+	readonly id: string;
+	readonly token: string;
+}
 
 /** The chat's buttons in VS Code's view title, here in the window's title bar. */
 export type ChatTitleCommand = 'newChat' | 'history' | 'allAgents' | 'keepAwake' | 'settings';
@@ -380,15 +482,15 @@ export type ChatAnswer = string | readonly number[] | undefined;
  * origin; the renderer passes messages between that frame and main, and draws nothing of it.
  */
 export interface ChatApi {
-	/** Starts the chat for this window, once; answers whether it runs. */
-	open(): Promise<boolean>;
+	/** Starts the window's chat; answers the window's key, which names the frame's page, or `false`. */
+	open(): Promise<string | false>;
 	/** A message from the chat's page. */
 	post(message: unknown): void;
 	setVisible(visible: boolean): void;
 	/** A message for the chat's page. */
 	onMessage(listener: (message: unknown) => void): () => void;
-	/** The page changed: load the frame again. */
-	onReload(listener: () => void): () => void;
+	/** The chat's page changed: load it again, at `index.html?w=<key>`. */
+	onReload(listener: (key: string) => void): () => void;
 	/** The chat asks to be shown. */
 	onReveal(listener: () => void): () => void;
 	onAction(listener: (action: ChatAction) => void): () => void;
@@ -403,6 +505,22 @@ export interface ChatApi {
 	selection(path: string, selections: readonly ChatEditorSelection[]): void;
 	/** One of the title bar's chat buttons; the chat is started first if it is not running. */
 	command(id: ChatTitleCommand): void;
+	/** A message from a chat tab's page (`key`). */
+	postPanel(key: string, message: unknown): void;
+	/** A message for a chat tab's page (`key`); the side chat's messages carry its window's key. */
+	onPanelMessage(listener: (key: string, message: unknown) => void): () => void;
+	setPanelVisible(key: string, visible: boolean): void;
+	/** The user closed a chat tab: its conversations end, as an editor's do in VS Code. */
+	closePanel(key: string): void;
+	/**
+	 * A chat tab of a saved layout (after a restart, or moved here with its project): answers the
+	 * key its page loads under, or `false` if the chat has no such tab any more.
+	 */
+	restorePanel(identity: string): Promise<string | false>;
+	/** A chat tab dragged onto the side chat: its conversations and terminals move there. */
+	returnPanel(key: string): void;
+	/** A chat tab or chat terminal dropped from the chat onto the workbench: it becomes a chat tab of its own. */
+	detach(drop: ChatTabDrop): void;
 }
 
 /** One cursor of an editor, 0-based like VS Code's `Selection`; `text` is what it selects. */
@@ -430,6 +548,149 @@ export interface HoverDeckApi {
 	/** The workbench listens: tabs main hands over from now on are not lost (`app:ready`). */
 	ready(): void;
 	readonly fullScreen: FullScreenApi;
+	readonly metrics: MetricsApi;
+	readonly extensions: ExtensionsApi;
+	readonly adblock: AdblockApi;
+}
+
+/** The built-in ad blocker (main/adblock.ts), as it stands for one tab. */
+export interface AdblockState {
+	/** The engine could be loaded at all (adblock-rs built). */
+	readonly available: boolean;
+	/** Switched on for every site. */
+	readonly enabled: boolean;
+	/** The engine is built and blocking. */
+	readonly ready: boolean;
+	/** The tab's site, and whether the user left it alone. */
+	readonly host: string;
+	readonly siteAllowed: boolean;
+	/** Requests blocked and elements hidden or removed since the tab's page loaded. */
+	readonly blocked: number;
+	readonly hidden: number;
+	readonly lists: number;
+	readonly updatedAt: number;
+	readonly updating: boolean;
+	readonly error?: string;
+}
+
+export interface AdblockApi {
+	state(tabId: TabId | undefined): Promise<AdblockState>;
+	setEnabled(enabled: boolean): Promise<void>;
+	/** Leaves the tab's site alone (`allowed`) or blocks there again, then reloads the tab. */
+	setSiteAllowed(tabId: TabId, allowed: boolean): Promise<void>;
+	updateLists(): Promise<void>;
+	/** A count or the state changed: ask `state` again (`tabId` absent: for every tab). */
+	onChanged(listener: (tabId: TabId | undefined) => void): () => void;
+}
+
+/** A Chrome extension installed from the Chrome Web Store (main/extensions.ts). */
+export interface ExtensionInfo {
+	readonly id: string;
+	readonly name: string;
+	readonly version: string;
+	readonly description: string;
+	readonly enabled: boolean;
+	/** Loaded into the browser tabs' session now. */
+	readonly loaded: boolean;
+	/** The `chrome-extension://` page its toolbar button would open. */
+	readonly popup?: string;
+	readonly options?: string;
+	/** What it may do, one line each, as the install question listed it. */
+	readonly access: readonly string[];
+	/** Permissions it asks for that this browser does not provide (Electron lacks the API). */
+	readonly unavailable: readonly string[];
+	/** Why it is not loaded, when enabled and not loaded. */
+	readonly error?: string;
+}
+
+/** An extension's toolbar button, as it stands for one tab. */
+export interface ExtensionButton {
+	readonly id: string;
+	readonly name: string;
+	readonly title: string;
+	/** A `data:` URL, or none (the renderer draws the name's first letter). */
+	readonly icon?: string;
+	readonly badge: string;
+	readonly badgeColor: string;
+	readonly badgeTextColor: string;
+	readonly enabled: boolean;
+	/** Pressing it opens a popup (else its worker hears `action.onClicked`). */
+	readonly popup: boolean;
+}
+
+export type ExtensionResult =
+	| { readonly ok: true; readonly extension: ExtensionInfo; readonly updated?: boolean }
+	| { readonly ok: false; readonly error: string; readonly cancelled?: boolean };
+
+export interface ExtensionsApi {
+	list(): Promise<ExtensionInfo[]>;
+	/** An extension id or a Chrome Web Store page; main asks before adding. */
+	install(input: string): Promise<ExtensionResult>;
+	setEnabled(id: string, enabled: boolean): Promise<ExtensionResult>;
+	/** Main asks first; answers whether it was removed. */
+	remove(id: string): Promise<boolean>;
+	checkUpdates(): Promise<{ readonly updated: readonly string[]; readonly errors: readonly string[] }>;
+	onChanged(listener: (list: ExtensionInfo[]) => void): () => void;
+	/** The buttons for a tab (the browser tab in front), in order. */
+	toolbar(tabId: TabId | undefined): Promise<ExtensionButton[]>;
+	/** Pressed: `anchor` is the button's rectangle in the window, for the popup. */
+	click(extensionId: string, tabId: TabId | undefined, anchor: Rect): void;
+	/** Some button changed (a badge, an icon, an extension added): ask `toolbar` again. */
+	onToolbarChanged(listener: () => void): () => void;
+}
+
+/** What a process of the application is, for the Process Explorer (main/metrics.ts). */
+export type ProcessKind =
+	| 'main'
+	| 'workbench'
+	| 'gpu'
+	| 'service'
+	| 'page'
+	| 'frame'
+	| 'devtools'
+	| 'chat'
+	| 'terminal'
+	| 'agent'
+	| 'command'
+	| 'other';
+
+/** macOS's scheduling class read from the process's priority: background runs on the efficiency cores only. */
+export type ProcessQos = 'interactive' | 'default' | 'utility' | 'background';
+
+export interface ProcessRow {
+	readonly pid: number;
+	/** How deep under the main process it sits, for the tree. */
+	readonly depth: number;
+	readonly kind: ProcessKind;
+	readonly label: string;
+	readonly detail?: string;
+	/** Percent of one core over the last interval. */
+	readonly cpu: number;
+	/** Resident memory in KB. */
+	readonly memory: number;
+	/** The scheduler's priority as `ps` reports it, and the nice value (macOS and Linux). */
+	readonly priority?: number;
+	readonly nice?: number;
+	readonly qos?: ProcessQos;
+	/** A page shown on screen; false for one behind another tab or in a project behind. */
+	readonly shown?: boolean;
+}
+
+export interface MetricsSnapshot {
+	readonly at: number;
+	readonly platform: string;
+	readonly cores: { readonly logical: number; readonly performance?: number; readonly efficiency?: number };
+	readonly rows: readonly ProcessRow[];
+	readonly totals: { readonly cpu: number; readonly memory: number; readonly processes: number };
+	/** The main process's event loop since the last snapshot: what a page's key waits behind. */
+	readonly mainLoop: { readonly p50: number; readonly p99: number; readonly max: number };
+	readonly mainHeap: { readonly used: number; readonly total: number };
+	/** Children of the application could not be listed (no `ps`): Electron's own processes only. */
+	readonly partial: boolean;
+}
+
+export interface MetricsApi {
+	snapshot(): Promise<MetricsSnapshot>;
 }
 
 /**
@@ -465,6 +726,7 @@ export const Channel = {
 	Obscure: 'browser:obscure',
 	CopyAddress: 'browser:copyAddress',
 	PopOut: 'browser:popOut',
+	OpenMini: 'browser:openMini',
 	// The mini window's own page (src/renderer/mini.html, src/preload/mini.ts).
 	MiniState: 'mini:state',
 	MiniNavigate: 'mini:navigate',
@@ -475,6 +737,21 @@ export const Channel = {
 	FullScreen: 'window:fullScreen',
 	FullScreenGet: 'window:isFullScreen',
 	FullScreenToggle: 'window:toggleFullScreen',
+	Metrics: 'app:metrics',
+	ExtensionsList: 'extensions:list',
+	ExtensionsInstall: 'extensions:install',
+	ExtensionsEnable: 'extensions:enable',
+	ExtensionsRemove: 'extensions:remove',
+	ExtensionsUpdate: 'extensions:update',
+	ExtensionsChanged: 'extensions:changed',
+	ExtensionsToolbar: 'extensions:toolbar',
+	ExtensionsToolbarGet: 'extensions:toolbarGet',
+	ExtensionsClick: 'extensions:click',
+	AdblockState: 'adblock:state',
+	AdblockEnable: 'adblock:enable',
+	AdblockSite: 'adblock:site',
+	AdblockUpdate: 'adblock:update',
+	AdblockChanged: 'adblock:changed',
 	OpenExternal: 'browser:openExternal',
 	State: 'browser:state',
 	Opened: 'browser:opened',
@@ -490,6 +767,7 @@ export const Channel = {
 	Download: 'browser:download',
 	DownloadAction: 'browser:downloadAction',
 	OpenUrl: 'browser:openUrl',
+	RequestClose: 'browser:requestClose',
 	TerminalCreate: 'terminal:create',
 	TerminalInput: 'terminal:input',
 	TerminalResize: 'terminal:resize',
@@ -503,6 +781,14 @@ export const Channel = {
 	WorkspaceChoose: 'workspace:choose',
 	WorkspaceOpen: 'workspace:open',
 	WorkspaceCloseProject: 'workspace:closeProject',
+	WorkspaceReorder: 'workspace:reorder',
+	WorkspaceWindows: 'workspace:windows',
+	WorkspaceMove: 'workspace:move',
+	WorkspaceTakeHandover: 'workspace:takeHandover',
+	WorkspaceRequestMove: 'workspace:requestMove',
+	WorkspaceDragProject: 'workspace:dragProject',
+	WorkspaceProjectDrag: 'workspace:projectDrag',
+	WorkspaceMoveRequest: 'workspace:moveRequest',
 	WorkspaceCreateFile: 'workspace:createFile',
 	WorkspaceChanged: 'workspace:changed',
 	FsList: 'fs:list',
@@ -532,6 +818,13 @@ export const Channel = {
 	ChatOpened: 'chat:opened',
 	ChatSelection: 'chat:selection',
 	ChatCommand: 'chat:command',
+	ChatPanelFromView: 'chat:panelFromView',
+	ChatPanelToView: 'chat:panelToView',
+	ChatPanelVisible: 'chat:panelVisible',
+	ChatPanelClose: 'chat:panelClose',
+	ChatPanelRestore: 'chat:panelRestore',
+	ChatPanelReturn: 'chat:panelReturn',
+	ChatDetach: 'chat:detach',
 	Ask: 'app:ask',
 	Command: 'app:command',
 } as const;

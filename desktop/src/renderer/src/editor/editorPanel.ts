@@ -4,7 +4,7 @@
 import type * as Monaco from 'monaco-editor';
 import type { DockviewPanelApi, GroupPanelPartInitParameters, IContentRenderer } from 'dockview-core';
 import { encodings, type Encoding } from '../../../shared/api';
-import { fileIcon } from '../fileIcons';
+import { fileIconParam } from '../fileIcons';
 import { codicon, type TabParams } from '../iconTab';
 import { keys, openMenu, type MenuEntry } from '../menu';
 import { openPath, viewerKind, viewName } from '../viewers/kinds';
@@ -105,7 +105,7 @@ export class EditorPanel implements IContentRenderer {
 		this.path = (params.params as EditorPanelParams).path;
 		const name = this.path.split('/').pop() ?? this.path;
 		this.api.setTitle(name);
-		this.api.updateParameters({ icon: fileIcon(name, 'file').icon } satisfies TabParams as Record<string, unknown>);
+		this.api.updateParameters({ icon: fileIconParam(name) } satisfies TabParams as Record<string, unknown>);
 		this.stateKey = `${this.path}`;
 		const visibility = this.api.onDidVisibilityChange((event) => {
 			if (event.isVisible) {

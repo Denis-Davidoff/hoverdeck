@@ -144,8 +144,11 @@ try {
 	await ui.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: lx, y: ly, button: 'left', clickCount: 1, modifiers: modifier });
 	await ui.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: lx, y: ly, button: 'left', clickCount: 1, modifiers: modifier });
 	const opened = await app.waitFor((t) => t.url === link, 'the linked page', 8000).then(() => true, () => false);
-	check('a ⌘-click on an address opens it in a browser tab', opened);
-	await clickAt(`[...document.querySelectorAll('.icon-tab')].find(t => !t.textContent.includes('Linked') && !t.textContent.includes('Welcome'))`);
+	// A link is a quick look: a mini window, not a tab (only ⌘T and New Tab make one).
+	const inMini = await until(() => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().endsWith('/mini.html')).length`), (n) => n === 1);
+	check('a ⌘-click on an address opens it in a mini window', opened && inMini === 1, `${opened} ${inMini}`);
+	await app.mainEval(`(process.mainModule.require('electron').BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().endsWith('/mini.html')).forEach(w => w.close()), 1)`);
+	await sleep(300);
 
 	// The shell ends; Enter starts another.
 	await run('exit 3');

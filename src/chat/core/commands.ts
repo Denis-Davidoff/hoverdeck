@@ -102,7 +102,7 @@ export const COMMANDS = {
 	listHistory: chat('host', { no: 'The saved conversations are listed only in VS Code.' }),
 	deleteChat: chat('host', { no: 'Deleting saved conversations is available only in VS Code.' }),
 	resolveHistoryChat: editor(), resumeInTerminal: editor('Terminals are available only in VS Code.'),
-	placeTab: editor(), placeTerminal: editor(), beginTabDrag: editor(), acceptTabDrop: editor(), moveTabTo: editor(), moveTabToNew: editor(), moveTerminalTo: editor(), moveTerminalToNew: editor(),
+	placeTab: editor(), placeTerminal: editor(), beginTabDrag: editor(), acceptTabDrop: editor(), acceptTerminalDrop: editor(), beginTerminalDrag: editor(), endTabDrag: editor(), moveTabTo: editor(), moveTabToNew: editor(), moveTerminalTo: editor(), moveTerminalToNew: editor(),
 
 	// Settings that act on the editor or its machine.
 	setApprovalMode: chat('host', { no: approvals }),

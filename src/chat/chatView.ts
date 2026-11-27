@@ -858,6 +858,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private readonly _savedDrafts = new Map<string, string>();
 	private _draftSaveTimer?: ReturnType<typeof setTimeout>;
 	private _shuttingDown = false;
+	/** A surface that outlives its last tab (a window of the desktop app): an empty one gets a fresh tab instead of closing. */
+	private _keepWhenEmpty = false;
 	private _lifetimeOwner?: ChatViewProvider;
 	private readonly _services: ChatServices;
 	private _viewReady = false;
@@ -2105,6 +2107,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			}
 			case 'acceptTabDrop':
 				this._acceptTabDrop(message.source, message.id, message.token);
+				return;
+			case 'acceptTerminalDrop': {
+				const source = ChatViewProvider._surfaces.get(message.source);
+				if (source && source !== this && source._dragToken === message.token && source._terminals.find(message.id)) {
+					source._moveTerminalInto(message.id, this);
+				}
+				return;
+			}
+			case 'endTabDrag':
+			case 'beginTerminalDrag':
+				// Nothing to keep: a terminal carries no draft. The desktop app reads the message to
+				// freeze its pages under the drag.
 				return;
 			case 'moveTabTo': {
 				const destination = ChatViewProvider._surfaces.get(message.target);
@@ -8514,6 +8528,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	/** VS Code restores the editor's placement; we restore only its chat state. */
 	private _restorePendingPanels(): void {
 		for (const saved of this._services.panels.panels.values()) {
+			// A surface already live with this identity (the desktop app's other windows, still
+			// open when its main window comes back) is not restored a second time.
+			if ([...this._services.views].some(view => !view._disposed && view._panelIdentity?.id === saved.panel.id)) { continue; }
 			const pending = new ChatViewProvider(this._context, this._browser, this._browserServer, undefined, undefined, undefined, saved.panel);
 			pending._lifetimeOwner = this;
 			this._pendingPanels.set(saved.panel.id, pending);
@@ -8776,7 +8793,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const terminal = this._terminals.release(id);
 		if (!terminal) { return false; }
 		destination._terminals.adopt(terminal);
-		const closeSource = closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity);
+		const closeSource = closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity && !this._keepWhenEmpty);
 		destination._post();
 		destination._scheduleTerminalSave();
 		if (closeSource) { this._closeEmptyPanel(); } else { this._post(); this._scheduleTerminalSave(); }
@@ -8821,7 +8838,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			destination._terminals.adopt(taken);
 			destination._post();
 			destination._scheduleTerminalSave();
-			if (closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity)) { this._closeEmptyPanel(); }
+			if (closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity && !this._keepWhenEmpty)) { this._closeEmptyPanel(); }
 			else { this._post(); this._scheduleTerminalSave(); }
 			ChatViewProvider._postAll();
 		} catch (error) {
@@ -8895,7 +8912,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const at = this._tabs.indexOf(tab);
 		this._tabs.splice(at, 1);
 		// A panel that still owns terminals is not empty: closing it would end their shells, which nobody asked for.
-		const closeSource = closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity);
+		const closeSource = closesEmptyPanel(this._tabs.length, this._stripTerminalCount(), !!this._panelIdentity && !this._keepWhenEmpty);
 		if (!this._tabs.length && !closeSource) { this._tabs.push(new ChatTab(this._tabHost, newChat(this._preferredAgent() ?? 'claude'))); }
 		if (!closeSource && this._active === tab) { this._active = this._tabs[Math.min(at, this._tabs.length - 1)]; this._switchTo = undefined; }
 		this._savedDrafts.delete(tab.chat.id);

@@ -1,12 +1,14 @@
 import { initTheme, getThemePreference, setThemePreference, type ThemePreference } from './uiTheme';
 import { initChatAppearance, getChatFileIcons, setChatFileIcons } from './chatAppearance';
 import { overlayBounds, fitOverlay, anchoredOverlay } from './overlayPosition';
-import { chatTabDragType, parseChatTabTransfer } from './tabDrag';
+import { chatTabDragType, chatTerminalDragType, parseChatTabTransfer } from './tabDrag';
 import { turnSpan, turnSpanTitle } from './turnTime';
 import { allTotals, groupStrip, projectColors, projectOf, tabForProject, type GroupedStrip, type ProjectGroup } from './tabProjects';
 import { createVsCodeChatHost } from './chatHost';
 import { citationInsertionOffset } from '../src/chat/citationPlacement';
 import { updateRichEntry, updateResultBlocks, bindCitationMarkers, citationButton, type RichViewActions } from './richViews';
+import { createPlanDock } from './planDock';
+import { pinnedPlanIndex } from './planState';
 import { downloadArtifact } from './artifactViews';
 import { presentationMarkers } from '../src/chat/visualizationProtocol';
 import { usageButtonLimit, usageButtonWindows } from '../src/chat/usageButton';
@@ -601,6 +603,8 @@ skillExpandButton.addEventListener('click', () => {
 /** A question with choices the agent waits on: answered here, above the message box, a tab per question. */
 const questionDock = el('div', { class: 'question-dock' });
 questionDock.hidden = true;
+/** The plan the agent works through, pinned above the message box while its card is out of view (`planDock.ts`). */
+const planDock = createPlanDock({ reveal: () => { if (pinnedPlan !== undefined) { scrollToEntry(pinnedPlan); } } });
 const workdirMode = el('span', { class: 'workdir-mode' });
 const workdirLocationText = el('span', { class: 'workdir-location-value' });
 const workdirLocation = el('span', { class: 'workdir-location' }, workdirLocationText);
@@ -1333,6 +1337,7 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 	if (tab === 'history') {
 		renderComposerHistory();
 	}
+	if (state) { renderPlanDock(state); }
 	if (save) { vscode.setState({ ...(vscode.getState() ?? {}), composerTab }); }
 	// On a desktop the box keeps the focus on every tab; on a phone only on Chat, so the other tabs close the keyboard.
 	// The Terminal tab takes the keyboard itself (`openComposerTerminal`).
@@ -2754,7 +2759,9 @@ function fileSize(n: number | undefined): string {
 function fileIconFor(entry: FileEntryView, big: boolean): HTMLElement {
 	const themed = themeFileIcon(entry.dir ? `${entry.name}/` : entry.name);
 	const fallback = icon(entry.dir ? 'folder' : 'file', 'fx-codicon');
-	const box = el('span', { class: `fx-icon${entry.dir ? ' dir' : ''}${big ? ' big' : ''}` }, themed && !(big && entry.dir) ? themed : fallback);
+	// A big folder keeps the codicon unless the theme draws it as a picture (a font glyph scaled
+	// that far reads worse than the codicon; the desktop app's Material icons are SVGs).
+	const box = el('span', { class: `fx-icon${entry.dir ? ' dir' : ''}${big ? ' big' : ''}` }, themed && !(big && entry.dir && themed.dataset.char) ? themed : fallback);
 	if (entry.link) { box.append(icon('link', 'fx-link')); }
 	return box;
 }
@@ -3124,7 +3131,7 @@ thread.addEventListener('scrollend', scheduleNewMessages, { passive: true });
 const newMessagesResize = new ResizeObserver(scheduleNewMessages);
 newMessagesResize.observe(thread);
 newMessagesResize.observe(threadInner);
-const footer = el('div', { class: 'footer' }, newMessagesBadge, questionDock, switchCard, composerTabs, composer, workdirFooter, commitNotice);
+const footer = el('div', { class: 'footer' }, newMessagesBadge, questionDock, planDock.element, switchCard, composerTabs, composer, workdirFooter, commitNotice);
 workdirSummary.addEventListener('click', () => workdirButton.click());
 /** One tab per open conversation, above the thread. */
 const tabStrip = el('nav', { class: 'tab-strip' });
@@ -4944,6 +4951,7 @@ function render(): void {
 		landFlight(state);
 		scheduleNewMessages();
 	}
+	renderPlanDock(state);
 	if (loadingTab && (state.activeTab === loadingTab.id || !state.tabs.some(t => t.id === loadingTab!.id))) { clearTabLoading(); }
 	renderAttachments(state);
 	syncAttachmentTokens(state);
@@ -5507,6 +5515,8 @@ function fillOverflowPanel(): void {
 				event.dataTransfer.effectAllowed = 'move';
 				if (t.terminal) {
 					event.dataTransfer.setData('text/plain', t.title);
+					event.dataTransfer.setData(chatTerminalDragType, JSON.stringify({ source: state?.surfaceId, id: t.id, token: state?.dragToken }));
+					post({ type: 'beginTerminalDrag', id: t.id });
 					draggedTerminal = t.id;
 					wrap.classList.add('dragging');
 					return;
@@ -5688,6 +5698,9 @@ function makeTabDraggable(node: TabNode): void {
 			// A terminal moves within this surface only: no token, no draft.
 			draggedTerminal = node.tab.id;
 			event.dataTransfer.setData('text/plain', node.tab.title);
+			// Another chat surface (a chat tab of the desktop app, a VS Code chat window) takes it by these.
+			event.dataTransfer.setData(chatTerminalDragType, JSON.stringify({ source: state?.surfaceId, id: node.tab.id, token: state?.dragToken }));
+			post({ type: 'beginTerminalDrag', id: node.tab.id });
 			root.classList.add('dragging');
 			// Closing synchronously rebuilds the strip under the drag, which cancels the drop.
 			setTimeout(() => closePopups(), 0);
@@ -5789,10 +5802,22 @@ app.addEventListener('drop', event => {
 	dropTerminal(undefined, event);
 	clearTabDropMarks();
 });
+// A tab or terminal drag ended: said to the host with whether anything took it. Over the desktop
+// app's own page nothing can (a drag from this frame lands only in frames of its process), so the
+// host reads where the pointer is and may make it a chat tab of the workbench there.
+document.addEventListener('dragend', event => {
+	const terminal = draggedTerminal;
+	const chatTab = draggedChatTab?.id;
+	const id = terminal ?? chatTab;
+	if (id) {
+		post({ type: 'endTabDrag', id, kind: terminal ? 'terminal' : 'chat', dropped: event.dataTransfer?.dropEffect !== undefined && event.dataTransfer.dropEffect !== 'none' });
+	}
+}, true);
 document.addEventListener('dragend', () => { setTimeout(() => { draggedTerminal = undefined; clearTabDropMarks(); }, 0); }, true);
 // Cross-webview drags carry an opaque token; the source host retains the draft.
 app.addEventListener('dragover', event => {
-	if (draggedChatTab || !event.dataTransfer?.types.includes(chatTabDragType)) { return; }
+	const types = event.dataTransfer?.types;
+	if (draggedChatTab || draggedTerminal || !event.dataTransfer || !(types?.includes(chatTabDragType) || types?.includes(chatTerminalDragType))) { return; }
 	event.preventDefault();
 	event.dataTransfer.dropEffect = 'move';
 	app.classList.add('receiving-chat-tab');
@@ -5802,7 +5827,16 @@ app.addEventListener('dragleave', event => {
 });
 app.addEventListener('drop', event => {
 	app.classList.remove('receiving-chat-tab');
-	if (draggedChatTab || !event.dataTransfer?.types.includes(chatTabDragType)) { return; }
+	if (draggedChatTab || draggedTerminal || !event.dataTransfer) { return; }
+	const types = event.dataTransfer.types;
+	if (types.includes(chatTerminalDragType)) {
+		event.preventDefault();
+		event.stopPropagation();
+		const transfer = parseChatTabTransfer(event.dataTransfer.getData(chatTerminalDragType));
+		if (transfer) { post({ type: 'acceptTerminalDrop', ...transfer }); }
+		return;
+	}
+	if (!types.includes(chatTabDragType)) { return; }
 	event.preventDefault();
 	event.stopPropagation();
 	const transfer = parseChatTabTransfer(event.dataTransfer.getData(chatTabDragType));
@@ -8191,6 +8225,42 @@ let dockShown = '';
  * rebuild between a press and its release loses the click (#365), and the
  * picks live in `questionDrafts` anyway.
  */
+/** The index (in the window shown) of the plan pinned above the message box, if any. */
+let pinnedPlan: number | undefined;
+/** The card the observer watches, and whether enough of it is on screen to make the pin redundant. */
+let observedPlanCard: HTMLElement | undefined;
+let planCardInView = false;
+const planCardObserver = typeof IntersectionObserver === 'function'
+	? new IntersectionObserver(records => {
+		for (const record of records) {
+			if (record.target !== observedPlanCard) { continue; }
+			// Half the card, or a good part of a tall one, is enough to read it there.
+			planCardInView = record.isIntersecting && (record.intersectionRatio >= 0.5 || record.intersectionRect.height >= 160);
+		}
+		if (state) { renderPlanDock(state); }
+	}, { root: thread, threshold: [0, 0.25, 0.5, 0.75, 1] })
+	: undefined;
+
+/**
+ * Pins the agent's open plan above the message box (asked for): only on the
+ * Chat composer tab, and only while its card is not on screen — the card is
+ * the same plan, shown twice is noise.
+ */
+function renderPlanDock(s: ChatViewState): void {
+	pinnedPlan = pinnedPlanIndex(s.entries, s.running);
+	const plan = pinnedPlan === undefined ? undefined : s.entries[pinnedPlan] as Extract<ChatEntry, { kind: 'plan' }>;
+	const card = pinnedPlan === undefined ? undefined : rendered[pinnedPlan]?.node;
+	if (card !== observedPlanCard) {
+		if (observedPlanCard) { planCardObserver?.unobserve(observedPlanCard); }
+		observedPlanCard = card;
+		// Until the observer answers, a card in the page counts as out of view only if it is not drawn at all.
+		planCardInView = false;
+		if (card) { planCardObserver?.observe(card); }
+	}
+	const cardShown = !!card && card.isConnected && planCardInView && !app.classList.contains('terminal-front');
+	planDock.update(s.chatId, plan, composerTab === 'chat' && !cardShown);
+}
+
 function renderQuestionDock(s: ChatViewState): void {
 	const entry = s.entries.find((e): e is ApprovalEntry => e.kind === 'approval' && e.status === 'pending' && !!e.questions?.length);
 	const key = entry ? `${s.chatId}:${entry.id}` : '';

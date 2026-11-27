@@ -32,6 +32,12 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.0.11 — 2026-11-27
+
+- **The plan in view** — the agent's plan card shows its progress, and while the card is scrolled away the plan stays pinned above the message box; Gemini CLI and OpenCode plans now show as well.
+- **Terminals move between windows** — drag a terminal tab onto another chat window or tab to move it there, still running.
+- **Files tab** — colour file icons stay in the list when "File icons in chat" is off, and folders keep their theme icon in the Tiles view.
+
 ## 1.0.8 — 2026-11-23
 
 - **Terminal sounds** — a sound plays when work in a terminal ends while that terminal is out of sight; pick it, or none, in Chat Settings → Sound → Terminals.

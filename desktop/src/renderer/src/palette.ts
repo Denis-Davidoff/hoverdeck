@@ -2,7 +2,7 @@
 // VS Code. A leading ">" asks for commands, anything else for the open folder's files. It is
 // an overlay (overlays.ts): a page it covers is shown as a picture while it is open.
 import { codicon } from './iconTab';
-import { fileIcon } from './fileIcons';
+import { fileIconElement, fileIconId } from './fileIcons';
 import { trackOverlay } from './overlays';
 import type { ChatAnswer, ChatQuestion } from '../../shared/api';
 
@@ -78,7 +78,7 @@ export function showPalette(prefix: '' | '>'): void {
 	box.append(input, list, note);
 	document.body.append(box);
 
-	let items: Array<{ label: string; detail?: string; keys?: string; icon: string; tint?: string; run: () => void }> = [];
+	let items: Array<{ label: string; detail?: string; keys?: string; icon: string; tint?: string; file?: string; run: () => void }> = [];
 	let active = 0;
 	let files: { entries: readonly string[]; truncated: boolean } | undefined;
 	let filesAsked = false;
@@ -91,8 +91,8 @@ export function showPalette(prefix: '' | '>'): void {
 			row.setAttribute('role', 'option');
 			row.setAttribute('aria-selected', String(index === active));
 			row.classList.toggle('active', index === active);
-			const glyph = codicon(item.icon, 'file-icon');
-			if (item.tint) {
+			const glyph = item.file ? fileIconElement(item.file) : codicon(item.icon, 'file-icon');
+			if (item.tint && !item.file) {
 				glyph.dataset.tint = item.tint;
 			}
 			const label = document.createElement('span');
@@ -192,9 +192,8 @@ export function showPalette(prefix: '' | '>'): void {
 				const query = typed.toLowerCase();
 				const found = searchFiles(files.entries, query, limit).map((path) => {
 					const name = path.slice(path.lastIndexOf('/') + 1);
-					const { icon, tint } = fileIcon(name, 'file');
 					const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-					return { label: name, detail: folder, icon, tint, run: () => src.openFile(path) };
+					return { label: name, detail: folder, icon: 'file', file: fileIconId(name, 'file'), run: () => src.openFile(path) };
 				});
 				// A file of that very name somewhere in the folder is what was meant: it stays first.
 				const typedName = typed.slice(typed.lastIndexOf('/') + 1);

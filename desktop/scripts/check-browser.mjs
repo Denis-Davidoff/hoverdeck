@@ -51,6 +51,15 @@ try {
 		}
 		await sleep(150);
 	};
+	const until = async (read, ok, ms = 5000) => {
+		const end = Date.now() + ms;
+		let value = await read();
+		while (!ok(value) && Date.now() < end) {
+			await sleep(100);
+			value = await read();
+		}
+		return value;
+	};
 	const tabTitles = () => ui.evaluate('[...document.querySelectorAll(".dv-tab")].map(t => t.textContent)');
 	const type = (text) => ui.evaluate(`(() => {
 		const input = document.activeElement?.classList.contains('browser-address') ? document.activeElement : [...document.querySelectorAll('.browser-address')].find(i => i.offsetParent);
@@ -78,8 +87,11 @@ try {
 	await sleep(400);
 	check('a page cannot navigate its tab to file:', (await pageA.evaluate('location.href')).startsWith(`${base}/a`));
 
+	// A page's popup and its target=_blank link open in mini windows, not tabs: only ⌘T and New
+	// Tab make a tab (main/browserTabs.ts, setWindowOpenHandler).
+	const minis = () => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().endsWith('/mini.html')).length`);
 	await pageA.evaluate(`document.getElementById('popup').click()`);
-	const popup = await app.waitFor((t) => t.url.startsWith(`${base}/b?popup`), 'the window.open tab');
+	const popup = await app.waitFor((t) => t.url.startsWith(`${base}/b?popup`), 'the window.open page');
 	await sleep(500);
 	const popupPage = await connect(popup);
 	const openerText = await popupPage.evaluate(`new Promise((resolve) => {
@@ -88,15 +100,31 @@ try {
 		tick();
 		setTimeout(() => resolve(read() ?? 'never loaded: ' + location.href), 4000);
 	})`);
-	check('window.open opens a tab and keeps window.opener', openerText === 'opener:yes', openerText);
-	check('the opener can reach the tab it opened', await pageA.evaluate(`!!window.popupRef && !window.popupRef.closed`));
-	check('the new tab is in the workbench', (await tabTitles()).filter((t) => t === 'Page B').length === 1, JSON.stringify(await tabTitles()));
+	check('window.open keeps window.opener', openerText === 'opener:yes', openerText);
+	check('the opener can reach the page it opened', await pageA.evaluate(`!!window.popupRef && !window.popupRef.closed`));
+	check('window.open opens a mini window, not a tab', (await minis()) === 1 && !(await tabTitles()).includes('Page B'), `${await minis()} ${JSON.stringify(await tabTitles())}`);
 	popupPage.close();
 
 	await pageA.evaluate(`document.getElementById('blank').click()`);
-	await app.waitFor((t) => t.url === `${base}/b`, 'the target=_blank tab');
+	await app.waitFor((t) => t.url === `${base}/b`, 'the target=_blank page');
 	await sleep(400);
-	check('target=_blank opens another tab', (await tabTitles()).filter((t) => t === 'Page B').length === 2, JSON.stringify(await tabTitles()));
+	check('target=_blank opens a mini window too', (await minis()) === 2 && !(await tabTitles()).includes('Page B'), `${await minis()} ${JSON.stringify(await tabTitles())}`);
+	await app.mainEval(`(process.mainModule.require('electron').BrowserWindow.getAllWindows().filter(w => w.webContents.getURL().endsWith('/mini.html')).forEach(w => w.close()), 1)`);
+	const gone = await until(minis, (n) => n === 0);
+	check('closing the mini windows closes their pages', gone === 0 && !(await app.targets()).some((t) => t.url.startsWith(`${base}/b`)));
+
+	// New Tab still makes a tab.
+	await app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'newBrowserTab')`);
+	await sleep(400);
+	await ui.evaluate(`(() => {
+		const input = document.querySelector('.launcher-input');
+		input.focus(); input.value = ${JSON.stringify(`${base}/b`)};
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+	})()`);
+	await app.waitFor((t) => t.url === `${base}/b`, 'page B in a new tab');
+	await sleep(400);
+	check('⌘T opens a tab', (await tabTitles()).filter((t) => t === 'Page B').length === 1, JSON.stringify(await tabTitles()));
 
 	// Back to tab A, then address bar errors and navigation.
 	await clickAt(`[...document.querySelectorAll('.dv-tab')].find(t => t.textContent === 'Page A')`);
@@ -117,8 +145,8 @@ try {
 	// Asked of main, not of the page: document.visibilityState follows the window's own
 	// occlusion on macOS too, so a page reads "hidden" behind another application whatever
 	// its tab does.
-	const views = () => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible()).map(v => { const u = new URL(v.webContents.getURL()); return u.pathname + u.search; }).sort().join(' ')`);
-	check('a tab behind another in its group is hidden', !(await views()).split(' ').includes('/b?popup'), await views());
+	const views = () => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].contentView.children.filter(v => v.getVisible() && !v.webContents.getURL().startsWith('data:')).map(v => { const u = new URL(v.webContents.getURL()); return u.pathname + u.search; }).sort().join(' ')`);
+	check('a tab behind another in its group is hidden', !(await views()).split(' ').includes('/b'), await views());
 	await clickAt(`[...document.querySelectorAll('.dv-tab')].filter(t => t.textContent === 'Page B')[0]`);
 	await sleep(300);
 	const front = await views();

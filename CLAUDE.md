@@ -12224,6 +12224,29 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
 
 ## Special cases and non-obvious decisions
 
+### The plan card, and the plan pinned above the message box
+
+A `kind: 'plan'` entry (`PlanEntry`) comes from four places: `chat_update_plan`, Claude Code's `TodoWrite`
+(`agentProtocol.ts`, id `claude-plan`, title "Plan"), Codex's `turn/plan/updated`, and ACP's `plan` session update from
+Gemini CLI and OpenCode (`entries` of `{ content, priority, status: pending|in_progress|completed }`, the whole plan
+each time). `acpPlan` reads the last — written twice, in `agentProtocol.ts` and the leaf `opencodeProtocol.ts` — as one
+plan per conversation (id `acp-plan`), at most one step under way (a second `in_progress` reads as pending), an empty
+plan ignored; **not measured against either CLI yet**, the shape is ACP's spec. Pi and OpenRouter send none. It is updated **in place**
+(`chatTab.ts`, same id), so it stays where it first appeared and scrolls away as the agent works. Asked for:
+make it readable and keep it in sight.
+
+- **The card** (`planHeader` / `planSteps` in `richViews.ts`): a checklist icon, the title, "done/total" (cancelled
+  steps left out of the total) and a thin green bar; a codicon per status — the step under way tinted and pulsing
+  (still under reduced motion), done greyed, cancelled struck through. The raw status word (`inProgress`) is gone
+  from the screen and kept for screen readers. No timeline dot: it overlapped the title.
+- **The pinned plan** (`planDock.ts`, in the footer after the question form): one line — title, the step under way,
+  "done/total", the bar — that unfolds into the list; ↑ scrolls to the card, × hides that plan until a new plan id.
+  Which plan: `pinnedPlanIndex` in the leaf `planState.ts` (under test) — the most recently updated plan with steps
+  still open, while the tab runs or when it was updated after the latest message (a plan left half done turns ago is
+  not pinned). **Shown only on the Chat composer tab** (asked for) **and only while the card is not on screen**: an
+  `IntersectionObserver` on the thread watches the card (half of it, or 160 px of a tall one, counts as on screen).
+- Built once and refilled, never rebuilt on a post (#365). Not run inside VS Code yet; checked in headless Chrome.
+
 ### A bare `<input>` or `<button>` in a chat card is unstyled
 
 `chat.css` resets `button` to nothing (no border, no background) and styles no `input` globally,
@@ -12589,6 +12612,21 @@ It does not touch the user's Chrome profile or expose a network debugging port.
   placeholder. Normal panel close removes its catalog entry; extension shutdown preserves it.
   Drafts are mirrored to the host as typed and flushed at shutdown, in addition to webview state.
 
+- **A terminal tab is dragged between chat surfaces like a conversation** (`chatTerminalDragType`
+  in `preview-src/tabDrag.ts`, `{ source, id, token }` as a conversation's, `acceptTerminalDrop`
+  moving it with `_moveTerminalInto` once the token is the source surface's), and its drag start
+  is said (`beginTerminalDrag`, nothing kept): the desktop app freezes its pages on it, as on
+  `beginTabDrag`. **Every tab or terminal drag's end is said too** (`endTabDrag` with `dropped`,
+  read from `dropEffect` in a capture `dragend` on the document; nothing kept here): the desktop
+  app gets no drop from this frame on its own page (Chromium delivers a drag only to frames of
+  the process it began in), so an untaken end is how it learns the drag was let go of over its
+  left panel or workbench.
+- **Two hooks the desktop app's windows need** (`desktop/src/main/chat/host.ts`): `_keepWhenEmpty`
+  keeps `closesEmptyPanel` from disposing a panel provider whose last tab moved out (a desktop window
+  stays open with its chat), and `_restorePendingPanels` skips a saved panel whose identity is
+  already live, or a main surface made again while the others stayed would restore their tabs a
+  second time. Neither changes anything in VS Code, where the first is never set and the second
+  cannot meet a live identity at startup.
 - **Panel persistence and single ownership:** `aiBrowser.chat.window` has an explicit activation
   event and a `WebviewPanelSerializer`. The webview persists a stable panel UUID/number with
   every draft write; host tab snapshots use `openTabsKey + '.panel.' + UUID`, never the sidebar

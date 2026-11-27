@@ -218,3 +218,17 @@ test('opencodeCodeCalls refuses an escaped identifier outside strings', () => {
 	assert.equal(opencodeCodeCalls('tools["ai-browser"].browser_state({}); \\u0066etch("http://x")'), undefined);
 	assert.ok(opencodeCodeCalls('tools["ai-browser"].browser_fill({"value":"caf\\u00e9"})'));
 });
+
+test('an ACP plan update becomes the plan card', () => {
+	const u = new OpencodeUpdates();
+	assert.deepStrictEqual(u.events({ sessionUpdate: 'plan', entries: [
+		{ content: 'Find the bug', priority: 'high', status: 'completed' },
+		{ content: 'Fix it', priority: 'high', status: 'in_progress' },
+		{ content: 'Test it', priority: 'medium', status: 'pending' },
+	] }), [{ type: 'plan', id: 'acp-plan', title: 'Plan', steps: [
+		{ id: '0', text: 'Find the bug', status: 'done' },
+		{ id: '1', text: 'Fix it', status: 'inProgress' },
+		{ id: '2', text: 'Test it', status: 'pending' },
+	] }]);
+	assert.deepStrictEqual(u.events({ sessionUpdate: 'plan', entries: [] }), []);
+});

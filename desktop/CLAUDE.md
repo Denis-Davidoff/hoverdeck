@@ -18,6 +18,7 @@ npm run build      production build into out/ (main, preload, renderer)
 npm run typecheck  tsconfig.node.json (main, preload) and tsconfig.web.json (renderer)
 npm run smoke      start the built app, print renderer logs and tab titles, save a screenshot
 npm run bundle:dev build, then dist/HoverDeck Dev.app (macOS): a bundle that can be the default browser
+npm run package:mac build, then dist/HoverDeck-Studio.app and dist/HoverDeck-Studio-<version>-<arch>.dmg: self-contained, signed ad hoc
 npm run check:browser   scripted checks of browser tabs against a loopback test server
 npm run check:extras    permissions, other-application links, find, zoom, downloads, hangs, crashes
 npm run check:devtools  DevTools docked in a tab: opening, geometry, the splitter, docking right, closing
@@ -29,7 +30,13 @@ npm run check:viewers   the file protocol, images, PDF, audio and video, CSV and
 npm run check:sidebar   spaces and the tab sidebar: the store in main, the card, bookmarks, favorites, folders, drag, the mini window, a restart
 npm run check:chat      the HoverDeck chat beside the content: its frame, texts and diffs it opens, its QuickPicks, Git, the title bar's buttons, the browser tools over MCP, two projects open and their workbenches kept, the toggle and ⌥⌘B, the chat on the left, a restart
 npm run check:fullscreen the window's full screen (the workbench kept, Esc left to the page) and a page's own (the whole window, the hint, the keyboard kept, Esc, a refusing page, a mini window, a closed tab)
-npm run check           build, then all eleven
+npm run check:metrics   the Process Explorer: the tree of processes, a busy page measured, sorting, pause, one tab, a restart
+npm run check:windows   projects across windows: a chip dropped to reorder, Move to New Window from its menu (its page not reloaded, its shell and its conversations along), back to the main window, dragged out over the desktop, every title bar opened to a chip being dragged, dropped between another window's chips and put there, a restart
+npm run check:chattabs  chat tabs in the workbench: Move to a new tab (with its draft), back onto the side chat, dragged out of the chat's strip onto the left panel (by the pointer at the drag's end) and back by its row, a chat terminal the same way, a forged drop refused, a restart
+npm run check:extensions Chrome Web Store extensions against the live store: the store page's bar, an install, a content script at work, the toolbar button, its badge and popup bubble, the chrome.* APIs HoverDeck provides (tabs, windows, permissions, contextMenus, notifications), a restart, removal, then AdBlock blocking an advertising script and hiding an advertising block (needs the network; not in `check`)
+npm run check:dnr        declarativeNetRequest on a local test extension, no network: block, redirect to data: and to the extension's file, request and response headers, allowAllRequests in a frame, a ruleset switched on, a rule switched off, a dynamic rule, all kept after a restart
+npm run check:adblock    the built-in ad blocker on a list served on loopback, no network: a script blocked, an exception, site, generic, procedural and :remove() rules (in a frame from another origin too), a tracking parameter removed, a scriptlet before the page's first script, the counts and the shield, a site allowed, the engine back from disk after a restart
+npm run check           build, then all fifteen
 npm test                the pure modules (`src/**/*.test.ts`) under node --test, no Electron
 ```
 
@@ -286,6 +293,39 @@ view over the window, outside the renderer's own picture. Capture the page's tar
 - **Go to File reads the extension's `listWorkdir`** (`src/chat/workdir.ts`), the same walk
   the chat uses: `.gitignore` honoured, links not followed, bounded in count, depth and time.
   Its answer is cached 30 s and dropped by any change under the folder.
+- **File and folder icons are the Material Icon Theme's**, in colour (asked for: "a beautiful
+  colour icon pack, desktop only"; the extension keeps the editor's own theme). `material-icon-theme`
+  5.40.0 is an exact devDependency, MIT, noted in `../THIRD-PARTY-NOTICES.md`. Nothing of it is
+  checked in: `scripts/vendor-file-icons.mjs` (in `predev` / `prebuild`) copies the icons its
+  manifest uses — 1 185, about 0.9 MB, light variants included — into `src/renderer/public/file-icons/`
+  as `<id>.svg` with its `LICENSE`, and writes the maps to `src/renderer/src/vendor/file-icons.json`
+  (216 KB); both are gitignored. Rules in `renderer/src/fileIcons.ts`:
+  - **Matching is VS Code's**: the whole name, then every extension from the first dot, longest
+    first (`a.spec.ts` → `spec.ts`, `ts`), lower case. **A leading dot counts**: `.env` has the
+    extension `env` (its icon is `tune`); starting the loop after the first character left it
+    generic. A folder is matched by name; open, its id gets `-open` (the script fails the build if
+    the manifest ever breaks that). VS Code's `languageIds` are left out (no language detection here).
+  - **Copied under the id, not the file name**: a few ids are drawn by a file of another name
+    (`sty` by `sty.clone.svg`).
+  - **Light variants switch with the system** through `<picture><source media="(prefers-color-scheme:
+    light)">`, as the rest of the application follows `prefers-color-scheme`.
+  - **A tab's `icon` parameter `file-icon:<id>`** names a file icon instead of a codicon
+    (`fileIconParam`); `iconTab.ts` and the tabs sidebar draw it, the sidebar caching it in
+    `dataset.shown` (#365) and showing the spinner while busy. The palette's file results carry
+    the id in `file`. Codicon tints stay for the palette's commands.
+  - Served from `/file-icons/` (Vite's `publicDir`), which the renderer CSP's `img-src 'self'` covers.
+  - **The chat draws them too** (Files tab, file names in messages, chips; asked for). The script
+    also writes `file-icons/theme.json`, the same mappings as a VS Code file icon theme pointing at
+    those SVGs, and `main/chat/fileIconTheme.ts` makes it the chat's selected theme: a stand-in
+    extension (`hoverdeck.material-icons`) contributes it, `workbench.iconTheme` defaults to it
+    (`setStandInDefault`, since the extension's manifest does not declare that setting), and the
+    extension's own `loadFileIconTable` reads it unchanged — the icons reach the page as
+    `/r/<path>` through the theme folder added to the resource roots. The file is
+    `out/renderer/file-icons/theme.json`, or the public folder under `npm run dev`. The shim's
+    `activeColorTheme` follows `nativeTheme` and fires on its `updated`, so the light variants
+    apply. In the Files tab the icons stay when "File icons in chat" is off (that switch is about
+    messages and attachments), and a big folder in Tiles uses the picture at 36 px rather than the
+    codicon (a font glyph still gets the codicon).
 - **The layout is saved per folder**, in `localStorage` `hoverdeck.layout:<folder>`
   (`api.toJSON()`, 400 ms after a change and on `beforeunload`), and restored with
   `api.fromJSON` when that folder opens; a layout that does not load falls back to the
@@ -484,16 +524,211 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   page's own address bar is hidden too while the sidebar shows tabs: its address is the card at
   the top (`tabsSidebar.ts`), and ⌘L focuses the card (⌘T opens the New Tab box) (`setAddressFocus`, which falls back to
   the page's bar when the sidebar is hidden or on the Explorer). Splits stay dockview's.
-- **Files mode is the same sidebar** (⇧⌘E, its icon in the activity bar): the Explorer replaces the tabs
+- **Chrome's field trials, switched on by hand** (`index.ts`; asked for: Chrome scored 71 on
+  Speedometer 3.1, we 69 at best). What the gap is made of, as far as it could be found:
+  - **Not the build any more**: Electron's release builds once used Chrome's PGO profile (useless
+    for Electron's own code) and linked without real ThinLTO; both fixed in Electron 42.3.1 and 43
+    (PRs #51809, #51812, #51815, #51852), so Electron 45 has them.
+  - **Chromium two milestones behind**: Electron 45 is Chromium 156, the Chrome measured was 158.
+    Electron 46 (alpha in 2026-11) is the way to close that; nothing else can.
+  - **Finch**: Chrome turns features on and tunes V8 through its field trials; Electron has none and
+    keeps the code defaults. How the list was read, without touching the user's own profile: start
+    Chrome with a fresh `--user-data-dir`, let it fetch the variations seed (~45 s), quit, and read
+    `ChromeFeatureState` in that profile (`enable-features`, `disable-features`,
+    `force-fieldtrial-params` as Chrome resolved them). 196 enabled; 56 of the names exist in
+    Electron's binary (match by substring: the binary's strings are glued together, an exact match
+    finds 4). The 17 that touch page speed are passed with `--enable-features` — the display link
+    in the GPU process (`CADisplayLinkInGpu`), event dispatch, task scheduling, Graphite, resource
+    pools. Left out: the security hardening trials (PartitionAlloc advanced checks and quarantine,
+    the UAF detector), which cost speed, and Chrome's own UI and services. Plus the V8 trial
+    `V8SqrtAllocationLimits` (a heap-growth heuristic for the garbage collector): its parameters
+    in Chrome are V8's defaults, so `--js-flags=--sqrt-allocation-limits` alone matches it.
+    Verified: both reach the renderers and the GPU process (`ps -o command`). Measured by the user
+    on Speedometer 3.1 (2026-11-27): with these and the picture fix below the score reached the
+    top, on par with Chrome. Their method, worth keeping: the top score comes on the second run,
+    after a reload, with the ad blocker off; a locked screen makes any run meaningless. Re-read the list after a Chrome or Electron upgrade:
+    a trial that launched becomes a code default, a new one appears.
+  - **Ours**: the settled picture for back/forward (`keepPicture`) was taken after every
+    `did-stop-loading`, which fires for frame loads too — Speedometer loads a frame per test, so a
+    GPU read-back and a JPEG encode could land during measured steps. It now follows the main
+    frame's `did-finish-load` only.
+- **No tracking** (asked for: "check Electron and Chrome for tracking, switch all of it off").
+  - **Electron sends nothing of its own**: no usage statistics, no crash reports (nothing calls
+    `crashReporter`), no Safe Browsing, no variations seed, no component or self update. Measured
+    with Chromium's net log (`netLog.startLogging`, every process) over a minute idle and one page:
+    the only hosts were the ad blocker's list servers and the page itself. Our own code reaches
+    out for the filter lists, the Chrome Web Store (an install the user asked for) and the search
+    engine of the address bar — nothing else. Repeat the net-log check after an Electron upgrade.
+  - **The Privacy Sandbox ad APIs are switched off** (`index.ts`): Topics, Protected Audience
+    (interest groups, ad auctions), Attribution Reporting, Shared Storage, Fenced Frames, Private
+    State Tokens were all exposed to pages in Electron's Chromium (measured:
+    `document.browsingTopics`, `navigator.joinAdInterestGroup`, `navigator.runAdAuction`,
+    `HTMLFencedFrameElement`, `attributionSrc`, `document.hasPrivateToken`). Off in Blink
+    (`--disable-blink-features`: the names are Blink's runtime features, `TopicsAPI` not
+    `BrowsingTopics`) and in the browser (`--disable-features`). After it all read `undefined`.
+  - **No error reports to a site's collector**: Network Error Logging and the Reporting API are
+    asked for with `NEL`, `Report-To` and `Reporting-Endpoints` response headers, and the network
+    service sends the reports itself, outside `webRequest`, so they cannot be blocked as requests;
+    Chromium has no switch either. The tabs' session drops those three headers
+    (`setHeadersReceived('no-reporting')`), so no policy is ever taken. Measured: a response
+    carrying them reaches the page without them, other headers intact. The cost is one
+    headers-received hop per response through the shared hook. CSP `report-uri` reports, which
+    go to the site itself, are left.
+  - **No hyperlink auditing** (`<a ping>`): the ad blocker's frame preload takes the `ping`
+    attribute off a link at the click, before its default action, whether the blocker is on or off
+    (`--no-pings` is a Chrome switch, absent from Electron). Measured with a real click: the ping
+    POST arrived before, not after. `navigator.sendBeacon` is left — sites use it for their own
+    saves too; the blocker's lists take the trackers' ones.
+  - **Left as they are, on purpose**: third-party cookies (blocking them breaks embedded sign-ins
+    and payments), WebRTC's local addresses, the Battery and Storage Access APIs, FedCM.
+- **No priority boost for the page being opened — built and removed** (asked for "the most powerful
+  core for ten or twenty seconds", then removed on request: it sped nothing up). It put the
+  renderers of hidden tabs in the Darwin background band (`taskpolicy -b -p`) while the tab in front
+  loaded, and back afterwards (`-B`). Do not rebuild it without a measurement showing a gain. Two
+  things learned on the way: an application cannot pin a process to a core on macOS, and the
+  premise was a check-run artefact — check runs add `disable-renderer-backgrounding` (`index.ts`),
+  which is why every renderer read priority 47 there; with the production switches Chromium
+  backgrounds renderers itself (an occluded window had all of them at 4). Kept: the ad blocker's
+  engine build, a utility process started a second after launch, runs in the background band
+  (`main/lowPriority.ts`, `lowerPriority`).
+- **Two fingers sideways at the edge of a page go back and forward** (macOS, browser tabs only;
+  asked for: fingers left to right is back, right to left is forward). Electron has no history
+  swipe — Chrome's lives in its Cocoa layer, not in content — so it is a page-side preload
+  (`preload/swipe.ts`, registered on the tabs' session by `main/swipeNavigation.ts`, every frame)
+  reading trackpad `wheel` events. Rules, each with its reason:
+  - **Decided when the gesture starts**, on its first clearly horizontal movement (|x| ≥ 2|y|):
+    a history swipe only when nothing under the pointer — the composed path, then the document's
+    scroller, `direction: rtl` counted — can still scroll that way. A page that was scrolling and
+    reaches its edge mid-gesture does not navigate, as in Safari.
+  - **The direction follows the fingers**: natural scrolling (`com.apple.swipescrolldirection`)
+    makes a swipe to the right a scroll to the left. Both it and "Swipe between pages"
+    (`AppleEnableSwipeNavigateWithScrolls`) are read as strings — a boolean read answers `false`
+    for a key never written, and both are on when unset.
+  - **A page that handles the gesture itself keeps it** (asked for: "if the page rebinds it, do
+    what the page does"). `defaultPrevented` is not enough: Chrome ignores the cancel of a wheel
+    listener on `window`, `document` or `body` registered without `passive: false` (its passive
+    intervention), so the page believes it took the swipe while nothing says so. A hook in the
+    page's own world, run before its first script (`webFrame.executeJavaScript`), wraps
+    `Event.prototype.preventDefault` and the `returnValue` setter in a `Proxy` (its `toString` stays
+    native) and reports every attempt on a trusted `wheel` / `mousewheel` event with a window
+    `CustomEvent` carrying the event's `timeStamp`; one attempt anywhere in a gesture leaves the
+    whole gesture to the page. The `timeStamp` is the match because the page's window and document
+    listeners run before ours. A listener that only reads the wheel and cancels nothing navigates,
+    as in Chrome. ⌃ (pinch), ⇧, an untrusted event and `overscroll-behavior-x` other than `auto` on
+    the root leave it alone too.
+  - **Our listener is on `<html>`, never on `window`**: Blink calls a target's legacy `mousewheel`
+    listeners only when that target has no `wheel` listener, so ours on window switched off every
+    page's `window.onmousewheel` (measured: never called). A page's `mousewheel` listener on
+    `<html>` itself is the rare case left. Before `<html>` exists a `MutationObserver` waits for it.
+  - **An arrow is pulled in from the edge** (a closed shadow root over the page, built from nodes
+    since a page requiring Trusted Types refuses `innerHTML`), blue at the threshold (150 px of
+    overscroll); crossing it navigates at once, one step per gesture (a gap of 220 ms ends one;
+    main ignores a second request within 700 ms, several frames may send it). Released short of
+    it, nothing happens.
+  - **Three-finger "Swipe between pages" is not handled**: the window's `swipe` event fires
+    wherever the pointer is, over the chat as well.
+  - Testing it: CDP `Input.dispatchMouseEvent` `mouseWheel` gives trusted events. A test page
+    must navigate with `userGesture: true`, or Chromium marks the entry skippable and Back has
+    nowhere to go (measured).
+- **The spinner and Reload/Stop follow loading with a lag** (`syncLoading` in `browserTabs.ts`;
+  asked for: they blinked on pages that load in bursts). `isLoading()` counts every frame's loads,
+  so a page that reloads an ad or a widget iframe flips it many times a second. The state sent as
+  `loading` (the tab's spinner, the page's and the sidebar card's Reload/Stop, the mini window) is
+  smoothed in main, so every consumer agrees: a state shown stays at least 700 ms
+  (`loadingDwellMs`), and a load that is not the page's own main-frame navigation must last 500 ms
+  (`loadingDelayMs`) before the spinner comes on. A navigation shows it at once. Two traps:
+  `did-start-loading` does not fire for a navigation begun while a frame is already loading (the
+  state never left "loading"), so the navigation itself calls `syncLoading`; and `syncLoading` posts
+  the state when it changes it, or the spinner waited for the next unrelated update (measured: it
+  came on only at the commit, 1.5 s late). Measured on a page adding an iframe every 300 ms: before,
+  the spinner flipped with every frame; now it stays off, and a slow navigation shows it 4 ms after
+  it starts.
+- **Back and forward show the page at once, from a picture** (asked for: "very fast back and
+  forward"). `main/snapshotStore.ts` (leaf, tested) keeps the pictures; `browserTabs.ts`
+  (`keepPicture`, `step`, the cover) takes and shows them. Every route goes through `step`: the
+  page's Back/Forward buttons, the context menu, the swipe (`historyStep`).
+  - **Chromium's back/forward cache cannot be had**: Electron's `WebContentsDelegate` answers no to
+    `IsBackForwardCacheSupported`, so every page reports `BackForwardCacheDisabledForDelegate`
+    (CDP `Page.backForwardCacheNotUsed`; `notRestoredReasons` reads `masked`), and
+    `--enable-features=BackForwardCache` changes nothing (measured on Electron 45). Going back
+    reloads the page; until it draws, the tab shows the picture taken of it.
+  - **The cover** is one sandboxed `WebContentsView` per window, a `data:` page holding an `<img>`.
+    It is put over the tab with the tab's bounds, the history step is made under it, and it goes
+    after the page's `did-finish-load` plus two animation frames (or `did-stop-loading`, a failed
+    load, `will-prevent-unload`, a same-document step, at most 3 s). A press, a wheel or a key on it
+    takes it down at once: the user wants the page, not the picture. Measured: covered 9–20 ms after
+    Back, red `/a` picture on screen while an 800 ms page loads.
+  - **The cover is parked, never hidden**: a hidden view's renderer draws no frames, so a picture
+    set in it never finished `decode()` (the 250 ms fallback fired every time). It waits as a
+    transparent 1×1 view at the window's corner, under the other child views
+    (`addChildView(cover, 0)`), and `decode()` then answers in 3–7 ms. Transparent because a
+    `BrowserWindow`'s child views sit above its own page: a white pixel would show in full screen,
+    where no rounded corner clips it. **Checks that count visible views leave out `data:` views.**
+  - **When pictures are taken**: 600 ms after a page stops loading, 700 ms after the last wheel,
+    mouse-up or key-up, at a mouse-down (a link about to be followed; at most every 300 ms), and as
+    the page is left (`did-start-navigation`, and in `step` while the cover goes up — a capture
+    reads the tab's own surface, not the views over it). **The picture on leaving is usually too
+    late**: a fast next page commits ~12 ms after the capture is asked, and a frame that late may be
+    the next page's, so it is dropped unless the commit came 25 ms or more after the ask. Only a tab
+    shown here (not a mini window, not full screen, not behind an overlay) is pictured, and a JPEG at
+    78 costs 5–11 ms to encode.
+  - **A picture belongs to one history entry**: keyed by tab and index, checked against the
+    entry's address. During a back or forward the active index moves before the address does, so a
+    picture is taken only when `getEntryAtIndex(index).url` is the page's own address (otherwise the
+    page being left was stored under the entry being gone to — measured).
+  - **What is dropped** (`prune` on every commit): entries more than 5 steps from the active one,
+    entries the history no longer has (a new page after going back), an address that changed,
+    pictures over 10 minutes old, and past 96 MB for all tabs the least recently used; all of a tab's
+    when it closes.
+  - **No cover within one document**: a single-page app's own history (pushState) redraws at once,
+    and no load would ever take the cover down. Each entry records the document it was made in
+    (`docs`, a counter bumped on every `did-navigate`, kept for `did-navigate-in-page`); a step
+    between two entries of one document gets no cover. Measured: SPA Back with no cover, leaving
+    the app covered.
+  - **Known and left**: the picture shows the scroll position of its last capture, so a scroll
+    followed by a click within 700 ms on a fast link brings back the page where the click was only
+    if the mouse-down picture landed (it usually does); otherwise the page jumps once it draws.
+    Captures fail while the screen is locked ("Current display surface not available") — no picture
+    then, a plain reload.
+- **The sidebar's address card and a page's address bar suggest as the New Tab box does**
+  (`addressSuggest.ts`, asked for): the site completed inline (Tab or → takes it) and a list
+  under the field of matching open tabs, bookmarks and history (`addressCandidates` in `main.ts`,
+  the box's own source; handed to `browserPanel.ts` through `setAddressCandidates` and to the
+  sidebar through its host, both to avoid an import cycle). **Nothing in the list is chosen until
+  an arrow key picks a row**, so Enter still opens what the field holds and a search stays a
+  search (#397's rule in the root file). A chosen open tab is switched to rather than loaded
+  again. The keys are taken in the capture phase, ahead of the field's own Enter and Escape; the
+  first Escape closes only the list. The list is an overlay (`trackOverlay`): under the card it
+  covers nothing, under a page's bar the page is a picture while it is open.
+- **Files mode is the same sidebar** (⇧⌘E, its icon at the right of the row above the address): the Explorer replaces the tabs
   and the pages get their bars back, since nothing else then shows an address.
-- **The activity bar stands left of the sidebar** (`TabsSidebar.activity`, placed in `#activity` by
-  main.ts), as VS Code's: the zone icons (Tabs, with a badge counting today's rows, the loose ones
-  included; Explorer), then the active page's back, forward and reload, which used to be the
-  sidebar's own toolbar; at its foot the commands (⇧⌘P) — the chat's toggle is in the title bar's
-  top right corner. Pressing the zone
-  shown hides the sidebar, any other shows it on that zone; the bar itself stays, so the sidebar
-  always has a way back. The zone buttons keep the `side-mode` class the older checks click. The
-  sidebar sash measures the width from the sidebar's own left edge, not the window's.
+- **`package:mac` makes a bundle that holds everything it runs** (`scripts/package-mac.mjs`),
+  unlike `bundle:dev`, which links to this folder. `Contents/Resources/app` is the application —
+  `out/`, `resources/` and only the packages main requires at run time (node-pty with its macOS
+  prebuilds, iconv-lite, vscode-uri, `@xterm/headless`, with their dependencies; everything else is
+  bundled) — and `Contents/Resources` itself carries the extension's files the chat reads, because
+  `extensionRoot()` is the app folder's parent: the extension's `package.json`, `media/` (its
+  `chat.js` is the extension's build: `npm run compile` at the root first), `bin/` (the voice
+  helper), `NEWS*.md`. One architecture, the machine's (Electron's own download). Signed ad hoc, so
+  it opens on the Mac that built it; downloaded elsewhere it is quarantined and called damaged until
+  `xattr -cr`. A Developer ID and notarization are not done (the keychain here has an Apple
+  Development certificate only, which cannot be notarized). **The released application is named
+  HoverDeck-Studio** (asked for): the bundle, the disk image and its volume, the menu bar
+  (`app.name` is the `productName` written into the bundle's `app/package.json`), the bundle id
+  `io.hoverdeck.studio`. That name is also its profile's — `~/Library/Application
+  Support/HoverDeck-Studio`, apart from `npm run dev`'s `HoverDeck` — so the two run side by side
+  and the installed one starts with no projects or conversations of the development copy's. Checked by running a copy outside the repository: the window,
+  the chat drawn from the package's `media/`, a shell from its node-pty.
+- **No activity bar** (removed on request; there was one left of the sidebar, as VS Code's). The
+  sidebar's top row (`.side-nav`, in both zones) holds the active page's back, forward and reload
+  on the left — above the address card — and the zone icons on the right: Tabs, with a badge
+  counting today's rows (the loose ones included), and Explorer. A zone icon only switches the
+  zone; it no longer hides the sidebar, since it lives inside it (⌘B hides and shows it). The
+  commands (⇧⌘P) are a button in the title bar's top right corner, beside the chat's toggle and
+  apart from the chat's buttons, so it stays when the chat is hidden; its icon is the sliders
+  (`settings`), not the gear, which is the chat's own settings beside it. The zone buttons keep
+  the `side-mode` class the older checks click. The sidebar sash measures the width from the
+  sidebar's own left edge.
 - **A sidebar item and a dockview panel share an id** for web and terminal tabs; a file item
   (`i-…`) is matched to its editor or viewer panel by root and path. A panel no item stands for
   (a comparison, the welcome tab) is a "loose" row after today's tabs, with `data-panel` and no
@@ -616,7 +851,10 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   and kept in main's `workspaces.json`), × or a middle click to close, "+" for Open Folder. Main
   keeps the list (`Workspace.projects`, `open` / `active` in the store, at most 20) and the first
   window brings it back; Close Folder closes the project in front and its neighbour comes forward.
-  The centred title hides while there are projects.
+  The centred title hides while there are projects. **First in the strip, before the chips, is the
+  left panel's toggle** (`.project-tabs-sidebar`, `layout-sidebar-left`; asked for): it runs the
+  `toggleSidebar` command, the same as ⌘B, and is `aria-pressed` while the sidebar is shown, read
+  from `body.sidebar-hidden` by a `MutationObserver`. It stays when no project is open.
 - **Each open project keeps its own workbench, and a switch only shows another** (`showWorkbench`
   in main.ts): one dockview per project, made the first time the project comes to the front
   (lazily, its saved tabs put back then) and kept, stacked under the one in front, until the
@@ -668,6 +906,39 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   only `hoverdeckMini`; it imports nothing of the application's but types, since a second preload
   sharing a value with the first is split into a chunk a sandboxed preload cannot load. The bar
   asks for the page's state again when it has loaded (`refresh`), or it starts empty.
+  **The tab Open as Tab brings back is the one in front** (asked for). The renderer adds its panel
+  active, and then lost it: `popIn` focuses the main window, macOS hands the keyboard back to the
+  page that was on screen, and that page's `focus` (`Channel.Focused`) brought it to the front
+  again over the new tab — the opener in the classic layout, the previous tab in the sidebar one.
+  `BrowserTabs.poppingIn` holds back every other tab's `focus` for 2 s; once the renderer reports
+  the popped-in tab active its page is given the keyboard, and the renderer choosing another tab
+  after that ends the hold. Measured in both layouts (`/tmp/hd-probe/totab.mjs` shape: open two
+  tabs, `window.open` from the first, click `.mini-to-tab`).
+- **A link opens in a mini window; only ⌘T and New Tab make a browser tab** (asked for). A page's
+  popup, `target=_blank` and ⌘-/middle-click (`setWindowOpenHandler`: the adopted page goes
+  straight to `popOut`, a background disposition showing its window with `showInactive`), the
+  page's context menu ("Open Link in Mini Window" first; "Open Link in New Tab" stays, as an
+  explicit choice; "Search Google for …"), a terminal's ⌘-click and a Markdown preview's link
+  (`browser.openMini`, `BrowserTabs.openInMini`, http and https only, else a tab as before), and a
+  link clicked in the chat (`vscode.open` of an http address and `hoverdeck.show` with one, through
+  `ShimHost.openBrowser(url, mini)`). Still tabs: the launcher, bookmarks, Duplicate, a restored
+  layout, the chat's globe and the agents' `openBrowserTab` (their `browser_navigate` with a new
+  tab). A popup in a mini window keeps `window.opener` (OAuth works), and a page in a mini window
+  opening another link gets another mini window, each moved 28 px down and right of the ones
+  already on that screen (six steps, then the centre again). Checked in `check:browser` and
+  `check:terminal`.
+- **A mini window opened while a main window is in full screen is a plain window over it**
+  (asked for: "70% wide and high, not the same kind of window"). macOS makes a window opened
+  while the application is in full screen a full-screen window too — a tab of the full-screen
+  one, by the default "Prefer tabs: in full screen" (`AppleWindowTabbingMode` unset) — and the
+  mini window took the whole screen (measured: 1800×1130). It is then made with
+  `fullscreenable: false` and `setVisibleOnAllWorkspaces(false, { visibleOnFullScreen: true })`
+  (full-screen auxiliary without joining every Space), so it shows at 70% over the full-screen
+  window, on its Space (checked with `CGWindowListCopyWindowInfo`), and gets its full screen back
+  500 ms after it shows. A unique `tabbingIdentifier` alone did not help, nor did
+  `visibleOnFullScreen` alone. A maximized (zoomed) main window never had the problem.
+  Measured by `/tmp`-style probes only, not in a check: a check cannot count on macOS letting a
+  window behind the developer's go full screen.
 - **HoverDeck can be the system's default browser** (`main/defaultBrowser.ts`): a link clicked in
   another application opens in a mini window, the main window left as it is; "Open as Tab" moves
   it into the main window. The rules, each a reason:
@@ -713,7 +984,7 @@ view over the window, outside the renderer's own picture. Capture the page's tar
 - **Full screen: the window's own changes nothing, a page's own takes the whole window**
   (`main/fullScreen.ts`, `BrowserTabs`). The rules, each a reason:
   - **The window's own full screen (the green button, ⌃⌘F, "View: Toggle Full Screen") keeps the
-    whole workbench** — title bar, activity bar, sidebar, chat, tab strips, address bars, the
+    whole workbench** — title bar, sidebar, chat, tab strips, address bars, the
     split as it is. Asked for after a content-only layout was built (Arc's way: everything hidden,
     the sidebar from the screen's left edge, ⌘B / ⌘L bringing parts back, the group in front
     maximized) and turned down: "the window must stay visible; only a page's own `requestFullscreen`
@@ -767,7 +1038,11 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     (the checks run behind the developer's): `enterFull` brings it forward and asks up to four
     times. When the window cannot get the focus at all (`isFocused()` stays false after
     `app.focus({ steal: true })`, seen while another application held a full-screen Space), every
-    attempt fails and the check fails at its first step: run it again with the screen free.
+    attempt fails and the check fails at its first step: run it again with the screen free. Another
+    application taking the foreground mid-run shows differently: "and the page still has the
+    keyboard after it" fails with nothing focused and `isFocused()` false (2026-11-26, four runs in
+    a row while the developer worked in another application; 35 of 35 earlier on the same build).
+    The hint gives the keyboard back only to a focused window, on purpose.
 - **The chat's own terminals need the desktop's node-pty handed to them**
   (`setTerminalHostDefaults` in `main/terminals.ts`). The extension's `new TerminalHost()` and
   `terminalAvailability()` look for node-pty staged at `__dirname/vendor/node-pty`, which in this
@@ -804,12 +1079,132 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   for `lineAt` and `lineCount`, while a selection's own text is what the editor sent, unsaved edits
   included. The same editor serves the MCP `editor_context`. Over CDP on macOS, ⌘A selects in Monaco
   only after a real click into it: a scripted `focus()` leaves the keys with the chat's frame.
-- **The shim's host is global**: one window's chat at a time. A second window would take it over.
+- **Several windows, one chat core** (`main/chat/host.ts`). The MCP server, the browser controller,
+  the git stand-in and the bridge to the tabs are made once, with the first window's chat, and
+  ended with the last (`ChatCore`); every window has its own `ChatViewProvider` on them — the
+  main window's with no identity (the extension's side bar), the others as the extension's
+  panels with the window's key as their identity (`{ id: key, number }`), so each keeps its own
+  open tabs (`openTabsKey.panel.<key>.project.<id>`) and the extension's static `_sharedServices`
+  makes them share the agents and the sessions. The shim's host is a router (`routerHost`): what
+  the chat asks goes to the focused window, else the last focused, else the main one; a file opens
+  in the window whose project holds it; the keep-awake cup is every window's. **A conversation
+  with no folder of its own follows its own window's folder**, not the router's:
+  `provider._windowCwd` and `_tabHost.projectRoot` are replaced per provider with that window's
+  `chatFolder`; without it a window's empty tab showed the project of whichever window was
+  focused. A started conversation that followed the window is pinned to its folder on the next
+  state. Details that each cost a run:
+  - **The main window's chat starts first** when another window's does: its constructor
+    restores the other windows' saved chats as pending panels (`_restorePendingPanels`), which
+    those windows then claim (`_pendingPanels.get(key)`) instead of restoring their tabs twice.
+    The extension now skips a pending panel whose identity is already live (a main window that
+    came back while others stayed open).
+  - **A window's chat outlives its last conversation**: `_keepWhenEmpty` (an extension field) keeps
+    `closesEmptyPanel` from disposing a panel provider when its last tab moves out with a project.
+  - **The frame is per window**: `index.html?w=<key>` (`ChatReload` carries the key, `ChatOpen`
+    answers it, and the renderer loads the frame itself when the chat started before its page
+    listened — a window a project moved into). Each window keeps its webview state under its own
+    `localStorage` key (`hoverdeck.chat.webviewState.<key>`; `main` keeps the old one).
+  - **The browser tabs are every window's, as one list** (`bridgeBrowserWindows`): one object per
+    tab id, which finds its window each time it is asked, so a tab moved with its project is the
+    same object; `closed` is ignored while another window still holds the id; `active` is the
+    current window's.
+  - **At the quit the panels are kept, on a window closed they are forgotten**: the surface's
+    dispose sets `_shuttingDown` on the provider and its owner when `quitting()` (index.ts) says
+    so. A quit an unsaved file held up is not a quit.
+- **A project moves between windows with what is running in it** (`moveProject` in `index.ts` and
+  `main.ts`, `moveProjectChats` in `chat/host.ts`). From a chip's context menu (Move to New Window,
+  Move to Main Window, Move to <window>), by dragging the chip out of the window and letting go
+  over the desktop (a new window there, its top at the point, kept on the screen), or onto another
+  window's title bar, between its chips: it goes in that place (`requestMove(folder, from, at)` →
+  `WorkspaceMoveRequest` with `{ kind: 'window', key, at }`, so the source settles its unsaved files
+  first; main puts it at `at` with `insertProject` before `open`, which keeps a listed project where
+  it is). **The title bar is the system's handle for moving the window** (`-webkit-app-region:
+  drag`), and such a region gets no drag events at all, so a chip from another window could only
+  land exactly on a chip. While a chip is dragged, its window tells main (`dragProject`) and main
+  tells every window (`WorkspaceProjectDrag`): their title bars stop being handles
+  (`body.project-dragging`) and the whole strip takes the drop, lit while a foreign chip is over
+  it (`.drop-target`). The broadcast also stands in for the drag's data where the target cannot
+  read it; a drag that never reports its end lets go after a minute. A project lives in one
+  window only (`Workspace.holder`: opening a folder another window holds brings that window
+  forward). The steps, in order:
+  1. The source renderer settles the project's unsaved editors, serializes its layout with every
+     page as `{ adopted: true }`, lists its pages and shells, and marks its workbench `leaving`, so
+     dropping it does not save a layout over the one the target now owns (the layouts are in the
+     one `localStorage` all windows share, by folder).
+  2. Main `release`s each page (`BrowserTabs.release`: the view leaves the window, no `closed`
+     event; the target `take`s it) and each shell (`Terminals.release`/`take`: one `TerminalHost`
+     for all windows, output routed by tab id; the target's `create` for that id answers with the
+     replay of what was printed, then live output), and hands the layout to the target
+     (`handOver`; the target's state says `handover`, its renderer takes it before making the
+     workbench and writes it where `restoreLayout` reads).
+  3. The project's conversations move to the target window's chat, live (`_moveTabInto`), with the
+     draft read from the page (`_readTabDraft`; the mirrored `_savedDrafts` lags). Empty ones with
+     nothing written stay and follow the source to its next project; the source's next switch
+     pins nothing (`leftFolder`). The move waits for agent detection to end: the extension refuses
+     to move a tab while it runs, and it runs as every chat starts and again when the folder the
+     chat sees changes — which a window coming forward does. So the wait is the last await, after
+     the drafts are read, and every tab moves in the same turn (it failed one run in two when the
+     wait came first). Neither chat pulls its window to
+     a conversation's project for three seconds (`quietUntil`).
+  4. The source closes the project; the target opens it and comes forward. A window other than the
+     main one left with no project closes. A window closed by hand moves its started conversations
+     to the main window's chat, behind the one in front there (`releaseWindowChats`).
+  The other windows are stored in `workspaces.json` `windows` (key, projects, the one in front,
+  bounds) and come back at the start; the main window keeps the top-level `open` / `active`.
+  Not yet: dragging a single editor or page tab to another window; a drag across windows checked
+  with a real pointer (the check sends DOM drag events: CDP has no drag between windows).
+- **A conversation or a chat terminal can be a tab of the workbench** (asked for: "move it to the
+  shared tabs and back, by the menu and by dragging, only chat tabs and chat terminals"). It is the
+  extension's own "Move to a new tab": the shim's `createWebviewPanel` (`ShimHost.createPanel`)
+  makes a chat tab (`createChatPanel` in `chat/host.ts`), a `ChatWebview` with `panel` set whose
+  page is `index.html?w=<key>`, drawn by the renderer's `chatTab` dockview component
+  (`chatTabPanel.ts`). The extension's panel provider runs behind it, its tabs and terminals live;
+  its conversations keep the window's folder (`adoptPanelProvider` replaces `_windowCwd` /
+  `projectRoot` as for a window's chat). Each part was a decision:
+  - **Messages are routed by key** (`ChatPanelFromView` / `ChatPanelToView` carry it), only for a
+    tab whose `view.contents` is the sender; the side chat keeps its own channels.
+  - **The tab is named after what is in front in it** (the terminal, else the conversation),
+    from every state it posts (`onState` → `panelTitle`), not the provider's "HoverDeck #3".
+  - **A saved layout keeps the provider's identity**, which main sends once the provider has bound
+    the panel (`panelIdentity`). After a restart, a reload of the window's page, or the project
+    moving to another window (`detach` in `moveProject`, so the leaving workbench does not close
+    it), the component asks `restorePanel(identity)`: a live tab is handed to the asking window
+    (`view.contents` changes), a pending one (kept at the quit, `_shuttingDown`) is bound with
+    `_bindPanel`, anything else closes the panel.
+  - **Closing the tab is closing the editor in VS Code**: its conversations end and are saved;
+    the window closing closes its chat tabs (kept for the next start at a quit).
+  - **Back**: the chat tab's own strip menu ("Move to HoverDeck (sidebar)", "Return to main
+    window" for a terminal), or dragging the tab (its dockview tab, or its row in the sidebar,
+    which is draggable for chat tabs only) onto the drop zone that then covers the side chat
+    (`chatTabDnd.ts`, `returnChatPanel`): every conversation and terminal moves there, the empty
+    conversation a terminal was given beside it excepted, and the emptied tab closes.
+  - **Out by dragging**: a conversation or terminal dragged from any chat's strip and let go of
+    over the left panel (the sidebar) or the workbench. **Chromium never delivers that drop to the
+    application's page**: the chat's frame is another origin in a process of its own, and a drag
+    may land only in frames of the process it began in (`IsValidDragTarget` in content's
+    `WebContentsView`), so the page gets no `dragover` and no `drop` — a check with synthetic
+    `DragEvent`s passes while a real mouse does nothing. So the chat says when the drag begins
+    (`beginTabDrag` / `beginTerminalDrag` → `chatDrag`: the pages become pictures, both places are
+    marked) and when it ends, with whether anything took it (`endTabDrag`, from its `dropEffect`).
+    Untaken, main reads the system's pointer (`screen.getCursorScreenPoint`, a check sets
+    `__hoverdeckPointer`), turns it into the window's coordinates and sends `chatDragEnd`; the
+    page makes it a chat tab if that point is over the sidebar or the workbench
+    (`chatDragEnded`). Between two chat frames (the side chat and a chat tab, one origin, one
+    process) the chat's own drop works and is untouched. The other way, a chat tab's row in the
+    sidebar or its dockview tab, starts in the application's page, so the drop zone it shows over
+    the side chat is a real drop target. The out-drop carries the chat's own `{ source, id,
+    token }`; main checks the token against the chat it names (`detachFromChat`) and waits for
+    agent detection to end first (a conversation does not move meanwhile).
+  - **The frame's messages wait for its `load`**: the page says `ready` while it runs, before
+    `load`, and main's answers came first and were dropped — a draft handed over is said once.
+    Both the side chat and a chat tab keep them until then.
+  - Not yet: "Move to a new window" from the chat's menu (it says VS Code does not support it);
+    dragging a whole chat tab into another window.
 - **The chat is shown at first and hidden by ⌥⌘B** (`localStorage` `hoverdeck.chat`, width 280–900);
   the classic layout of the older checks starts with it hidden, so they spawn no agent CLI.
 - **The chat stands on the content's right or on its left** (`ChatPanel.setSide`, kept in
   `hoverdeck.chat` as `side` with the width; right by default). Left means after the sidebar and
-  before the workbench — activity bar, sidebar, chat, content — so the tab list stays at the
+  before the workbench — sidebar, chat, content — so the tab list stays at the
   window's edge. It is chosen from the toggle's context menu in the title bar ("Chat on the
   Left / Right") or the palette ("View: Move Chat to the Left / Right of the Content"); the
   toggle's icon follows (`layout-sidebar-left` / `-right`). Only CSS `order` changes
@@ -818,8 +1213,352 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   own left edge, not the window's. Choosing a side shows the chat. The title bar's chat buttons
   stay in the top right corner either way. `check:chat` moves it, drags the sash, checks the
   pages moved with the content, and that the side survives a restart.
+- **The application icon is the VS Code extension's, `../media/icon.png`, never a copy kept
+  here** (`scripts/prepare-icons.mjs` at `predev` / `prebuild`, into the gitignored `resources/`;
+  `main/appIcon.ts`). Three outputs, each for one reader:
+  - `icon.png` as is, for a window's `icon` on Windows and Linux (macOS ignores that option);
+  - `icon-macos.png`, the artwork at 824 of 1024 px on a transparent canvas — Apple's icon grid;
+    the extension's icon fills its square edge to edge and looked a size too large in the Dock —
+    which `app.dock.setIcon` shows (a fallback: the bundle's own icon is replaced too, below);
+  - `icon.icns` from that, which `scripts/dev-bundle.mjs` and `scripts/brand-electron.mjs` write
+    over the bundle's `electron.icns` (the name `CFBundleIconFile` already gives) before signing
+    again.
+- **The stock `Electron.app` in `node_modules` is named HoverDeck** (`scripts/brand-electron.mjs`,
+  after prepare-icons at `predev` / `prebuild`). macOS names an application by its bundle: the
+  bold name in the menu bar, the Dock's label, ⌘Tab and Force Quit read `CFBundleName` /
+  `CFBundleDisplayName`, which said "Electron" in `npm run dev` and the checks although `app.name`,
+  the first menu and every window title already said HoverDeck (`productName`). The script sets
+  both names and the icon, signs the bundle again ad hoc (the plist edit breaks the seal) and runs
+  `lsregister -f`; the executable keeps its name, so the helpers are still found. It does nothing
+  once done, and `npm install` puts the stock bundle back until the next `predev`. The dev bundle
+  is named HoverDeck too; only its file name (`HoverDeck Dev.app`) and its id
+  (`io.hoverdeck.desktop.dev`) say Dev.
+  `sips` and `iconutil` come with macOS; elsewhere only `icon.png` is made. The packaged app
+  (step 9) has to carry `resources/` (`extraResources`), or `windowIcon` finds nothing.
 - **The UI is plain TypeScript and DOM**, like `preview-src/chat.ts`, so modules from the
   extension's webview can be reused without a framework in between.
+
+- **The Process Explorer reads the process table, not Electron alone** (`main/metrics.ts`,
+  `renderer/src/metricsPanel.ts`; Developer: Open Process Explorer, View → Process Explorer). One
+  `ps -axo pid=,ppid=,pri=,nice=,rss=,time=,comm=` per snapshot gives the tree under main —
+  Electron's helpers and everything the application started (terminal shells, agent CLIs and their
+  commands) — and `app.getAppMetrics()` names Electron's own (GPU, services, which renderer is the
+  workbench, a page, DevTools, the chat's frame). Each part was a measurement first:
+  - **Electron's `cpu.percentCPUUsage` is a share of the whole machine**, not of one core: a spinning
+    worker read 10.0 on ten cores where `ps` read 99. CPU % is therefore taken from `ps`'s cumulative
+    time between two snapshots for every row, one core being 100 % as in Activity Monitor; Electron's
+    figure, times the core count, is the fallback where there is no table (Windows, flat list).
+  - **`monitorEventLoopDelay` records each tick with its own interval in it**: an idle loop at a 10 ms
+    resolution read p50 12 ms. The lag shown is what is over the resolution.
+  - **macOS QoS is read from `ps`'s `pri`** (`qosOf`): ≤ 4 background (efficiency cores only), ≤ 20
+    utility, ≤ 37 default, above that interactive; the application's processes are 46–47, a terminal
+    shell 31. `taskpolicy -b -p <pid>` moves an existing process to background; Node's `setPriority`
+    sets only nice. Nothing is moved yet.
+  - **A hidden page is throttled, not deprioritised**: a page behind another tab ran its spinning
+    `setInterval` at about 5 % instead of 59 %, and kept priority 47 — so did a minimised window. A
+    worker in a hidden page is not throttled at all (the check's busy page is one for that reason).
+    **Measured in a check run**, which adds `disable-renderer-backgrounding`: with the production
+    switches Chromium does lower renderers (an occluded window had all of them at 4), so the
+    priority half of this line may not hold outside the checks.
+  - **The terminal's PTY wrapper passes `pid` through** (`defaultLoader` in `src/terminal/terminalHost.ts`,
+    `TerminalSession.pid`): without it a workbench terminal's shell read as an unknown `zsh`.
+  - The snapshot's own `ps` and `sysctl` are left out of the tree. It is drawn only while its tab is
+    in front, every 2 s; nothing in it acts on a process. Restoring a layout does not bring it back in
+    front: the tab is there, the page restored beside it is active.
+
+- **Chrome extensions come from the Chrome Web Store, installed the way Chrome installs them**
+  (`main/extensions.ts`; the leaves `crx.ts`, `zipRead.ts`, `webStore.ts`,
+  `extensionManifest.ts` under `npm test`). Asked for: "install plugins from the Chrome Web Store
+  and have them work in our browser". Each part, with its reason:
+  - **The store's own protocol is not imitated.** Its "Add to Chrome" button calls
+    `chrome.webstorePrivate`, which exists only in Google Chrome, and no script of ours goes into the
+    store's page to fake it. Instead a store page about one extension
+    (`chromewebstore.google.com/detail/…/<id>`, `webStoreId`) gets a bar in its panel
+    (`offerStoreExtension` in browserTabs.ts, the `prompts.ts` bar): "Add to HoverDeck", or "Check for
+    Update" when installed. The store is a single-page application, so the bar follows
+    `did-navigate-in-page` too. The palette has Extensions: Manage Extensions, Add from the Chrome Web
+    Store… (an id or a store address), Open the Chrome Web Store, Check for Updates
+    (`renderer/src/extensionCommands.ts`, drawn with `askQuestion`).
+  - **Downloading is Chrome's update service** (`updateService`): one GET answers gupdate XML with the
+    version, the CRX's address and its sha256 (measured 2026-11-26). The address must be Google's
+    (`isStoreDownload`), the file's sha256 must match, and the version inside must be the one announced.
+  - **The CRX3 is verified as Chromium does** (`parseCrx`): the header's `crx_id` must be the id asked
+    for, one proof's key must hash to it, and *every* proof present must verify — a store CRX carries a
+    second, Google-signed proof, and it verifies (checked on React Developer Tools 8.0.0). Google's
+    publisher key itself is not pinned. CRX2 is refused.
+  - **The zip is unpacked by our own reader** (`readZip`): no Zip64, no encryption, no symbolic links,
+    no name that is absolute, has `..`, a backslash or a drive, no name twice (case-insensitively), at
+    most 20 000 entries and 512 MB; each entry's CRC is checked. Files are created with `wx`.
+  - **The developer key is put back into `manifest.json`** (`manifestWithKey`). The store strips `key`,
+    and Chromium names an unpacked extension by a hash of its folder; without the key the id would
+    change with every version folder, and with it the extension's storage. `load` refuses an extension
+    that comes up under another id. The manifest is read with comments and trailing commas allowed
+    (`stripJsonComments`), as Chrome reads it.
+  - **On disk**: `userData/extensions/extensions.json` (written to a temporary file and renamed) and
+    `<id>/<version>/`; a new version is unpacked into `<id>/.unpack-<uuid>` and renamed into place,
+    then the old folders go. An unreadable `extensions.json` is kept aside, never written over.
+  - **Loaded before any window is made** (`startExtensions` in index.ts): Electron forgets extensions
+    between runs, and content scripts apply only to pages loaded after their extension. Updates are
+    looked for 60 s after start and every 5 h; one operation per extension at a time (`exclusive`).
+  - **Removing clears its data** (`clearStorageData({ origin: 'chrome-extension://<id>' })`) after a
+    native question. Install and remove ask natively (`confirm`, which the checks answer through
+    `__hoverdeckAnswers`, as `Workspace.ask`); the install question lists what it may do
+    (`describeAccess`).
+  - **An installed extension's own pages open in a tab** (`resolveTabInput`: `chrome-extension://` only
+    for an installed, enabled id), and such a page may navigate within its own extension
+    (`sameExtension` in `will-navigate`): an options page, or a page `chrome.tabs.create` opens.
+  - **What Electron 45 gives an extension, measured in Dark Reader's service worker**: `action` (badge,
+    popup, `openPopup` — but nothing draws it), `alarms`, `i18n`, `management` (self only),
+    `permissions`, `runtime`, `scripting`, `storage` (local, sync, session), `tabs` (`query`, `get`,
+    `update`, `reload`, `sendMessage`, zoom; events) — and `chrome.tabs.query` sees our tabs, the active
+    one included. Missing: `tabs.create`, `windows`, `contextMenus`, `notifications`, `cookies`,
+    `declarativeNetRequest`, `fontSettings`, `chrome.extension.isAllowedFileSchemeAccess`, and more —
+    most of them now provided by HoverDeck (below). Chromium names an unknown permission in a process
+    warning (`ExtensionLoadWarning`); the store reads it.
+  - **What works, measured** (`check:extensions`, live store, 2026-11-26): Dark Reader installs from
+    its store page, its content script and service worker darken a local page, its toolbar button
+    shows its icon and a badge its worker sets, its popup opens in a bubble and shows the tab in
+    front, and it comes back after a restart under the store's id, with its menu items and the
+    optional permission it was granted. In a fresh profile in the EU, Google's consent page comes
+    first (a redirect from the store's address); the check declines it.
+- **What Electron lacks is provided by HoverDeck itself** (`main/extensionApi.ts`, `ExtensionHost`;
+  the page side `preload/extension.ts`). Each part, with its reason:
+  - **A preload in every extension context, of two kinds**, registered with
+    `session.registerPreloadScript` before any extension loads (`startExtensionHost` runs before
+    `extensions.start()`, or the workers started at load would have no polyfills):
+    `service-worker`, and `frame` for `chrome-extension://*/*` pages (popup, options). It installs
+    the missing `chrome.*` members in the extension's own world (`contextBridge.executeInMainWorld`)
+    and talks to main over `hoverdeck-ext:call`: a worker through `ServiceWorkerMain.ipc.handle`
+    (wired on `running-status-changed`, only for a scope `chrome-extension://<active id>/`), a frame
+    through `ipcMain.handle`, accepted only from the tabs' session and a sender frame on an active
+    extension's origin. Main names the caller from that, never from what the page sends.
+  - **A service-worker preload has no `location`** of its own (nor `registration`): it tells an
+    extension's worker apart by asking the worker's own world (`executeInMainWorld(() =>
+    location.href)`). Reading `location` in the preload's world installed nothing in any worker.
+  - **Chromium installs some of its bindings on `chrome` after the preload has run** —
+    `chrome.action` in a service worker (measured, Electron 45): a plain property of ours was
+    written over, and the badge and icon calls went to Electron's own state, which nothing draws. A
+    namespace we replace is therefore a non-configurable accessor that keeps ours (`replace`), and
+    its members also go onto a native object already there. Members of a namespace that stays
+    (`chrome.tabs.create` on Electron's `tabs`) are plain `defineProperty`s.
+  - **Chromium 142 also gives an extension `browser`, a second object beside `chrome`**: it shares
+    the namespaces it has (`browser.tabs === chrome.tabs`) and lacks every one added to `chrome`
+    afterwards. webextension-polyfill uses a native `browser` when there is one, so AdBlock's
+    worker read `browser.webNavigation` as undefined and stopped at its top level (registration
+    status 15). Every namespace the preload adds or replaces is mirrored onto `browser` as an
+    accessor to `chrome`'s.
+  - **`webNavigation` comes from the tab's own events** (`watchNavigation`): `did-start-navigation`
+    → `onBeforeNavigate`, `did-frame-navigate` → `onCommitted`, `dom-ready` (main frame) →
+    `onDOMContentLoaded`, `did-frame-finish-load` → `onCompleted`, `did-fail-load` →
+    `onErrorOccurred`, `did-navigate-in-page` → `onHistoryStateUpdated` or
+    `onReferenceFragmentUpdated`. Frame 0 is the main frame, others their `frameTreeNodeId`. Sent
+    only to an extension holding the permission that added a listener for that event
+    (`events.listen`, remembered per extension), its worker woken if it sleeps.
+  - **iCloud Passwords installs and cannot work until HoverDeck is signed for it.** Its native host,
+    Apple's `PasswordManagerBrowserExtensionHelper`, carries a parent launch constraint (decoded from
+    its signature, 2026-11-26): its parent must either hold the entitlement
+    `com.apple.developer.web-browser.public-key-credential` (a managed capability Apple grants to
+    browser developers on request, "Web Browser Public Key Credential Requests"), or be one of about
+    35 browsers named by signing identifier and team — Chrome, Edge, Firefox, Arc and Dia, Brave,
+    Vivaldi, Opera, Yandex, Comet, ChatGPT Atlas, Zen and others. Anything else gets `SIGKILL` 1 ms
+    after the spawn, before the helper runs (measured from Node). An ad hoc signed HoverDeck is
+    neither, so native messaging is not built yet; the route is a Developer ID build with that
+    entitlement and a provisioning profile, notarized (step 9). An earlier reading of this entry
+    named Chrome and Edge alone, from a `strings` grep: decode a launch constraint (the `0xfade8181`
+    blobs, slots 8 and 9 of the code signature; `openssl asn1parse`) before concluding from it.
+  - **`declarativeNetRequest` is enforced by HoverDeck** (`main/dnr.ts`, the engine, a leaf under
+    test; `main/dnrHost.ts`, the rules and the hooks; the API object replaced in the preload).
+    Electron exposes the API and applies none of it: a static rule blocking `||example.org^` let the
+    request through, and AdBlock 6.55 installed, ran, and blocked nothing (measured, Electron 45).
+    Each part, with its reason:
+    - **The engine follows Chrome's documented rules**: `urlFilter` syntax (`||`, `|`, `*`, `^`),
+      `regexFilter`, request and initiator domains (subdomains included; `domains` and
+      `excludedDomains` as their old names), resource types (none given means every type but
+      `main_frame`), methods, `domainType`, session `tabIds`; the highest priority wins, ties by
+      allow, allowAllRequests, block, upgradeScheme, redirect; `modifyHeaders` above every allow,
+      highest first, a header once set or removed left alone by lower rules. Validation answers
+      with Chrome's sentences (AdBlock matches on "The set of enabled rulesets exceeds the rule
+      count limit").
+    - **An index, not a scan**: each `urlFilter` is filed under one token it must contain whole (a
+      run of `[a-z0-9%]` bounded on both sides in the pattern, the rarest so far), a request looks
+      up its URL's tokens. AdBlock's 60 035 default rules: 73 ms to read, 27 ms to index, about
+      15 µs per request (2026-11-27). The stamp that skips a rule already tested is one counter
+      for every index, because compiled static rules are shared by the index before a change and
+      the one after it.
+    - **A frame's `allowAllRequests`** is judged per document when a request comes from it: each
+      frame up the chain is matched as its navigation was (`main_frame` or `sub_frame`, initiated
+      by its parent), cached per frame and document. Electron's `details.frame` for a `subFrame`
+      request was taken as `frame.parent ?? frame`; `check:dnr` passes with it.
+    - **A redirect to `data:` is served from `hoverdeck-dnr://data/<hash>`**: Chromium refuses a
+      redirect to `data:` as unsafe (`net::ERR_UNSAFE_REDIRECT`, measured); a custom scheme is not
+      on its list. The scheme is privileged (`dataSchemePrivileges` in `main/dataRedirect.ts`,
+      registered in `index.ts`, with `bypassCSP`) and handled on the tabs' session only, shared with
+      the built-in ad blocker. AdBlock's 373 redirect rules all name `data:` URLs. `extensionPath`
+      redirects to a web-accessible file work as they are.
+    - **The scheme is handled when the session is set up (`serveDataRedirects`), never lazily inside
+      the `webRequest` callback that redirects**: a frame's loaders for a custom scheme are made when
+      its document loads, so a handler registered by the first redirect is not used by the page
+      that asked — measured: the redirected script never arrived, and `check:dnr` failed on it.
+    - **Electron keeps one listener per `webRequest` event of a session** and a second registration
+      replaces the first, so every hook goes through `main/netHooks.ts` (the sign-in user agent of
+      `browserTabs.ts` included); a listener is registered only while a hook wants it. The rules'
+      hooks cover `http`, `https`, `ws`, `wss`; a request an extension's page or worker makes is
+      left alone.
+    - **State**: static rulesets as the manifest enables them, the enabled set and switched-off
+      rules kept until the extension updates; dynamic rules kept across restarts and updates;
+      session rules in memory. On disk `userData/extensions/<id>/dnr.json`, beside its versions;
+      the update's cleanup keeps `*.json` there.
+    - **Approximations**: `domainType` compares registrable domains by a heuristic (two labels, three
+      under a short second level of a country code), not the public suffix list; a rule with a
+      `responseHeaders` condition never matches; `getMatchedRules` answers from the last five
+      minutes kept in memory; `onRuleMatchedDebug` never fires; host access for
+      `declarativeNetRequestWithHostAccess` and for redirects and header rules is the manifest's
+      host permissions.
+    - **A check that intercepts `https` with `protocol.handle` bypasses `webRequest`**: such a request
+      is neither blocked nor given the sign-in header. `check-extensions.mjs` tests blocking first,
+      then intercepts a host for element hiding (AdBlock leaves an IP address alone).
+  - **A relative path is relative to the caller's own address** (`Caller.base`: the worker's
+    `scriptURL`, the frame's URL), as in Chrome: Dark Reader's worker in `background/` calls
+    `setIcon({ path: '../icons/…' })`, which resolved against the extension root found nothing.
+    Icons, popups, `tabs.create` and notification icons resolve that way and must stay inside
+    `chrome-extension://<id>/`.
+  - **Tab ids are Electron's** (`webContents.id`, what Electron's own `tabs.query` answers), windows
+    are `BrowserWindow.id`; `index` is the panel's place in the renderer's order. `tabs.onUpdated`
+    and every tab object carry `url`, `title` and `favIconUrl` only when the extension may read
+    that page (`tabs`, a host permission, or `activeTab` granted by a click on its button or menu
+    item, dropped when the tab navigates).
+  - **Provided**: `tabs` (create, update, remove, duplicate, highlight, move, discard, query with its
+    filters, captureVisibleTab with a host permission or a grant), `windows` (get, getAll, create,
+    update; `remove` refused: the window is the user's), `action` / `browserAction` / `pageAction`
+    (badge, colours, title, popup, icon from a path or `ImageData`, enable, openPopup),
+    `contextMenus` / `menus`, `notifications` (Electron's `Notification`), `cookies` (with the
+    permission and a host permission for the address), `permissions`, `runtime.openOptionsPage`,
+    `extension.isAllowedFileSchemeAccess` (false; Dark Reader's worker stopped on its absence and
+    its popup stayed on "Loading, please wait"). `unavailable` in an extension's entry lists what
+    Chromium did not know minus these.
+  - **The toolbar** (`renderer/src/extensionBar.ts`): each enabled extension's button for the
+    browser tab in front, in the sidebar's top row and in a page's address bar, a few buttons and a
+    puzzle button with all of them. Icon, title, badge and its colours are kept per tab in main
+    (`ActionState`, defaults from the manifest, a per-tab value over the global one, cleared on
+    navigation), the icon sent as a 32 px data URL. Buttons are keyed, never rebuilt (#365).
+  - **The popup is a frameless child window** under the button, right-aligned to it, sized from the
+    page's preferred size (`enablePreferredSizeMode`, 25–800 × 25–600); it closes on blur and Esc,
+    and its `window.open` opens tabs. Not a view over the page: a view would freeze the page under
+    it and take pointer events in its rectangle.
+  - **Context menu items** go into the page's native menu, grouped under the extension's name when
+    it has more than one, `%s` filled with the selection; a click grants `activeTab` and wakes the
+    worker if it sleeps (`startWorkerForScope`) before `contextMenus.onClicked`. Items are kept in
+    `userData/extensions/menus.json`, as Chrome keeps them across restarts, and a `create` with an
+    existing id replaces it rather than failing (extensions that create their menu at every start).
+  - **`permissions.contains` answers for what HoverDeck provides**: Electron answered "no" for any
+    permission it does not know, and an extension asking before it made its menu never made it.
+    **`permissions.request` grants only the optional permissions HoverDeck implements**
+    (contextMenus, notifications, cookies, tabs, activeTab), after a native question, kept in
+    `extensions.json` (`optional`) and announced with `permissions.onAdded`; `remove` takes them back.
+    An origin is never granted at runtime (Chromium's own host checks would not know of it), and
+    one question at a time per extension, none for 30 s after a refusal, since there is no user
+    gesture to test for.
+  - **A view just added to the window takes the keyboard on macOS**, and its `focus` was read as
+    the user choosing that tab: every background tab (`chrome.tabs.create({ active: false })`) came
+    to the front. A page's `focus` counts only while its view is shown; otherwise the keyboard goes
+    back to what had it (`giveFocusBack`).
+  - Not built: native messaging, `privacy`, `declarativeContent`, `fontSettings`, `downloads`, `history`,
+    `identity`, `offscreen`, side panels, the store's publisher key pinned, other
+    stores (Edge Add-ons, Firefox). `electron-chrome-extensions` covers much of the API surface;
+    check its licence before reading its code.
+
+- **A built-in ad and tracker blocker, on Brave's adblock-rust** (asked for: "built into the
+  application, as fast as possible, the fewest resources, blocking the most"; then: "above all
+  Google's advertising and AdWords, and Meta, Instagram, Twitter — the bigger the platform, the
+  more of its advertising and tracking is removed"). Files: `main/adblock.ts` (the manager),
+  `adblockNative.ts` (the binding), `adblockBuilder.ts` (a utility process), `adblockLists.ts`
+  and `adblockOwnList.ts` (leaves under test), `adblockResources.ts`, `preload/adblock.ts`, the
+  shield `renderer/src/adblockShield.ts`. Each part, with its reason:
+  - **The engine is adblock-rs 0.13.6** (npm, MPL-2.0), its N-API binding built by cargo at
+    install (`allowScripts`), loaded with `createRequire` (`js/index.node`); `package:mac` copies
+    `package.json`, `LICENSE` and `js/index.node` only (not 200 MB of cargo's `target`). Called
+    through the binding's functions, not its JavaScript wrapper. Measured on 35 lists
+    (~300 000 filters): a check takes about 4 µs (`debug: false`) or 4.5 µs (the full answer);
+    element hiding for a URL 0.2 ms; the serialized engine loads in a few ms.
+  - **The filter lists are fetched at run time, never shipped** (most are GPL or CC BY-SA):
+    Brave's catalogue (`list_catalog.json`): the lists it enables by default plus the regional ones
+    for the system's languages (RU AdList for Russian), then `extraLists` (Fanboy's Social, AdGuard
+    Tracking Protection and Social, uBO flavour) and HoverDeck's own list (`ownFilterList`, written
+    to `lists/hoverdeck.txt`; a new build of it rebuilds the engine through `ownListKey`). Checked
+    once a day (an hourly tick, `If-None-Match` / `If-Modified-Since`), 6 at a time; a list that
+    fails keeps its last copy; a body starting with `<` (an HTML error page) is refused.
+  - **`FilterSet_addFilters(set, text, undefined)` throws "failed to downcast any to string"**:
+    the binding takes an explicit `undefined` as an options object. Always pass an object.
+  - **The engine is built in a utility process** (`adblockBuilder.js`, a second main entry in
+    `electron.vite.config.ts`) and written serialized to `userData/adblock/engine.dat`: parsing a
+    quarter of a million filters takes a few hundred megabytes for a moment, which go back to the
+    system with the process. Main only deserializes.
+  - **HoverDeck's own list goes further than the defaults on the largest platforms**: Google's
+    advertising and analytics hosts and ad paths (Ads/AdWords conversion, AdSense, DoubleClick,
+    Ad Manager, Analytics, YouTube's `/pagead/`, `/api/stats/ads`) with `$important`, which
+    outranks the exceptions other lists make; Meta (Facebook, Instagram, Threads, WhatsApp), X,
+    LinkedIn, TikTok, Pinterest, Snapchat and Reddit blocked as third parties everywhere but on
+    their own sites (`domain=~facebook.com|~instagram.com…`), their pixels even there; their
+    embeds and buttons hidden elsewhere. Google's services (reCAPTCHA, fonts, maps, sign-in) are
+    not blocked, and a page the user opens never is (`main_frame` is left alone), so a link to
+    facebook.com or its sign-in popup works; "Log in with Facebook" drawn by its SDK on another
+    site does not. `adblockOwnList.test.ts` runs the list through the real engine.
+  - **Scriptlets and `$redirect` replacements are uBlock Origin's, assembled at run time**
+    (`adblockResources.ts`, kept in `resources.json`, applied with `Engine_useResources` at every
+    load): without them a `+js(json-prune, …)` does nothing, and YouTube's video ads come through
+    in the player's own data. uBO's scriptlets are ES modules (`src/js/resources/*.js` and three in
+    `src/js/`) registering functions; they are fetched, put in dependency order (a class used at a
+    module's top level must be declared first), `import { A as B }` renamed back, `import` /
+    `export` removed, and **run in a hidden sandboxed window of an in-memory session whose every
+    request is cancelled**, which answers each function's `toString()` and details. Never in main
+    or a utility process, which have Node. `requiresTrust` becomes permission bit 1, which the
+    trusted lists of Brave's catalogue carry (`permission_mask`); `world: 'ISOLATED'` scriptlets are
+    skipped. Brave's `dist/resources.json` adds its own 24. Measured: 201 resources; on a YouTube
+    watch page `ytInitialPlayerResponse` had no `adPlacements` or `playerAds`, the video played.
+  - **Requests**: the `netHooks` 'adblock' hook on http, https, ws, wss. `main_frame` is never
+    blocked and resets the tab's counts; requests of extensions, DevTools and the application are
+    left alone; an allowed site (`settings.json` `allow`, matched label by label through a set) is
+    left alone. The source is the frame's own document (`frame.parent` for a frame being loaded),
+    else the initiator, else the tab's site. **The tab's site comes from its `did-navigate`
+    (`tops`)**, not from `webContents.getURL()` on every request. A URL with no `?` is asked the
+    plain yes-or-no first (`debug: false`); only a block or a URL with parameters gets the full
+    answer (the redirect, `$removeparam`'s rewritten address). A `data:` redirect goes through
+    `dataRedirect`.
+  - **Pages**: `preload/adblock.ts`, registered on the tabs' session for http(s) frames, runs in
+    the preload's isolated world (the page sees nothing; a separate `tsconfig.page.json` gives it
+    the DOM). At document start it asks main synchronously (`sendSync`, answered from a per-site
+    cache of 300, cleared when the engine or the lists change) for the site's selectors and
+    inserts them with `webFrame.insertCSS(…, { cssOrigin: 'user' })` — a user stylesheet outranks
+    the page's own `!important`, and it is in before the first paint, so nothing flashes; then the
+    scriptlets with `webFrame.executeJavaScript`, which runs before the page's first script
+    (checked) and is not subject to the page's CSP. Classes and ids are gathered by a
+    MutationObserver and asked for in batches (`Engine_hiddenClassIdSelectors`: the generic list
+    is far too long to insert whole). Procedural filters (`css-selector`, `has-text`, `upward`,
+    `min-text-length`, `matches-attr`, `matches-path`, `xpath`; actions remove, style,
+    remove-attr, remove-class) run on load and after changes, at most four times a second and less
+    where a run costs, never in a background tab. `matches-css*` is not applied.
+  - **Session preloads run in iframes only with `nodeIntegrationInSubFrames: true`** on the tab's
+    WebContents (`tabPreferences`); measured: without it the ad blocker's preload never ran in a
+    frame from another origin. Despite the name no frame gets Node: they stay sandboxed. It also
+    runs the extensions' frame preload in `chrome-extension://` iframes, which is right.
+  - **The shield** (asked for: "an icon to switch the blocker off, and how many elements were
+    removed or blocked"): first in the extensions' bar, in the sidebar's top row and the page's
+    address bar, shown even with no extension installed. Its badge is requests blocked plus
+    elements hidden or removed on the page in front (`1.2k` past a thousand); crossed out while it
+    does nothing there. Its menu: the two counts, "Block on <site>" (reloads the tab: hidden
+    elements and blocked scripts come back only with the page), "Block Ads and Trackers
+    Everywhere", "Update Filter Lists" and when they were updated. **Hidden elements are counted in
+    the page** (`hoverdeck-adblock:hidden`, per frame): the elements matching the inserted
+    selectors, through `:is(…)` in chunks of 200 (per selector when a chunk throws), plus those the
+    procedural filters hit; every 2 s at most, less where counting costs, only on screen. Main
+    sums the frames and tells the windows (`adblock:changed`, at most every 250 ms per tab, and on
+    `did-navigate` so the shield names the new site).
+  - **The checks** serve their own list and resources (`HOVERDECK_ADBLOCK_LISTS`,
+    `HOVERDECK_ADBLOCK_RESOURCES`, honoured only with `HOVERDECK_CHECK=1`), so `check:adblock` needs
+    no network. Element hiding works on an IP host here (the AdBlock extension skips them).
+  - Not built: a settings page for the lists (only the shield's menu), per-site cosmetic
+    "element picker", `matches-css*`, isolated-world scriptlets, and the main frame's own
+    blocking (Brave's "aggressive" mode).
 
 ## Capabilities checked and not used yet
 

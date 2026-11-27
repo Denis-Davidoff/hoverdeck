@@ -4,6 +4,8 @@ import type { VisualizationSnapshot } from '../src/chat/visualizationProtocol';
 import { updateVisualizationViews } from './visualizationViews';
 import type { ArtifactActions } from './artifactViews';
 import { searchField } from './searchField';
+import type { PlanStep } from '../src/chat/richProtocol';
+import { planProgress } from './planState';
 
 export interface RichViewActions extends ArtifactActions {
 	copy(text: string): void;
@@ -117,17 +119,50 @@ function richBody(element: HTMLElement, entry: Extract<ChatEntry, { kind: 'notic
 		parts.push(progress);
 		if (typeof entry.percent === 'number') { parts.push(node('span', `${entry.status === 'done' ? 100 : entry.percent}%`, 'rich-percent')); }
 	} else {
-		parts.push(node('h4', entry.title, 'rich-title'));
-		const steps = node('ol', undefined, 'rich-plan-steps');
-		for (const step of entry.steps) {
-			const item = node('li', undefined, `plan-${step.status}`);
-			if (step.status === 'inProgress') { item.setAttribute('aria-current', 'step'); }
-			item.append(node('span', ({ pending: '○', inProgress: '◉', done: '✓', cancelled: '−' })[step.status], 'rich-step-status'), node('span', step.text), node('small', step.status));
-			steps.append(item);
-		}
-		parts.push(steps);
+		parts.push(planHeader(entry.title, entry.steps), planSteps(entry.steps));
 	}
 	return parts;
+}
+
+/** Each step's mark and the words a screen reader says for it. */
+const stepMarks: Record<PlanStep['status'], { icon: string; label: string }> = {
+	pending: { icon: 'circle-large-outline', label: 'Pending' },
+	inProgress: { icon: 'circle-large-filled', label: 'In progress' },
+	done: { icon: 'pass-filled', label: 'Done' },
+	cancelled: { icon: 'circle-slash', label: 'Cancelled' },
+};
+
+/** A plan's title with "done of total" and a thin bar under it; shared by the card and the pinned plan. */
+export function planHeader(title: string, steps: readonly PlanStep[]): HTMLElement {
+	const { done, total } = planProgress(steps);
+	const header = node('div', undefined, 'plan-header');
+	const icon = glyph('checklist'); icon.classList.add('plan-icon');
+	const count = node('span', `${done}/${total}`, 'plan-count');
+	count.title = `${done} of ${total} steps done`;
+	header.append(icon, node('h4', title, 'rich-title plan-title'), count);
+	const meter = node('div', undefined, 'plan-meter');
+	meter.setAttribute('role', 'progressbar'); meter.setAttribute('aria-valuemin', '0'); meter.setAttribute('aria-valuemax', String(total)); meter.setAttribute('aria-valuenow', String(done));
+	meter.setAttribute('aria-label', title);
+	const fill = node('span'); fill.style.width = `${total ? Math.round(done / total * 100) : 0}%`;
+	meter.append(fill);
+	const wrap = node('div', undefined, 'plan-head');
+	wrap.append(header, meter);
+	return wrap;
+}
+
+/** The steps as a list: a codicon per status, the one being worked on marked as the current step. */
+export function planSteps(steps: readonly PlanStep[]): HTMLElement {
+	const list = node('ol', undefined, 'rich-plan-steps');
+	for (const step of steps) {
+		const item = node('li', undefined, `plan-${step.status}`);
+		if (step.status === 'inProgress') { item.setAttribute('aria-current', 'step'); }
+		const mark = stepMarks[step.status];
+		const icon = glyph(mark.icon); icon.classList.add('rich-step-status'); icon.title = mark.label;
+		const label = node('span', mark.label, 'visually-hidden');
+		item.append(icon, node('span', step.text, 'plan-step-text'), label);
+		list.append(item);
+	}
+	return list;
 }
 
 export function updateResultBlocks(container: HTMLElement, blocks: readonly ResultBlock[], actions: RichViewActions, snapshots: Readonly<Record<string, VisualizationSnapshot>>): void {

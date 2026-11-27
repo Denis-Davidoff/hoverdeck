@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { app, dialog, ipcMain, shell, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { tabProject } from '../../../src/chat/chatProject';
 import { projectColors } from '../../../preview-src/tabProjects';
-import { Channel, type AskOptions, type DirEntry, type DocumentRead, type DocumentSaved, type Encoding, type FileText, type WorkspaceState } from '../shared/api';
+import { Channel, type AskOptions, type DirEntry, type DocumentRead, type DocumentSaved, type Encoding, type FileText, type ProjectHandover, type WorkspaceState } from '../shared/api';
 import { listWorkdir } from '../../../src/chat/workdir';
 import { decode, editLimit, encode, isEncoding } from './documents';
 import { fileUrl, mintToken, retireToken } from './fileProtocol';
@@ -19,11 +19,21 @@ const textLimit = 5 * 1024 * 1024;
 /** Never listed: the version control store and the system's own litter. */
 const hidden = new Set(['.git', '.DS_Store', 'Thumbs.db']);
 
-interface Stored {
-	recent: string[];
-	/** The projects open in the window, in the order of the title bar, and the one in front. */
+/** A window besides the first, and the projects open in it; restored with the application. */
+export interface StoredWindow {
+	key: string;
 	open: string[];
 	active?: string;
+	bounds?: { x: number; y: number; width: number; height: number };
+}
+
+interface Stored {
+	recent: string[];
+	/** The projects open in the first window, in the order of the title bar, and the one in front. */
+	open: string[];
+	active?: string;
+	/** The other windows, each with its projects (a project is open in one window only). */
+	windows?: StoredWindow[];
 	/** Each project's colour slot (`projectColors`), kept so a project keeps its colour. */
 	colors?: Record<string, number>;
 }
@@ -49,11 +59,69 @@ async function readStore(): Promise<Stored> {
 		const open = value.open === undefined ? recent.slice(0, 1) : paths(value.open, openLimit);
 		const active = typeof value.active === 'string' && open.includes(value.active) ? value.active : open[0];
 		const colors = value && typeof (value as { colors?: unknown }).colors === 'object' && !Array.isArray((value as { colors?: unknown }).colors) ? (value as { colors: Record<string, number> }).colors : {};
-		stored = { recent, open, active, colors };
+		const windows = readWindows((value as { windows?: unknown }).windows, paths, new Set(open));
+		stored = { recent, open, active, colors, windows };
 	} catch {
 		stored = { recent: [], open: [] };
 	}
 	return stored;
+}
+
+/** The other windows as stored: well-formed entries only, each folder in one window at most. */
+function readWindows(value: unknown, paths: (list: unknown, limit: number) => string[], taken: Set<string>): StoredWindow[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	const windows: StoredWindow[] = [];
+	const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 100_000;
+	for (const entry of value.slice(0, 20)) {
+		const e = entry as Partial<StoredWindow> | null;
+		if (!e || typeof e.key !== 'string' || !/^[\w-]{1,64}$/.test(e.key) || e.key === mainWindowKey || windows.some((w) => w.key === e.key)) {
+			continue;
+		}
+		const open = paths(e.open, openLimit).filter((folder) => !taken.has(folder));
+		open.forEach((folder) => taken.add(folder));
+		const b = e.bounds;
+		const bounds = b && finite(b.x) && finite(b.y) && finite(b.width) && finite(b.height) && b.width >= 200 && b.height >= 150 ? { x: b.x, y: b.y, width: b.width, height: b.height } : undefined;
+		windows.push({ key: e.key, open, active: typeof e.active === 'string' && open.includes(e.active) ? e.active : open[0], ...(bounds ? { bounds } : {}) });
+	}
+	return windows;
+}
+
+/** The first window's key; the others are random. */
+export const mainWindowKey = 'main';
+
+/** The windows besides the first that were open at the last quit, with folders that still exist. */
+export async function storedWindows(): Promise<StoredWindow[]> {
+	const store = await readStore();
+	const windows: StoredWindow[] = [];
+	for (const w of store.windows ?? []) {
+		const open: string[] = [];
+		for (const folder of w.open) {
+			if (await isDirectory(folder)) {
+				open.push(folder);
+			}
+		}
+		windows.push({ ...w, open, active: w.active && open.includes(w.active) ? w.active : open[0] });
+	}
+	return windows;
+}
+
+/** A window besides the first was closed (not quit): it is not restored. */
+export async function forgetWindow(key: string): Promise<void> {
+	const store = await readStore();
+	store.windows = (store.windows ?? []).filter((w) => w.key !== key);
+	await writeStore();
+}
+
+/** Where a window besides the first stood, for the next start. */
+export async function rememberBounds(key: string, bounds: StoredWindow['bounds']): Promise<void> {
+	const store = await readStore();
+	const entry = store.windows?.find((w) => w.key === key);
+	if (entry && bounds) {
+		entry.bounds = bounds;
+		await writeStore();
+	}
 }
 
 async function writeStore(): Promise<void> {
@@ -123,11 +191,23 @@ export class Workspace {
 	/** Editors with unsaved changes, as the renderer last said: closing the window asks. */
 	dirty = 0;
 
+	/**
+	 * The window that already has `folder` open, if another: a project is open in one window only,
+	 * and opening it elsewhere brings that window forward instead (set by index.ts).
+	 */
+	static holder: ((folder: string, asking: Workspace) => Workspace | undefined) | undefined;
+
 	constructor(
 		private readonly window: BrowserWindow,
 		private readonly isAppFrame: (url: string) => boolean,
 		private readonly onRecentChange: () => void,
+		/** `main` for the first window; the others are restored by it (`StoredWindow`). */
+		readonly key: string = mainWindowKey,
 	) {}
+
+	get browserWindow(): BrowserWindow {
+		return this.window;
+	}
 
 	owns(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
 		const frame = event.senderFrame;
@@ -160,6 +240,9 @@ export class Workspace {
 		return {
 			folder: this.folder,
 			name: this.folder ? basename(this.folder) : undefined,
+			main: this.key === mainWindowKey,
+			key: this.key,
+			handover: !!this.folder && this.handovers.has(this.folder),
 			recent: await recentFolders(),
 			projects: this.projects.map((path, i) => ({ path, name: basename(path), id: ids[i], color: colors[ids[i]] ?? 0 })),
 		};
@@ -167,9 +250,21 @@ export class Workspace {
 
 	/** At start: the projects of the last session, the one in front opened. */
 	async restoreProjects(): Promise<void> {
-		const { open, active } = await openProjects();
-		this.projects = open;
-		await this.open(active);
+		const { open, active } = this.key === mainWindowKey
+			? await openProjects()
+			: (await storedWindows()).find((w) => w.key === this.key) ?? { open: [], active: undefined };
+		this.projects = open.filter((folder) => !Workspace.holder?.(folder, this));
+		await this.open(active && this.projects.includes(active) ? active : this.projects[0]);
+	}
+
+	/** The title bar's chips dragged into another order: the same projects, nothing else. */
+	async reorder(paths: readonly string[]): Promise<void> {
+		if (paths.length !== this.projects.length || new Set(paths).size !== paths.length || !paths.every((p) => this.projects.includes(p))) {
+			return;
+		}
+		this.projects = [...paths];
+		await this.remember();
+		await this.publish();
 	}
 
 	/** Takes a project out of the window; the one in front closed, its neighbour comes forward. */
@@ -192,17 +287,75 @@ export class Workspace {
 	/** The open projects and the one in front, for the next start. */
 	private async remember(): Promise<void> {
 		const store = await readStore();
-		store.open = [...this.projects];
-		store.active = this.folder;
+		if (this.key === mainWindowKey) {
+			store.open = [...this.projects];
+			store.active = this.folder;
+		} else {
+			const windows = store.windows ?? (store.windows = []);
+			const entry = windows.find((w) => w.key === this.key);
+			if (entry) {
+				entry.open = [...this.projects];
+				entry.active = this.folder;
+			} else {
+				windows.push({ key: this.key, open: [...this.projects], active: this.folder });
+			}
+		}
 		await writeStore();
 	}
 
 	/** A project the window may open (the chat brought one of its conversations forward). */
 	addProject(folder: string): void {
+		if (Workspace.holder?.(folder, this)) {
+			return;
+		}
 		if (isAbsolute(folder) && !this.projects.includes(folder) && this.projects.length < openLimit) {
 			this.projects = [...this.projects, folder];
 			void this.publish();
 		}
+	}
+
+	/**
+	 * A project arriving from another window, put at `at` among the chips before it is opened
+	 * (`open` keeps a project already listed where it is). Only an index inside the list counts.
+	 */
+	insertProject(folder: string, at: number): void {
+		if (!isAbsolute(folder) || this.projects.includes(folder) || this.projects.length >= openLimit || Workspace.holder?.(folder, this)) {
+			return;
+		}
+		const index = Math.max(0, Math.min(Math.trunc(at), this.projects.length));
+		this.projects = [...this.projects.slice(0, index), folder, ...this.projects.slice(index)];
+	}
+
+	/** What the window a project came from handed over (`moveProject` in index.ts), until taken. */
+	private readonly handovers = new Map<string, ProjectHandover>();
+
+	handOver(folder: string, handover: ProjectHandover): void {
+		this.handovers.set(folder, handover);
+	}
+
+	takeHandover(folder: string): ProjectHandover | undefined {
+		const handover = this.handovers.get(folder);
+		this.handovers.delete(folder);
+		return handover;
+	}
+
+	/** This window to the front with `folder` in front of it. */
+	async bringForward(folder: string): Promise<void> {
+		if (!this.window.isDestroyed()) {
+			if (this.window.isMinimized()) {
+				this.window.restore();
+			}
+			this.window.show();
+			this.window.focus();
+		}
+		if (folder !== this.folder) {
+			await this.open(folder);
+		}
+	}
+
+	/** The title the window list gives this window: its project in front, or none. */
+	get title(): string {
+		return this.folder ? basename(this.folder) : 'No folder';
 	}
 
 	get projectPaths(): readonly string[] {
@@ -219,6 +372,12 @@ export class Workspace {
 	async open(folder: string | undefined): Promise<string | undefined> {
 		if (folder !== undefined && !(isAbsolute(folder) && (await isDirectory(folder)))) {
 			return 'That folder does not exist any more.';
+		}
+		// Open in another window: that window comes forward with it, this one stays as it is.
+		const holder = folder !== undefined ? Workspace.holder?.(folder, this) : undefined;
+		if (holder && folder !== undefined) {
+			await holder.bringForward(folder);
+			return undefined;
 		}
 		this.unwatch();
 		this.files = undefined;
@@ -637,6 +796,13 @@ export function registerWorkspaceIpc(workspaceFor: (sender: WebContents) => Work
 	ipcMain.handle(Channel.WorkspaceCreateFile, async (event, rel: unknown) => {
 		const workspace = ws(event);
 		return workspace && typeof rel === 'string' && rel.length <= 4096 ? workspace.createFile(rel) : { error: 'Not allowed.' };
+	});
+	ipcMain.handle(Channel.WorkspaceTakeHandover, (event, folder: unknown) => (typeof folder === 'string' ? ws(event)?.takeHandover(folder) : undefined));
+	ipcMain.handle(Channel.WorkspaceReorder, async (event, paths: unknown) => {
+		const workspace = ws(event);
+		if (workspace && Array.isArray(paths) && paths.length <= 50 && paths.every(text)) {
+			await workspace.reorder(paths);
+		}
 	});
 	ipcMain.handle(Channel.WorkspaceCloseProject, async (event, folder: unknown) => {
 		const workspace = ws(event);

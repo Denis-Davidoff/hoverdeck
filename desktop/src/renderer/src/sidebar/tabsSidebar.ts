@@ -12,8 +12,10 @@
 // Rows are kept by key and changed in place, never rebuilt: a page reports its title and
 // its loading state many times a second, and a row rebuilt between a press and its release
 // loses the click.
+import { ExtensionBar } from '../extensionBar';
 import type { DockviewApi, IDockviewPanel } from 'dockview-core';
 import type { BrowserTabState } from '../../../shared/api';
+import type { Candidate } from '../../../shared/launcherSuggest';
 import {
 	addFolder,
 	addSpace,
@@ -35,9 +37,10 @@ import {
 	type SpaceNode,
 	type Zone,
 } from '../../../shared/spaces';
+import { attachAddressSuggest, type AddressSuggest } from '../addressSuggest';
 import { browserPanel } from '../browserPanel';
 import { editorPanelId } from '../editor/editorPanel';
-import { fileIcon } from '../fileIcons';
+import { fileIconElement, fileIconId } from '../fileIcons';
 import { freezeViews, thawViews } from '../freeze';
 import { codicon, type TabParams } from '../iconTab';
 import { keys, openMenu, toggleMenu, type MenuEntry } from '../menu';
@@ -50,6 +53,8 @@ export interface SidebarHost {
 	readonly api: DockviewApi;
 	folder(): string | undefined;
 	newBrowserTab(input?: string): void;
+	/** What the address card suggests while it is edited (addressSuggest.ts). */
+	addressCandidates(): Candidate[];
 	/** A terminal tab in the project's folder (the New Tab row's terminal button). */
 	newTerminal(): void;
 	/** Go to File, to open a file of the project as a tab (the New Tab row's file button). */
@@ -60,9 +65,13 @@ export interface SidebarHost {
 	/** The tab's own actions: closing, splitting, saving. */
 	tabMenu(panelId: string): MenuEntry[];
 	toggleSidebar(): void;
-	/** Whether the sidebar is hidden (only the activity bar shows). */
+	/** Whether the sidebar is hidden. */
 	sidebarHidden(): boolean;
-	showCommands(): void;
+	/**
+	 * A tab no item stands for began to be dragged: answers whether it may be (a chat tab may, onto
+	 * the side chat); the host shows where it can go.
+	 */
+	dragPanel?(panelId: string): boolean;
 }
 
 type Row =
@@ -84,9 +93,9 @@ function hostOf(url: string): string {
 	}
 }
 
-/** A button of the activity bar: a larger icon, the label as its tooltip. */
-function activityButton(icon: string, label: string, extra = ''): HTMLButtonElement {
-	return button(icon, label, `activity-button ${extra}`.trim());
+/** A button of the row above the address: the label as its tooltip. */
+function navButton(icon: string, label: string, extra = ''): HTMLButtonElement {
+	return button(icon, label, `side-button side-nav-button ${extra}`.trim());
 }
 
 function button(icon: string, label: string, className = 'side-button'): HTMLButtonElement {
@@ -117,22 +126,23 @@ export class TabsSidebar {
 	readonly files = document.createElement('div');
 	private readonly tabs = document.createElement('div');
 	/**
-	 * The activity bar left of the sidebar, as VS Code's: which zone the sidebar shows (a click on
-	 * the zone shown hides it), the page's back, forward and reload under them, and at its foot
-	 * the chat and the commands. Placed by main.ts in its own column.
+	 * The row at the sidebar's top, above the address: the page's back, forward and reload on the
+	 * left, which zone the sidebar shows — its tabs or the Explorer — on the right. In both zones.
 	 */
-	readonly activity = document.createElement('nav');
-	private readonly modeTabs = activityButton('layers', 'Tabs', 'activity-zone side-mode');
-	private readonly modeFiles = activityButton('files', `Explorer (${keys('⇧⌘E', 'Ctrl+Shift+E')})`, 'activity-zone side-mode');
+	private readonly nav = document.createElement('nav');
+	private readonly modeTabs = navButton('layers', 'Tabs', 'side-mode');
+	private readonly modeFiles = navButton('files', `Explorer (${keys('⇧⌘E', 'Ctrl+Shift+E')})`, 'side-mode');
 	private readonly tabsBadge = document.createElement('span');
-	private readonly back = activityButton('arrow-left', 'Back', 'activity-nav');
-	private readonly forward = activityButton('arrow-right', 'Forward', 'activity-nav');
-	private readonly reload = activityButton('refresh', 'Reload', 'activity-nav');
+	private readonly back = navButton('arrow-left', 'Back', 'side-nav-page');
+	private readonly forward = navButton('arrow-right', 'Forward', 'side-nav-page');
+	private readonly reload = navButton('refresh', 'Reload', 'side-nav-page');
+	private readonly extensions = new ExtensionBar(3, 'side-extensions', 'side-button side-nav-button');
 	private readonly card = document.createElement('div');
 	private readonly cardText = document.createElement('div');
 	private readonly cardHost = document.createElement('div');
 	private readonly cardSub = document.createElement('div');
 	private readonly cardInput = document.createElement('input');
+	private cardSuggest: AddressSuggest | undefined;
 	private readonly cardZoom = document.createElement('button');
 	private readonly cardCopy = button('link', 'Copy address', 'side-button side-card-button');
 	private readonly cardMore = button('ellipsis', 'More actions', 'side-button side-card-button');
@@ -168,20 +178,21 @@ export class TabsSidebar {
 		private readonly host: SidebarHost,
 	) {
 		this.element.className = 'side';
-		this.activity.className = 'activity';
-		this.activity.setAttribute('aria-label', 'Sidebar');
-		this.tabsBadge.className = 'activity-badge';
+		this.nav.className = 'side-nav';
+		this.nav.setAttribute('aria-label', 'Page and sidebar');
+		this.tabsBadge.className = 'side-nav-badge';
 		this.tabsBadge.hidden = true;
 		this.modeTabs.append(this.tabsBadge);
-		this.modeTabs.addEventListener('click', () => this.zone('tabs'));
-		this.modeFiles.addEventListener('click', () => this.zone('files'));
-		const rule = document.createElement('div');
-		rule.className = 'activity-rule';
+		this.modeTabs.addEventListener('click', () => this.setMode('tabs'));
+		this.modeFiles.addEventListener('click', () => this.setMode('files'));
 		const grow = document.createElement('div');
 		grow.className = 'side-grow';
-		const commands = activityButton('gear', `Commands (${keys('⇧⌘P', 'Ctrl+Shift+P')})`);
-		commands.addEventListener('click', () => host.showCommands());
-		this.activity.append(this.modeTabs, this.modeFiles, rule, this.back, this.forward, this.reload, grow, commands);
+		const modes = document.createElement('div');
+		modes.className = 'side-nav-modes';
+		modes.setAttribute('role', 'group');
+		modes.setAttribute('aria-label', 'Sidebar shows');
+		modes.append(this.modeTabs, this.modeFiles);
+		this.nav.append(this.back, this.forward, this.reload, grow, this.extensions.element, modes);
 		this.back.addEventListener('click', () => this.withBrowser((id) => window.hoverdeck.browser.back(id)));
 		this.forward.addEventListener('click', () => this.withBrowser((id) => window.hoverdeck.browser.forward(id)));
 		this.reload.addEventListener('click', () => this.withBrowser((id, state) => (state?.loading ? window.hoverdeck.browser.stop(id) : window.hoverdeck.browser.reload(id))));
@@ -259,7 +270,7 @@ export class TabsSidebar {
 		this.tabs.className = 'side-tabs';
 		this.tabs.append(this.card, this.cardHint, this.favs, this.scroll);
 		this.files.className = 'side-files';
-		this.element.append(this.tabs, this.files);
+		this.element.append(this.nav, this.tabs, this.files);
 
 		this.installEvents();
 		this.installDnd();
@@ -530,19 +541,6 @@ export class TabsSidebar {
 		}
 	}
 
-	/** A zone's icon pressed: the zone shown hides the sidebar, any other is shown. */
-	private zone(mode: SidebarMode): void {
-		const hidden = this.host.sidebarHidden();
-		if (!hidden && this.mode === mode) {
-			this.host.toggleSidebar();
-			return;
-		}
-		if (hidden) {
-			this.host.toggleSidebar();
-		}
-		this.setMode(mode);
-	}
-
 	setMode(mode: SidebarMode): void {
 		this.mode = mode;
 		document.body.classList.toggle('side-mode-files', mode === 'files');
@@ -606,6 +604,7 @@ export class TabsSidebar {
 		this.back.disabled = !state?.canGoBack;
 		this.forward.disabled = !state?.canGoForward;
 		this.reload.disabled = !browser;
+		this.extensions.setTab(browser?.id);
 		const loading = !!state?.loading;
 		this.reload.replaceChildren(codicon(loading ? 'close' : 'refresh'));
 		this.reload.title = loading ? 'Stop' : 'Reload';
@@ -677,7 +676,7 @@ export class TabsSidebar {
 		const [chev, iconSlot, title, home, , close] = [...element.children] as HTMLElement[];
 		const depth = row.kind === 'panel' ? 0 : row.depth;
 		element.style.setProperty('--depth', String(depth));
-		element.draggable = row.kind !== 'panel';
+		element.draggable = row.kind !== 'panel' || row.panelId.startsWith('chat-tab-');
 		element.classList.toggle('folder', row.kind === 'folder');
 		if (row.kind === 'folder') {
 			element.dataset.id = row.node.id;
@@ -746,8 +745,13 @@ export class TabsSidebar {
 	private paintIcon(slot: HTMLElement, item: SpaceItem, panelId: string | undefined): void {
 		const params = ((panelId ? this.host.api.getPanel(panelId)?.params : undefined) ?? {}) as TabParams;
 		if (item.kind === 'file') {
-			const { icon, tint } = fileIcon(item.target.slice(item.target.lastIndexOf('/') + 1), 'file');
-			this.paintCodicon(slot, icon, params.busy, tint);
+			const id = fileIconId(item.target.slice(item.target.lastIndexOf('/') + 1), 'file');
+			if (params.busy) {
+				this.paintCodicon(slot, 'file', true);
+			} else if (slot.dataset.shown !== `file-icon:${id}`) {
+				slot.replaceChildren(fileIconElement(id));
+				slot.dataset.shown = `file-icon:${id}`;
+			}
 			return;
 		}
 		if (item.kind === 'terminal') {
@@ -835,6 +839,20 @@ export class TabsSidebar {
 			}
 		});
 		this.cardInput.addEventListener('blur', () => this.stopEditing(false));
+		this.cardSuggest = attachAddressSuggest(this.cardInput, this.card, {
+			candidates: () => this.host.addressCandidates(),
+			choose: (candidate) => {
+				const panel = candidate.kind === 'tab' && candidate.id ? this.host.api.getPanel(candidate.id) : undefined;
+				if (panel) {
+					this.stopEditing(false);
+					panel.api.setActive();
+					window.hoverdeck.browser.focus(panel.id);
+				} else {
+					this.cardInput.value = candidate.url;
+					void this.go(candidate.url);
+				}
+			},
+		});
 	}
 
 	/**
@@ -861,6 +879,7 @@ export class TabsSidebar {
 			return;
 		}
 		this.editing = false;
+		this.cardSuggest?.close();
 		this.card.classList.remove('editing');
 		this.cardText.hidden = false;
 		this.cardInput.hidden = true;
@@ -1298,6 +1317,12 @@ export class TabsSidebar {
 	private installDnd(): void {
 		this.tabs.addEventListener('dragstart', (event) => {
 			const hit = this.rowAt(event.target);
+			if (hit?.row.kind === 'panel' && event.dataTransfer && this.host.dragPanel?.(hit.row.panelId)) {
+				// A chat tab, back to the side chat: the host's drop zone takes it, not this list.
+				event.dataTransfer.effectAllowed = 'move';
+				event.dataTransfer.setData('application/x-hoverdeck-chat-panel', hit.row.panelId);
+				return;
+			}
 			if (!hit || hit.row.kind === 'panel' || !event.dataTransfer) {
 				event.preventDefault();
 				return;

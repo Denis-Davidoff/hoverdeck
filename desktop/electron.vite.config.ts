@@ -7,7 +7,7 @@ export default defineConfig({
 		// as they are; their `vscode` is the shim (src/main/chat/vscode.ts).
 		resolve: { alias: { vscode: resolve(__dirname, 'src/main/chat/vscode.ts') } },
 		build: {
-			rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts') } },
+			rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts'), adblockBuilder: resolve(__dirname, 'src/main/adblockBuilder.ts') } },
 		},
 	},
 	preload: {
@@ -16,7 +16,7 @@ export default defineConfig({
 			// CommonJS file with nothing external.
 			externalizeDeps: false,
 			rollupOptions: {
-				input: { index: resolve(__dirname, 'src/preload/index.ts'), mini: resolve(__dirname, 'src/preload/mini.ts') },
+				input: { index: resolve(__dirname, 'src/preload/index.ts'), mini: resolve(__dirname, 'src/preload/mini.ts'), extension: resolve(__dirname, 'src/preload/extension.ts'), adblock: resolve(__dirname, 'src/preload/adblock.ts'), swipe: resolve(__dirname, 'src/preload/swipe.ts') },
 				output: { format: 'cjs', entryFileNames: '[name].cjs' },
 			},
 		},

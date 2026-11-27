@@ -6,7 +6,7 @@
 //
 // What the desktop application does for a call (open a file, a browser tab, a question) is
 // the `ShimHost`, set once by `chat/host.ts` before the chat module runs.
-import { app, clipboard, dialog, shell, BrowserWindow } from 'electron';
+import { app, clipboard, dialog, nativeTheme, shell, BrowserWindow } from 'electron';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { copyFile, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, sep } from 'node:path';
@@ -24,10 +24,15 @@ export interface ShimHost {
 	notify(level: 'info' | 'warning' | 'error', message: string, items: readonly string[]): Promise<string | undefined>;
 	/** A line that goes by on its own. */
 	status(text: string): void;
-	/** A browser tab of this application, at an address or empty. */
-	openBrowser(url?: string): void;
+	/**
+	 * A browser tab of this application, at an address or empty; with `mini`, a link the chat
+	 * opens (a click in a reply), in a mini window instead.
+	 */
+	openBrowser(url?: string, mini?: boolean): void;
 	/** A file of the open folder, in an editor tab; `false` if it is not one. */
 	openFile(path: string): boolean;
+	/** A chat tab of the workbench (`createWebviewPanel`): what the provider holds as its panel. */
+	createPanel(title: string): unknown;
 	/** A file or folder in the system's file manager. */
 	reveal(path: string): void;
 	/** Read-only text in a tab; with `before`, the two compared. `name` is a file name to guess the language from. */
@@ -420,8 +425,17 @@ function userSettings(): Record<string, unknown> {
 	return settings;
 }
 
+/** Defaults the desktop sets for settings the extension's manifest does not declare (`workbench.iconTheme`). */
+const standInDefaults = new Map<string, unknown>();
+export function setStandInDefault(name: string, value: unknown): void {
+	standInDefaults.set(name, value);
+}
+
 let defaults: Map<string, unknown> | undefined;
 function defaultOf(key: string): unknown {
+	if (standInDefaults.has(key)) {
+		return standInDefaults.get(key);
+	}
 	if (!defaults) {
 		defaults = new Map();
 		const configuration = manifest().contributes?.configuration;
@@ -904,11 +918,20 @@ async function showInputBox(options?: {
 	}
 }
 
+const colorThemeEmitter = new EventEmitter<{ kind: number }>();
+/** Tells the chat the system's appearance changed (`fileIconTheme.ts` listens to `nativeTheme`). */
+export function colorThemeChanged(): void {
+	colorThemeEmitter.fire(window.activeColorTheme);
+}
+
 export const window = {
 	get state() {
 		return { focused: !!host?.window()?.isFocused(), active: !!host?.window()?.isFocused() };
 	},
-	activeColorTheme: { kind: ColorThemeKind.Dark },
+	/** The system's appearance, which the chat's page follows (`prefers-color-scheme`). */
+	get activeColorTheme() {
+		return { kind: nativeTheme.shouldUseDarkColors ? ColorThemeKind.Dark : ColorThemeKind.Light };
+	},
 	get activeTextEditor(): unknown {
 		return activeEditor();
 	},
@@ -923,7 +946,7 @@ export const window = {
 		close: async () => true,
 	},
 	onDidChangeWindowState: never,
-	onDidChangeActiveColorTheme: never,
+	onDidChangeActiveColorTheme: colorThemeEmitter.event,
 	onDidChangeActiveTextEditor: activeEditorEmitter.event,
 	onDidChangeVisibleTextEditors: visibleEditorsEmitter.event,
 	onDidChangeTextEditorSelection: selectionEmitter.event,
@@ -1006,8 +1029,13 @@ export const window = {
 	createTerminal: () => {
 		throw new Error('VS Code terminals are not available in HoverDeck desktop; use the chat\'s own terminal tabs.');
 	},
-	createWebviewPanel: () => {
-		throw new Error('Chat windows are not available in HoverDeck desktop yet.');
+	// The chat's own panels only ("Move to a new tab"): a tab of the workbench with its page.
+	createWebviewPanel: (_viewType: string, title: string) => {
+		const panel = host?.createPanel(title);
+		if (!panel) {
+			throw new Error('A chat tab cannot be opened: no window.');
+		}
+		return panel;
 	},
 	registerWebviewViewProvider: () => new Disposable(() => {}),
 	registerWebviewPanelSerializer: () => new Disposable(() => {}),
@@ -1043,7 +1071,7 @@ const builtIn = new Map<string, (...args: unknown[]) => unknown>([
 	['vscode.open', (target) => {
 		const uri = target instanceof URI ? target : undefined;
 		if (uri && (uri.scheme === 'http' || uri.scheme === 'https')) {
-			host?.openBrowser(uri.toString(true));
+			host?.openBrowser(uri.toString(true), true);
 		} else {
 			const path = pathOf(target);
 			if (path && !host?.openFile(path)) {
@@ -1071,7 +1099,11 @@ const builtIn = new Map<string, (...args: unknown[]) => unknown>([
 		const [before, after] = await Promise.all([textOf(left), textOf(right)]);
 		host?.openText(typeof title === 'string' && title ? title : baseName(right), baseName(right), after, before);
 	}],
-	['hoverdeck.show', (url) => host?.openBrowser(typeof url === 'string' ? url : url instanceof URI ? url.toString(true) : undefined)],
+	// A link clicked in the chat comes here: with an address it is a mini window.
+	['hoverdeck.show', (url) => {
+		const address = typeof url === 'string' ? url : url instanceof URI ? url.toString(true) : undefined;
+		host?.openBrowser(address, !!address);
+	}],
 	['hoverdeck.newTab', () => host?.openBrowser()],
 	['workbench.action.browser.open', (url) => host?.openBrowser(typeof url === 'string' ? url : undefined)],
 ]);
