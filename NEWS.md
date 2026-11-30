@@ -32,6 +32,11 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.0.12 — 2026-11-30
+
+- **Commit, then push** — the Git window stays open after Commit and Commit & Push, showing the commit's progress and then the next step: Push, Publish branch or Create PR.
+- **Badges and the caret** — with many attachment badges in the message box, the text no longer drifts away from the caret.
+
 ## 1.0.11 — 2026-11-27
 
 - **The plan in view** — the agent's plan card shows its progress, and while the card is scrolled away the plan stays pinned above the message box; Gemini CLI and OpenCode plans now show as well.
