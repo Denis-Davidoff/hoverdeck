@@ -1,5 +1,9 @@
 # Changelog
 
+**1.0.12** — The Git window stays open after Commit and Commit & Push: it shows the commit's progress, then offers the next step — Push, Publish branch or Create PR. Fixed: with many attachment badges in the message box, the text drifted away from the caret (the last letter of a word could stand to the right of it).
+
+**Chrome plugin 1.0.12** — The Git window stays open after Commit and Commit & Push: it shows the commit's progress, then offers the next step — Push, Publish branch or Create PR. Fixed: with many attachment badges in the message box, the text drifted away from the caret (the last letter of a word could stand to the right of it).
+
 **1.0.11** — The agent's plan card shows its progress and stays pinned above the message box while the card is scrolled away; Gemini CLI and OpenCode plans show too. Terminal tabs can be dragged onto another chat window or tab and keep running. In the Files tab, file icons stay when "File icons in chat" is off, and folders keep a picture theme's icon in the Tiles view.
 
 **Chrome plugin 1.0.11** — The agent's plan card shows its progress and stays pinned above the message box while the card is scrolled away; Gemini CLI and OpenCode plans show too. Terminal tabs can be dragged onto another chat window or tab and keep running. In the Files tab, file icons stay when "File icons in chat" is off, and folders keep a picture theme's icon in the Tiles view.
