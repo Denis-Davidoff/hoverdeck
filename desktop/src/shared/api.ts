@@ -547,6 +547,14 @@ export interface HoverDeckApi {
 	onCommand(listener: (command: AppCommand) => void): () => void;
 	/** The workbench listens: tabs main hands over from now on are not lost (`app:ready`). */
 	ready(): void;
+	/**
+	 * The keyboard to the application's own page, taken from a browser tab's view that holds it:
+	 * a DOM `focus()` alone leaves the keys going to that page (macOS gives them to whichever
+	 * WebContents has the OS focus). Called before a field of ours is focused.
+	 */
+	takeKeyboard(): void;
+	/** Back to the page `takeKeyboard` took the keyboard from, if any: an overlay closed with nothing done. */
+	returnKeyboard(): void;
 	readonly fullScreen: FullScreenApi;
 	readonly metrics: MetricsApi;
 	readonly extensions: ExtensionsApi;
@@ -733,6 +741,8 @@ export const Channel = {
 	MiniAction: 'mini:action',
 	MiniFocusAddress: 'mini:focus-address',
 	Ready: 'app:ready',
+	TakeKeyboard: 'app:take-keyboard',
+	ReturnKeyboard: 'app:return-keyboard',
 	// The window in full screen (fullScreen.ts).
 	FullScreen: 'window:fullScreen',
 	FullScreenGet: 'window:isFullScreen',

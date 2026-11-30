@@ -2,7 +2,15 @@
 // VS Code. A leading ">" asks for commands, anything else for the open folder's files. It is
 // an overlay (overlays.ts): a page it covers is shown as a picture while it is open.
 import { codicon } from './iconTab';
-import { fileIconElement, fileIconId } from './fileIcons';
+import { fileIconId } from './fileIcons';
+import { suggestIcon } from './suggestIcon';
+import { quickPickLabel } from '../../shared/quickPickLabel';
+
+/** A QuickPick label's words, without its `$(icon)`s: what a search matches. */
+function labelText(label: string): string {
+	return quickPickLabel(label).parts.filter((part): part is string => typeof part === 'string').join('').trim();
+}
+import { focusField, rememberKeyboard } from './keyboard';
 import { trackOverlay } from './overlays';
 import type { ChatAnswer, ChatQuestion } from '../../shared/api';
 
@@ -57,7 +65,7 @@ export function showPalette(prefix: '' | '>'): void {
 		return;
 	}
 	const src = source;
-	const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	const restore = rememberKeyboard();
 	const box = document.createElement('div');
 	box.className = 'palette';
 	box.setAttribute('role', 'dialog');
@@ -91,10 +99,7 @@ export function showPalette(prefix: '' | '>'): void {
 			row.setAttribute('role', 'option');
 			row.setAttribute('aria-selected', String(index === active));
 			row.classList.toggle('active', index === active);
-			const glyph = item.file ? fileIconElement(item.file) : codicon(item.icon, 'file-icon');
-			if (item.tint && !item.file) {
-				glyph.dataset.tint = item.tint;
-			}
+			const glyph = suggestIcon(item.file ? { file: item.file } : { codicon: item.icon, tint: item.tint });
 			const label = document.createElement('span');
 			label.className = 'palette-label';
 			label.textContent = item.label;
@@ -269,13 +274,13 @@ export function showPalette(prefix: '' | '>'): void {
 		document.removeEventListener('pointerdown', outside, true);
 		box.remove();
 		if (restoreFocus) {
-			restore?.focus();
+			restore();
 		}
 	}
 
 	open = { close, input };
 	input.value = prefix;
-	input.focus();
+	focusField(input);
 	update();
 }
 
@@ -368,7 +373,7 @@ export function askQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 	open?.close(false);
 	return new Promise((resolve) => {
-		const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		const restore = rememberKeyboard();
 		const box = document.createElement('div');
 		box.className = 'palette palette-question';
 		box.setAttribute('role', 'dialog');
@@ -397,6 +402,7 @@ function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 		const checked = new Set(all.flatMap((item, index) => item.picked && !item.separator ? [index] : []));
 		let shown: number[] = [];
 		let active = 0;
+		const withIcons = all.some((item) => !item.separator && quickPickLabel(item.label).icon);
 
 		const render = (): void => {
 			list.replaceChildren(...shown.map((index, position) => {
@@ -411,12 +417,18 @@ function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 				row.setAttribute('role', 'option');
 				row.setAttribute('aria-selected', String(position === active));
 				row.classList.toggle('active', position === active);
+				const parsed = quickPickLabel(item.label);
 				if (question.many) {
-					row.append(codicon(checked.has(index) ? 'check' : 'blank', 'file-icon'));
+					row.append(suggestIcon({ codicon: checked.has(index) ? 'check' : 'blank' }));
+				}
+				// The item's own icon, or an empty slot when another item has one: every row's text
+				// starts at one place.
+				if (withIcons) {
+					row.append(suggestIcon(parsed.icon ? { codicon: parsed.icon } : undefined));
 				}
 				const label = document.createElement('span');
 				label.className = 'palette-label';
-				label.textContent = item.label;
+				label.append(...parsed.parts.map((part) => typeof part === 'string' ? part : codicon(part.codicon, 'palette-inline-icon')));
 				row.append(label);
 				const more = [item.description, item.detail].filter(Boolean).join(' — ');
 				if (more) {
@@ -464,7 +476,7 @@ function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 			const query = input.value.trim().toLowerCase();
 			shown = all.flatMap((item, index) => item.separator
 				? (query ? [] : [index])
-				: rank(`${item.label} ${item.description ?? ''}`.toLowerCase(), query) !== undefined ? [index] : []);
+				: rank(`${labelText(item.label)} ${item.description ?? ''}`.toLowerCase(), query) !== undefined ? [index] : []);
 			active = choosable(0, 1);
 			note.textContent = shown.length ? (question.many ? 'Space or a click chooses; Enter confirms.' : '') : 'Nothing matches.';
 			render();
@@ -492,7 +504,7 @@ function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 			untrack();
 			document.removeEventListener('pointerdown', outside, true);
 			box.remove();
-			restore?.focus();
+			restore();
 			resolve(answer);
 		};
 
@@ -540,8 +552,7 @@ function drawQuestion(question: ChatQuestion): Promise<ChatAnswer> {
 		};
 		document.addEventListener('pointerdown', outside, true);
 		const untrack = trackOverlay(box, () => done(undefined));
-		input.focus();
-		input.select();
+		focusField(input, true);
 		update();
 	});
 }

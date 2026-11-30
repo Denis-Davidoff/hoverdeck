@@ -1,8 +1,10 @@
-import { app, BrowserWindow, ipcMain, net, protocol, screen, type WebContents } from 'electron';
+import { app, BrowserWindow, ipcMain, net, protocol, screen, webContents, type WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { startAdBlocker } from './adblock';
+import { startDiagnosticsLog } from './diagnosticsLog';
+import { watchAppWindow } from './windowWatch';
 import { startSwipeNavigation } from './swipeNavigation';
 import { BrowserTabs, tabsSession, registerBrowserIpc, type MovingTab } from './browserTabs';
 import { createExtensions, registerExtensionsIpc } from './extensions';
@@ -208,6 +210,40 @@ function createWindow(options: WindowOptions = {}): BrowserWindow {
 			tabs.setRendererReady(true);
 		}
 	});
+	// A field of the workbench is being focused: the keys must stop going to a page's view. The
+	// page it took them from gets them back if the field's overlay closes with nothing done.
+	let keyboardFrom: Electron.WebContents | undefined;
+	contents.ipc.on(Channel.TakeKeyboard, (event) => {
+		if (!event.senderFrame || event.senderFrame.parent !== null || !isAppUrl(event.senderFrame.url, devServer)) {
+			return;
+		}
+		const focused = webContents.getFocusedWebContents();
+		keyboardFrom = focused && focused !== contents && tabs.ownsShown(focused) ? focused : undefined;
+		if (!contents.isFocused()) {
+			contents.focus();
+		}
+	});
+	contents.ipc.on(Channel.ReturnKeyboard, (event) => {
+		const from = keyboardFrom;
+		keyboardFrom = undefined;
+		if (!event.senderFrame || event.senderFrame.parent !== null || !isAppUrl(event.senderFrame.url, devServer)) {
+			return;
+		}
+		// The overlay that closed still hides the page for a frame or two, and a hidden view that
+		// takes the keyboard gives it back at once (`giveFocusBack`): wait until it is shown.
+		const started = Date.now();
+		const give = (): void => {
+			if (!from || from.isDestroyed() || !tabs.ownsShown(from) || !contents.isFocused() || keyboardFrom) {
+				return;
+			}
+			if (tabs.isShownNow(from)) {
+				from.focus();
+			} else if (Date.now() - started < 1000) {
+				setTimeout(give, 30);
+			}
+		};
+		give();
+	});
 	const shells = new Terminals(window, (url) => isAppUrl(url, devServer));
 	const workspace = new Workspace(window, (url) => isAppUrl(url, devServer), () => void refreshMenu(), key);
 	workspaces.set(contents, workspace);
@@ -221,6 +257,8 @@ function createWindow(options: WindowOptions = {}): BrowserWindow {
 		}
 	});
 	contents.on('render-process-gone', () => shells.closeAll());
+	// A renderer that goes is replaced (the window reloads), one that hangs is asked about.
+	watchAppWindow(window, () => quitting);
 	if (key !== mainWindowKey) {
 		// Where it stood, for the next start; closed rather than quit, it is not restored, and its
 		// conversations go to the first window's chat rather than stop.
@@ -486,6 +524,7 @@ app.on('second-instance', (_event, argv) => {
 });
 
 app.whenReady().then(async () => {
+	startDiagnosticsLog();
 	applyDockIcon();
 	hardenWebContents(devServer);
 	await refreshMenu();

@@ -12,6 +12,7 @@
 // Rows are kept by key and changed in place, never rebuilt: a page reports its title and
 // its loading state many times a second, and a row rebuilt between a press and its release
 // loses the click.
+import { focusField } from '../keyboard';
 import { ExtensionBar } from '../extensionBar';
 import type { DockviewApi, IDockviewPanel } from 'dockview-core';
 import type { BrowserTabState } from '../../../shared/api';
@@ -869,8 +870,7 @@ export class TabsSidebar {
 		this.cardInput.hidden = false;
 		const url = browser?.state?.url;
 		this.cardInput.value = url && url !== 'about:blank' ? url : '';
-		this.cardInput.focus();
-		this.cardInput.select();
+		focusField(this.cardInput, true);
 		return true;
 	}
 

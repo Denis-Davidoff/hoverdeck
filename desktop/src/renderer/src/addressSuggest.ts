@@ -6,7 +6,7 @@
 //
 // The list is drawn in this document; where it covers a page it is an overlay (overlays.ts), so
 // that page is a picture while it is open.
-import { codicon } from './iconTab';
+import { suggestIcon } from './suggestIcon';
 import { trackOverlay } from './overlays';
 import { inlineCompletion, rankSuggestions, type Candidate } from '../../shared/launcherSuggest';
 
@@ -67,15 +67,7 @@ export function attachAddressSuggest(input: HTMLInputElement, anchor: HTMLElemen
 			element.setAttribute('role', 'option');
 			element.setAttribute('aria-selected', String(index === active));
 			element.classList.toggle('active', index === active);
-			if (candidate.favicon) {
-				const img = document.createElement('img');
-				img.className = 'address-suggest-favicon';
-				img.src = candidate.favicon;
-				img.alt = '';
-				element.append(img);
-			} else {
-				element.append(codicon(candidate.kind === 'tab' ? 'browser' : candidate.kind === 'bookmark' ? 'bookmark' : 'history', 'address-suggest-icon'));
-			}
+			element.append(suggestIcon({ favicon: candidate.favicon, codicon: candidate.kind === 'tab' ? 'browser' : candidate.kind === 'bookmark' ? 'bookmark' : 'history' }));
 			const text = document.createElement('span');
 			text.className = 'address-suggest-text';
 			const label = document.createElement('span');

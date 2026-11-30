@@ -20,7 +20,7 @@ npm run smoke      start the built app, print renderer logs and tab titles, save
 npm run bundle:dev build, then dist/HoverDeck Dev.app (macOS): a bundle that can be the default browser
 npm run package:mac build, then dist/HoverDeck-Studio.app and dist/HoverDeck-Studio-<version>-<arch>.dmg: self-contained, signed ad hoc
 npm run check:browser   scripted checks of browser tabs against a loopback test server
-npm run check:extras    permissions, other-application links, find, zoom, downloads, hangs, crashes
+npm run check:extras    permissions, other-application links, find, zoom, downloads, hangs, crashes, the window's own renderer going
 npm run check:devtools  DevTools docked in a tab: opening, geometry, the splitter, docking right, closing
 npm run check:overlays  menus and notifications over pages: what is covered, keyboard, split groups
 npm run check:terminal  a real shell in a tab: typing, size, a flood, paste cleaning, copy, links, exit, close
@@ -116,6 +116,24 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   focus go to that page's WebContents, never to the application renderer; the application
   menu sees them first. The renderer decides which panel a command acts on. `editMenu` is
   what makes Cmd+C / Cmd+V work in the address bar on macOS.
+- **A field of ours takes the keyboard from the page before it is focused** (`renderer/src/keyboard.ts`,
+  `app:take-keyboard`). Reported: "⌘T does not always put the focus in the field". A DOM `focus()`
+  in the workbench moves the caret and nothing else while a page's view has the OS focus — and
+  worse, the New Tab box is an overlay, so the page under it is hidden and loses the keyboard
+  with nothing taking it: measured, `getFocusedWebContents()` answered nothing at all, and every
+  key went nowhere. `focusField` asks main to focus the window's own WebContents first; the New
+  Tab box, the palette and the chat's questions (`askQuestion`), the address bar and card (⌘L) and
+  Find use it, and `runCommand` takes the keyboard for New Terminal, Clear Terminal, the Explorer
+  and an editor's Find. **An overlay closed with nothing done gives it back** (`rememberKeyboard`,
+  `app:return-keyboard`): main remembers the page it took the keyboard from and focuses it again
+  once its view is shown — the overlay hides the page for a frame or two after it closes, and a
+  hidden view that takes the keyboard hands it straight back (`giveFocusBack`). Main decides, not
+  the renderer: `document.hasFocus()` lagged the change in a check and read "the workbench had it".
+  So ⌘T then Escape leaves the keys with the page, as in Chrome. A mini window's ⌘L focuses its
+  bar's WebContents in main before telling it (`miniCommand`). `check:sidebar` gives a page the
+  keyboard and checks ⌘T, Escape, ⌘L and ⌘P by `getFocusedWebContents()`; it brings the window to
+  the front before each step (another application can take the foreground mid-run, and then
+  nothing is focused at all), and says it skipped them when the window cannot get the focus.
 - **The renderer owns the layout, main owns the pages.** Each browser panel measures its
   `.browser-stage` once per frame after a ResizeObserver, visibility or dockview layout
   change, and sends the rectangle only when it moved; `null` hides the view (a tab behind
@@ -124,29 +142,30 @@ view over the window, outside the renderer's own picture. Capture the page's tar
 - **While a tab or group is dragged, every view is frozen**: main captures each visible page,
   hides the views, and the panels show the pictures. Drag events over a native view go to the
   page, so dockview's drop targets would never see them. `dragend` / `drop` thaw.
-- **The user agent drops `Electron/…` and the application's token, except on Google's
-  sign-in pages, where it must keep them.** Some sites refuse "Electron". Google does the
-  opposite: it refuses a browser that *claims* Chrome while its engine is plainly not Google
-  Chrome (client hints list only `Chromium`, `window.chrome` is empty). Measured on live
-  Google (2026-11-24):
-  - the cleaned agent went to `/v3/signin/rejected` ("This browser or app may not be secure"),
-    4 out of 4;
-  - Electron's own agent went on to Google's `WebLiteSignIn` flow, 5 out of 5. That includes a
-    real account reaching its passkey step.
+- **The user agent is Electron's own, `Electron/…` included, on every site** (`tabSession` sets
+  none). It used to drop `Electron/…` and the application's token everywhere but Google's sign-in
+  ("some sites refuse Electron" — no such site was ever named or measured). That cleaned agent
+  *claims* Chrome while the engine is plainly not Google Chrome (client hints list only
+  `Chromium`, `window.chrome` is empty), and bot checks refuse exactly that mismatch:
+  - **Google sign-in** (live, 2026-11-24): the cleaned agent went to `/v3/signin/rejected`
+    ("This browser or app may not be secure") 4 out of 4; Electron's own agent went on to
+    `WebLiteSignIn` 5 out of 5, a real account reaching its passkey step.
+  - **Cloudflare's challenge** (Turnstile, rutracker.org's "Один момент…", 2026-11-27, a bare
+    Electron 45 window and a fresh session each): Electron's own agent passed, without a click or
+    with the user's one, in every run; the cleaned agent stayed on the challenge for 45 s, the
+    checkbox ticked or not. VS Code's built-in browser, whose agent names Electron too, passes.
+    The swipe preload's `Event.prototype.preventDefault` Proxy (whose `toString` reads
+    `function () { [native code] }`, without the name) was tested beside it and changed nothing.
 
-  A spoofed Google Chrome agent with Chrome's client hints is refused too, and a Firefox agent
-  only sometimes passes (Orca, stablyai/orca#36519). **Do not "fix" this by spoofing harder.**
-  `isSignInPage` (`accounts.google.com`, `accounts.youtube.com`) gets the honest agent in two
-  places, so the two always agree:
-  - the request headers, through `onBeforeSendHeaders` on the tab session — this covers the
-    first navigation and the page's own fetches;
-  - the tab's `navigator.userAgent`, set at `did-start-navigation`.
-
-  A Google sign-in frame inside another site's page gets the header only. Re-measure with
-  `node scripts/probe-google-signin.mjs`. It uses live Google and an invented address unless
-  `EMAIL` is set, never types a password, and is not part of `npm run check`.
+  A spoofed Google Chrome agent with Chrome's client hints is refused by Google too, and a Firefox
+  agent only sometimes passes (Orca, stablyai/orca#36519). **Do not "fix" this by spoofing
+  harder, and do not bring the cleaned agent back** without naming the site that refuses
+  Electron and measuring the two checks above against it. Re-measure Google with
+  `node scripts/probe-google-signin.mjs` (live Google, an invented address unless `EMAIL` is
+  set, never types a password, not part of `npm run check`).
   **`session.setUserAgent` does not reach a WebContents already created**: an existing tab
-  keeps its agent until `webContents.setUserAgent`.
+  keeps its agent until `webContents.setUserAgent`. And a `cf_clearance` cookie is bound to the
+  agent that earned it: changing the agent sends a site back to its challenge.
 - **dockview activates a tab on `pointerdown`, not `click`.** A scripted `.click()` on a tab
   does nothing; the checks send real mouse events (`Input.dispatchMouseEvent`).
 - **A single word in the address bar is a search** (`address.ts`): `normalizeAddress` from the
@@ -182,6 +201,31 @@ view over the window, outside the renderer's own picture. Capture the page's tar
 - **"Reload" on a hung page ends its renderer first and reloads once it has gone**
   (`restarting`). A page stuck in a script cannot reload itself, and a `reload()` sent right
   after `forcefullyCrashRenderer()` lands on the dying renderer and is lost.
+- **The application window's own renderer going reloads the window** (`main/windowWatch.ts`,
+  the budget a leaf, `crashBudget.ts`, under test). Reported: after hours idle or a night asleep
+  the window was found frozen on its last picture — no click, no scroll, no relayout on a resize —
+  while a link opened meanwhile played its sound and showed nowhere. Measured on the running
+  HoverDeck-Studio (2026-11-28): the main, GPU, network, audio and video-capture processes alive,
+  **not one renderer**; the workbench's had gone and `render-process-gone` only closed the
+  window's shells, so nothing drew and nothing laid the pages out (the renderer places every view:
+  a new page got no bounds). Why the renderers went was not recorded anywhere — not jetsam
+  (runningboardd: "not memory-managed"), no crash report — hence the log below. Now:
+  - **gone → reload** after 300 ms. A reload keeps the live pages: the restored layout's panels
+    `create` their tab ids, which `BrowserTabs.create` finds alive and adopts (same WebContents,
+    not loaded again); terminals end, as on any reload. More than 3 times in a minute, a native
+    question (Reload Window / Quit) instead of a loop.
+  - **unresponsive for 10 s → a native question** (Wait / Reload Window), withdrawn if it answers
+    again (`signal`); Reload ends the renderer first and reloads once it has gone, as for a tab.
+  - **`userData/logs/hoverdeck.log`** (`main/diagnosticsLog.ts`, rotated past 1 MB): every
+    renderer and child process that goes (`render-process-gone`, `child-process-gone`, reason and
+    exit code), sleep, wake, screen lock and unlock, the window's hangs and reloads — a WebContents
+    by its kind and id, never an address. Read it first when a frozen window is reported again.
+  - **Not covered**: the chat's frame (`hoverdeck-chat:`, another origin, its own process) going on
+    its own: Electron reports no event for an out-of-process subframe, and the panel stays blank
+    until the window reloads. Nor a tab opened while the window's renderer was gone and never laid
+    out: it stays alive and unseen until the application quits.
+  `check:extras` ends the window's renderer and checks the reload, the same page shown again, and
+  the log lines.
 - **Chromium's hang detector did not fire in the checks.** A page in an endless loop, the
   window in front, mouse and key events sent with `sendInputEvent` for 40 s: no
   `unresponsive`. The check emits the event from main and tests the application's half;
@@ -700,6 +744,18 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   again. The keys are taken in the capture phase, ahead of the field's own Enter and Escape; the
   first Escape closes only the list. The list is an overlay (`trackOverlay`): under the card it
   covers nothing, under a page's bar the page is a picture while it is open.
+- **Every suggestion row starts with one 16 px icon slot** (`renderer/src/suggestIcon.ts`, asked
+  for: "icons at the start where there are some, otherwise an indent, so the text looks right"):
+  the New Tab box, an address field's list, the palette and the chat's questions. A site's icon,
+  a file icon or a codicon, or the slot left empty; a site's icon that fails to load gives way to
+  its codicon (browser, bookmark, history). In a chat question the slot is reserved only when some
+  item has an icon, and that icon is the label's leading `$(name)`, drawn as VS Code draws a
+  QuickPick (`shared/quickPickLabel.ts`, under `npm test`; a search matches the words, not the
+  icon names). The New Tab box's rows put their text where the field's text starts (45 px).
+  **History has its sites' icons** (`recordFavicon` in `history.ts`): the icon a tab shows is drawn
+  again at 32 px as a PNG and kept by origin in `localStorage` `hoverdeck.favicons`, the newest
+  200, so a page no tab shows any more is still suggested with its icon; bookmarks without an icon
+  of their own take it too. Clearing the browsing history clears them.
 - **Files mode is the same sidebar** (⇧⌘E, its icon at the right of the row above the address): the Explorer replaces the tabs
   and the pages get their bars back, since nothing else then shows an address.
 - **`package:mac` makes a bundle that holds everything it runs** (`scripts/package-mac.mjs`),
@@ -895,8 +951,8 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   the conversation in front, at any width. One memento instance per file for the process's life
   (`mementoAt`).
 - **A browser tab can be moved into a mini window** (`main/miniWindow.ts`; "Open in Mini Window" in
-  a tab's context menu, the sidebar's included): a window of its own, centred at 70% of the
-  screen's free area, with a bar that is its drag handle — back, forward, reload or stop, the
+  a tab's context menu, the sidebar's included): a window of its own, centred, 70% of the
+  screen's free area wide and 90% high (asked for), with a bar that is its drag handle — back, forward, reload or stop, the
   address (⌘L), and "Open as Tab" at the right. The page is the tab's own `WebContentsView`,
   moved, so nothing reloads; the tab stays one of `BrowserTabs`' (`Tab.mini`: placed by its window,
   skipped by freeze, obscure and DevTools) and the agents still see it. The renderer marks the
@@ -925,7 +981,8 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   layout, the chat's globe and the agents' `openBrowserTab` (their `browser_navigate` with a new
   tab). A popup in a mini window keeps `window.opener` (OAuth works), and a page in a mini window
   opening another link gets another mini window, each moved 28 px down and right of the ones
-  already on that screen (six steps, then the centre again). Checked in `check:browser` and
+  already on that screen (six steps, then the centre again; down only as far as the free area
+  allows, since at 90% high there is little room below). Checked in `check:browser` and
   `check:terminal`.
 - **A mini window opened while a main window is in full screen is a plain window over it**
   (asked for: "70% wide and high, not the same kind of window"). macOS makes a window opened
@@ -933,7 +990,7 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   one, by the default "Prefer tabs: in full screen" (`AppleWindowTabbingMode` unset) — and the
   mini window took the whole screen (measured: 1800×1130). It is then made with
   `fullscreenable: false` and `setVisibleOnAllWorkspaces(false, { visibleOnFullScreen: true })`
-  (full-screen auxiliary without joining every Space), so it shows at 70% over the full-screen
+  (full-screen auxiliary without joining every Space), so it shows at its own size over the full-screen
   window, on its Space (checked with `CGWindowListCopyWindowInfo`), and gets its full screen back
   500 ms after it shows. A unique `tabbingIdentifier` alone did not help, nor did
   `visibleOnFullScreen` alone. A maximized (zoomed) main window never had the problem.

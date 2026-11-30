@@ -308,7 +308,7 @@ try {
 		check('Open in Mini Window takes the tab out of the list', !gone.includes('Mini Page'), gone);
 		check('its page moves as it is, not loaded again', (await page.evaluate('window.__kept')) === 42);
 		const geometry = JSON.parse(await app.mainEval(`JSON.stringify((() => { const e = process.mainModule.require('electron'); const w = e.BrowserWindow.getAllWindows().find(x => x.webContents.getURL().endsWith('/mini.html')); const a = e.screen.getDisplayMatching(w.getBounds()).workArea; const b = w.getBounds(); return { w: b.width / a.width, h: b.height / a.height, dx: Math.abs((b.x + b.width / 2) - (a.x + a.width / 2)), dy: Math.abs((b.y + b.height / 2) - (a.y + a.height / 2)) }; })())`));
-		check('the mini window is centred, at 70% of the screen', Math.abs(geometry.w - 0.7) < 0.02 && Math.abs(geometry.h - 0.7) < 0.02 && geometry.dx <= 2 && geometry.dy <= 2, JSON.stringify(geometry));
+		check('the mini window is centred, 70% wide and 90% high', Math.abs(geometry.w - 0.7) < 0.02 && Math.abs(geometry.h - 0.9) < 0.02 && geometry.dx <= 2 && geometry.dy <= 2, JSON.stringify(geometry));
 		const bar = await connect(miniTarget, { quiet: true });
 		const shown = await until(() => bar.evaluate(`document.querySelector('.mini-address')?.value ?? ''`), (v) => v === `${origin}/mini`);
 		check('its bar shows the page\'s address', shown === `${origin}/mini`, shown);
@@ -445,7 +445,7 @@ try {
 		await command('newBrowserTab');
 		await until(() => ui.evaluate(`document.activeElement?.classList.contains('launcher-input')`), (v) => v);
 		const recent = await until(() => ui.evaluate(`[...document.querySelectorAll('.launcher-item .launcher-label')].map(l => l.textContent).join('|')`), (v) => v.includes('Served') || v.includes('Mini Page'));
-		check('with nothing typed it lists the pages visited lately', recent.includes('Served') || recent.includes('Mini Page'), recent);
+		check('with nothing typed it lists the pages visited lately', recent.includes('Served') || recent.includes('Mini Page'), recent || `no rows; history: ${await ui.evaluate(`localStorage.getItem('hoverdeck.history')?.slice(0, 300) ?? 'none'`)}; rows: ${await ui.evaluate(`document.querySelectorAll('.launcher-item').length`)}`);
 		check('with nothing chosen, so Enter would give an empty tab', await ui.evaluate(`!document.querySelector('.launcher-item.active')`));
 		for (const ch of '127.0') {
 			await ui.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ch, text: ch });
@@ -461,6 +461,56 @@ try {
 		await command('focusAddressBar');
 		check('⌘L focuses the card', await until(() => ui.evaluate(`document.activeElement?.classList.contains('side-card-input')`), (v) => v));
 		await key('Escape', 'Escape', 27);
+
+		// A page with the keyboard: ⌘T and ⌘L take it into their field, Escape gives it back.
+		// (A page's view is a WebContents of its own; a DOM focus here left its keys going to the page.)
+		const ours = (u) => u.startsWith('hoverdeck://') || u.startsWith('http://localhost');
+		const focused = () => app.mainEval(`(() => { const f = process.mainModule.require('electron').webContents.getFocusedWebContents(); return f ? f.getURL() : ''; })()`);
+		const keyPage = `${origin}/?keyboard`;
+		await command('newBrowserTab');
+		await until(() => ui.evaluate(`document.activeElement?.classList.contains('launcher-input')`), (v) => v);
+		await typeIn(keyPage);
+		await enter();
+		await until(() => app.mainEval(`process.mainModule.require('electron').webContents.getAllWebContents().some(w => w.getURL() === ${JSON.stringify(keyPage)})`), (v) => v);
+		// The window first: behind another application, a WebContents asked to take the focus does not.
+		const toPage = () => app.mainEval(`(() => { const e = process.mainModule.require('electron'); const w = e.BrowserWindow.getAllWindows().find(x => x.webContents.getURL().startsWith('hoverdeck://')); e.app.focus({ steal: true }); w.focus(); const c = e.webContents.getAllWebContents().find(x => x.getURL() === ${JSON.stringify(keyPage)}); c.focus(); return 1; })()`);
+		// The window to the front again, without moving the focus inside it: another application
+		// can take the foreground between two steps of a run.
+		const toFront = () => app.mainEval(`(() => { const e = process.mainModule.require('electron'); const w = e.BrowserWindow.getAllWindows().find(x => x.webContents.getURL().startsWith('hoverdeck://')); if (!w.isFocused()) { e.app.focus({ steal: true }); w.focus(); } return 1; })()`);
+		await sleep(400);
+		await toPage();
+		// Only a window in front has a focused WebContents at all: behind another application
+		// (a check run while the developer works) macOS reports none, and these steps say so.
+		const inFront = await until(async () => (await toPage(), await focused()) === keyPage, (v) => v, 3000);
+		if (!inFront) {
+			console.log('skip the keyboard steps: the window cannot take the focus while another application is in front');
+		} else {
+			check('the page has the keyboard to begin with', (await until(focused, (u) => u === keyPage)) === keyPage, await focused());
+			await toFront();
+			await command('newBrowserTab');
+			await until(() => ui.evaluate(`document.activeElement?.classList.contains('launcher-input')`), (v) => v);
+			const afterT = await until(focused, ours);
+			check('⌘T from a page puts the keyboard in the New Tab box', ours(afterT), afterT || 'nothing has it');
+			await toFront();
+			await key('Escape', 'Escape', 27);
+			check('Escape gives it back to the page', (await until(focused, (u) => u === keyPage)) === keyPage, (await focused()) || await app.mainEval(`(() => { const e = process.mainModule.require('electron'); const w = e.BrowserWindow.getAllWindows().find(x => x.webContents.getURL().startsWith('hoverdeck://')); const v = w.contentView.children.find(c => c.webContents?.getURL() === ${JSON.stringify(keyPage)}); return 'nothing focused; window focused ' + w.isFocused() + ', app window contents focused ' + w.webContents.isFocused() + ', page view visible ' + v?.getVisible() + ', page focused ' + v?.webContents.isFocused(); })()`));
+			await toFront();
+			await command('focusAddressBar');
+			const afterL = await until(focused, ours);
+			check('⌘L from a page puts the keyboard in the card', ours(afterL) && await ui.evaluate(`document.activeElement?.classList.contains('side-card-input')`), afterL);
+			await toFront();
+			await key('Escape', 'Escape', 27);
+			await toPage();
+			await until(focused, (u) => u === keyPage);
+			await toFront();
+			await command('quickOpen');
+			const afterP = await until(focused, ours);
+			check('⌘P from a page puts the keyboard in the palette', ours(afterP) && await ui.evaluate(`!!document.activeElement?.closest('.palette')`), afterP);
+			await toFront();
+			await key('Escape', 'Escape', 27);
+		}
+		await command('closeTab');
+		await until(() => app.mainEval(`!process.mainModule.require('electron').webContents.getAllWebContents().some(w => w.getURL() === ${JSON.stringify(keyPage)})`), (v) => v);
 		await sleep(500);
 	});
 

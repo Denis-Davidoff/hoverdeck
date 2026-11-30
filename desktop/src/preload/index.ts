@@ -158,6 +158,8 @@ const api: HoverDeckApi = {
 	ask: (options: AskOptions) => ipcRenderer.invoke(Channel.Ask, { message: options.message, detail: options.detail, buttons: [...options.buttons], cancelId: options.cancelId }),
 	onCommand: (listener) => listen<AppCommand>(Channel.Command, listener),
 	ready: () => ipcRenderer.send(Channel.Ready),
+	takeKeyboard: () => ipcRenderer.send(Channel.TakeKeyboard),
+	returnKeyboard: () => ipcRenderer.send(Channel.ReturnKeyboard),
 	fullScreen: {
 		get: () => ipcRenderer.invoke(Channel.FullScreenGet),
 		toggle: (on?: boolean) => ipcRenderer.send(Channel.FullScreenToggle, on ?? null),

@@ -37,7 +37,7 @@ import { showLauncher } from './launcher';
 import { MetricsPanel, metricsPanelId } from './metricsPanel';
 import { ChatTabPanel, chatTabByKey, chatTabPanel, isChatTabParams, type ChatTabParams } from './chatTabPanel';
 import { beginReturn, installChatTabDnd } from './chatTabDnd';
-import { clearHistory, historyCandidates } from './history';
+import { clearHistory, faviconFor, historyCandidates } from './history';
 import { addExtension, checkExtensionUpdates, manageExtensions, webStoreHome } from './extensionCommands';
 import type { Candidate } from '../../shared/launcherSuggest';
 import { ViewerPanel, viewerPanel, viewerPanelId, type ViewerPanelParams } from './viewers/viewerPanel';
@@ -153,14 +153,19 @@ function newTabId(): TabId {
  */
 /** What an address field can suggest: the open tabs, the space's bookmarks and the history. */
 export function addressCandidates(): Candidate[] {
+	// The item's own icon, else the one kept for its site (history.ts).
+	const withIcon = (own: string | undefined, url: string): { favicon?: string } => {
+		const favicon = own || faviconFor(url);
+		return favicon ? { favicon } : {};
+	};
 	const flatten = (nodes: readonly SpaceNode[]): SpaceItem[] => nodes.flatMap((node) => node.type === 'folder' ? flatten(node.children) : [node]);
 	const space = spaceStore?.space;
 	const bookmarks: Candidate[] = space
 		? [...space.favorites, ...flatten(space.pinned)].filter((item) => item.kind === 'web' && (item.home || item.target)).map((item) => ({
-			kind: 'bookmark', url: item.home || item.target, title: item.title, ...(item.favicon ? { favicon: item.favicon } : {}),
+			kind: 'bookmark', url: item.home || item.target, title: item.title, ...withIcon(item.favicon, item.home || item.target),
 		}))
 		: [];
-	const tabs: Candidate[] = openPages().filter((page) => api.getPanel(page.id)).map((page) => ({ kind: 'tab', url: page.url, title: page.title, id: page.id, ...(page.favicon ? { favicon: page.favicon } : {}) }));
+	const tabs: Candidate[] = openPages().filter((page) => api.getPanel(page.id)).map((page) => ({ kind: 'tab', url: page.url, title: page.title, id: page.id, ...withIcon(page.favicon, page.url) }));
 	return [...tabs, ...bookmarks, ...historyCandidates()];
 }
 
@@ -428,6 +433,12 @@ function activeBrowser(): BrowserPanel | undefined {
 }
 
 function runCommand(command: AppCommand): void {
+	// These end in a field, a terminal or a tree of ours: the keyboard comes here first, or a page
+	// that had it keeps every key (keyboard.ts). The launcher, the palette and the address bars
+	// take it themselves, as an overlay closed with nothing done gives it back.
+	if (command === 'newTerminal' || command === 'clearTerminal' || command === 'focusExplorer' || (command === 'find' && !activeBrowser())) {
+		window.hoverdeck.takeKeyboard();
+	}
 	const browser = activeBrowser();
 	const editor = activeEditor();
 	switch (command) {

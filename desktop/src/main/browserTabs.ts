@@ -132,34 +132,6 @@ let browserSession: Session | undefined;
 let downloadActions: ((id: string, action: DownloadAction) => void) | undefined;
 
 
-/**
- * Google's sign-in hosts. Google refuses a browser whose user agent says Chrome while its
- * engine is plainly not Google Chrome (measured: the cleaned agent went to
- * `/v3/signin/rejected` four times in four), and lets Electron's own, honest agent through
- * to its `WebLiteSignIn` flow (three in three); see CLAUDE.md. Every other site keeps the
- * cleaned agent, since some refuse "Electron".
- */
-const signInHosts = new Set(['accounts.google.com', 'accounts.youtube.com']);
-let honestAgent = '';
-let cleanAgent = '';
-
-export function isSignInPage(url: string): boolean {
-	try {
-		const parsed = new URL(url);
-		return parsed.protocol === 'https:' && signInHosts.has(parsed.hostname);
-	} catch {
-		return false;
-	}
-}
-
-/** The agent a tab presents for the page it is going to. */
-function presentAgentFor(contents: WebContents, url: string): void {
-	const agent = isSignInPage(url) ? honestAgent : cleanAgent;
-	if (agent && contents.getUserAgent() !== agent) {
-		contents.setUserAgent(agent);
-	}
-}
-
 /** The session every tab uses, configured once. */
 export function tabsSession(): Session {
 	return tabSession();
@@ -170,19 +142,11 @@ function tabSession(): Session {
 		return browserSession;
 	}
 	const ses = session.fromPartition(browserPartition);
-	// Sites that refuse "Electron" in the user agent (Google sign-in among them) see the
-	// Chromium it is. The application's own token goes too.
-	honestAgent = ses.getUserAgent();
-	cleanAgent = honestAgent.replace(/ Electron\/\S+/, '').replace(/ (?:HoverDeck|hoverdeck-desktop)\/\S+/i, '');
-	ses.setUserAgent(cleanAgent);
-	// The requests themselves, the first navigation and the page's own fetches included; the
-	// tab's `navigator.userAgent` follows in `presentAgentFor`.
-	// Through the shared hooks: Electron keeps one listener per event, and the extensions'
-	// declarativeNetRequest rules (dnrHost.ts) change request headers too.
-	netHooks(ses).setSendHeaders('sign-in-agent', {
-		urls: [...signInHosts].map((host) => `https://${host}/*`),
-		run: (details, headers) => (isSignInPage(details.url) ? { ...headers, 'User-Agent': honestAgent } : undefined),
-	});
+	// The user agent is Electron's own, `Electron/…` included, on every site. A cleaned agent
+	// claims Chrome while the engine is plainly not Google Chrome (client hints name only
+	// `Chromium`, `window.chrome` is empty), and bot checks refuse that mismatch: Google's
+	// sign-in and Cloudflare's challenge alike. See CLAUDE.md, "The user agent is Electron's own".
+	// No setter: `session.setUserAgent` would not reach a WebContents already made anyway.
 	// No error reports to the sites' collectors (Network Error Logging, the Reporting API): a site
 	// asks for them with these headers and the network service sends them on its own, outside
 	// `webRequest`, so the only way to stop them is never to take the policy. Chromium has no
@@ -492,6 +456,31 @@ export class BrowserTabs {
 		return contents && !contents.isDestroyed() ? contents : undefined;
 	}
 
+	/** Whether `contents` is a page or its docked DevTools shown in this window (not a mini window). */
+	ownsShown(contents: Electron.WebContents): boolean {
+		return this.viewOf(contents) !== undefined;
+	}
+
+	/** Whether that page's view is on screen now (an overlay hides it for as long as it covers it). */
+	isShownNow(contents: Electron.WebContents): boolean {
+		return this.viewOf(contents)?.getVisible() ?? false;
+	}
+
+	private viewOf(contents: Electron.WebContents): WebContentsView | undefined {
+		for (const tab of this.tabs.values()) {
+			if (tab.mini) {
+				continue;
+			}
+			if (tab.view.webContents === contents) {
+				return tab.view;
+			}
+			if (tab.devtools?.webContents === contents) {
+				return tab.devtools;
+			}
+		}
+		return undefined;
+	}
+
 	faviconOf(id: TabId): string | undefined {
 		return this.tabs.get(id)?.faviconUrl;
 	}
@@ -699,7 +688,6 @@ export class BrowserTabs {
 			if (details.isMainFrame && !details.isSameDocument) {
 				tab.navigating = true;
 				o().syncLoading(tab);
-				presentAgentFor(wc, details.url);
 				// A picture of the page being left, for coming back to it (`step`).
 				void o().keepPicture(tab);
 			}

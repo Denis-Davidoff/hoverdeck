@@ -7711,6 +7711,8 @@ body.vv-locked {
 	color: var(--fg-3);
 }
 .att-token .att-token-close { position: relative; }
+/* Drawn back over the reserved `@N` by `layoutComposerBadges` with `left`, which moves no glyph in the flow. */
+.input-mirror .att-token-label { position: relative; }
 .sent-attachment .att-token-close { display: none; }
 .input-mirror .att-token-x { position: relative; }
 /* The × is drawn on the closing `]`, which `layoutComposerBadges` lays over the capsule's right end: unlike
@@ -7731,6 +7733,9 @@ body.vv-locked {
 		linear-gradient(-45deg, transparent calc(50% - .6px), var(--x-color) calc(50% - .6px), var(--x-color) calc(50% + .6px), transparent calc(50% + .6px)) center / 7px 7px no-repeat,
 		transparent;
 }
+/* A badge with less room before its × than `badgeCloseRoom` (`layoutComposerBadges`: broken across lines, or text
+   written right after it) gets a smaller one, or it would cover the label's last letter. */
+.input-mirror .att-token-wrap.compact .att-token-x::after { right: calc(1px + var(--att-trail-gap, 0px)); width: 9px; height: 9px; background-size: 5px 5px; }
 .input-mirror .att-token-x.hovered::after {
 	--x-color: var(--vscode-errorForeground, #f48771);
 	background-color: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 20%, transparent);
@@ -9741,3 +9746,13 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 .git-status > .git-branch-button { min-width: 72px; flex: 0 1 auto; }
 .git-status > .git-repo-button { flex: 0 3 auto; min-width: 28px; }
 .git-repo-chips[hidden] { display: none; }
+
+/* The Commit window's flow card: a commit's progress, then the next step (Push, Create PR). */
+.git-flow { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--soft); }
+.git-flow-line { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 16px; color: var(--fg-2, var(--fg)); min-width: 0; }
+.git-flow-line > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.git-flow-line.done > .codicon:first-child { color: var(--vscode-testing-iconPassed, var(--vscode-charts-green)); }
+.git-flow-line .git-flow-close { flex: none; margin: -4px -6px -4px 0; }
+.git-flow .git-changes-row { margin: 0; }
+.git-flow .git-flow-external { opacity: .7; font-size: 12px; }
+.git-flow.pushed, .git-flow.committed { border-color: color-mix(in srgb, var(--vscode-charts-green) 45%, transparent); }

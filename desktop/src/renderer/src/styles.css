@@ -1277,6 +1277,37 @@ button {
 	background: color-mix(in srgb, CanvasText 8%, transparent);
 }
 
+/* The icon at the start of a suggestion row (suggestIcon.ts): one 16 px slot, empty or not, so
+   every row's text starts at the same place. */
+.suggest-icon {
+	display: inline-flex;
+	flex: none;
+	align-items: center;
+	justify-content: center;
+	width: 16px;
+	height: 16px;
+	overflow: hidden;
+}
+
+.suggest-icon > .suggest-favicon {
+	display: block;
+	width: 16px;
+	height: 16px;
+	border-radius: 3px;
+	object-fit: contain;
+}
+
+.suggest-icon > .codicon {
+	font-size: 16px;
+	line-height: 16px;
+}
+
+.palette-label .palette-inline-icon {
+	vertical-align: text-bottom;
+	font-size: 14px;
+	margin: 0 1px;
+}
+
 /* Material file icons (fileIcons.ts): a 16 px picture wherever a codicon stood */
 .file-icon-picture {
 	display: inline-flex;
@@ -2521,9 +2552,11 @@ body.side-mode-files .side-tabs {
 .launcher-item {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	/* The label starts where the field's text does: 1 px border + 14 px + the glyph's 16 px box
+	   + 10 px = 41 px, so 11 px + a 16 px icon + 14 px. */
+	gap: 14px;
 	height: 40px;
-	padding: 0 12px;
+	padding: 0 12px 0 11px;
 	border-radius: 8px;
 	cursor: pointer;
 	white-space: nowrap;
@@ -2533,17 +2566,8 @@ body.side-mode-files .side-tabs {
 	background: color-mix(in srgb, Highlight 22%, transparent);
 }
 
-.launcher-favicon {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	border-radius: 3px;
-}
-
-.launcher-item .launcher-icon {
-	flex: none;
-	width: 16px;
-	font-size: 16px;
+.launcher-item .suggest-codicon,
+.address-suggest-item .suggest-codicon {
 	color: color-mix(in srgb, CanvasText 60%, transparent);
 }
 
@@ -2609,20 +2633,6 @@ body.side-mode-files .side-tabs {
 
 .address-suggest-item.active {
 	background: color-mix(in srgb, Highlight 22%, transparent);
-}
-
-.address-suggest-favicon {
-	flex: none;
-	width: 16px;
-	height: 16px;
-	border-radius: 3px;
-}
-
-.address-suggest-item .address-suggest-icon {
-	flex: none;
-	width: 16px;
-	font-size: 16px;
-	color: color-mix(in srgb, CanvasText 60%, transparent);
 }
 
 .address-suggest-text {

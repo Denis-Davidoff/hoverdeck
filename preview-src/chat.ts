@@ -87,7 +87,7 @@ try {
 
 import type {
 	ChatAgent,
-	AgentId, AllAgentsChat, AgentQuestion, AgentUsage, ApprovalEntry, UsageAlert, ToolbarParam, ToolbarResult, ToolbarRun, ToolbarSkill, ApprovalKind, ApprovalMode, AttachmentChip, AttachmentKind, PastedAttachment, ChatCommand, ChatEntry, ChatStats, ChatSummary, ChatTabStatus, ChatTabSummary, ChatViewMode, ChatViewState, HostToView, RepoMode, ToolEntry, ViewToHost, VoiceEvent, WorkdirFolder, GitBranchState, GitRemoteAction, WorkdirGitStatus, GitRepoSummary, WorkdirRepo,
+	AgentId, AllAgentsChat, AgentQuestion, AgentUsage, ApprovalEntry, UsageAlert, ToolbarParam, ToolbarResult, ToolbarRun, ToolbarSkill, ApprovalKind, ApprovalMode, AttachmentChip, AttachmentKind, PastedAttachment, ChatCommand, ChatEntry, ChatStats, ChatSummary, ChatTabStatus, ChatTabSummary, ChatViewMode, ChatViewState, HostToView, RepoMode, ToolEntry, ViewToHost, VoiceEvent, WorkdirFolder, GitBranchState, GitRemoteAction, WorkdirGitStatus, GitCommitState, GitRepoSummary, WorkdirRepo,
 } from '../src/chat/chatProtocol';
 import type { ChatSound, ChatSoundSettings, PendingSend, SecurityGuardId, McpFeatureId, ToolbarRoute, TerminalTabSummary } from '../src/chat/chatProtocol';
 import { executionBound, type RoutedStep } from '../src/chat/workflowGraph';
@@ -3256,6 +3256,141 @@ gitMessage.addEventListener('keydown', e => {
 		if (gitMessage.value.trim() && (gitFiles?.staged.length ?? 0) > 0) { commitGitFiles('staged'); }
 	}
 });
+/**
+ * A commit started from the Commit window, followed there to its end: its progress, the
+ * push queued behind it, and then what to do next. View-side only — the host forgets a
+ * commit that went through, so success is read as "seen running, then gone without an error".
+ */
+interface GitFlow {
+	readonly folder: string;
+	readonly push: boolean;
+	phase: 'committing' | 'pushing' | 'committed' | 'pushed';
+	/** The commit job was seen in the state: its disappearance is then its success. */
+	seen: boolean;
+	/** The next step's button takes the focus once, when the phase lands. */
+	focus: boolean;
+}
+let gitFlow: GitFlow | undefined;
+let gitFlowTimer: ReturnType<typeof setTimeout> | undefined;
+function startGitFlow(push: boolean): void {
+	if (!gitFolder) { return; }
+	gitFlow = { folder: gitFolder, push, phase: 'committing', seen: false, focus: false };
+	clearTimeout(gitFlowTimer);
+	// A commit the host refused before starting is never seen running: let the window go back.
+	gitFlowTimer = setTimeout(() => { if (gitFlow?.phase === 'committing' && !gitFlow.seen) { endGitFlow(); } }, 5000);
+	gitPopupShape = '';
+	renderGitChanges();
+}
+function dropFinishedGitFlow(): void {
+	if (gitFlow && (gitFlow.phase === 'committed' || gitFlow.phase === 'pushed')) { clearTimeout(gitFlowTimer); gitFlow = undefined; gitPopupShape = ''; }
+}
+function endGitFlow(): void {
+	clearTimeout(gitFlowTimer);
+	if (!gitFlow) { return; }
+	gitFlow = undefined;
+	gitPopupShape = '';
+	renderGitChanges();
+}
+/** The commit's job in the state moved: running, gone (done) or failed. */
+function followGitFlow(commit: GitCommitState | undefined): void {
+	if (!gitFlow || gitFlow.phase !== 'committing' || gitFlow.folder !== gitFolder) { return; }
+	const running = commit?.phase === 'generating' || commit?.phase === 'committing';
+	if (running) { gitFlow.seen = true; return; }
+	// A failure is said by the commit notice, with its Fix button: the progress goes.
+	if (commit?.phase === 'error') { clearTimeout(gitFlowTimer); gitFlow = undefined; gitPopupShape = ''; return; }
+	if (!gitFlow.seen) { return; }
+	gitFlow.phase = gitFlow.push ? 'pushing' : 'committed';
+	gitFlow.focus = !gitFlow.push;
+	gitPopupShape = '';
+}
+/** The answer to the push the flow is waiting on. */
+function followGitFlowPush(failed: boolean): void {
+	if (!gitFlow || gitFlow.phase !== 'pushing') { return; }
+	// A question or an error is the Branches pane's to show, beside its own Push.
+	if (failed) { endGitFlow(); return; }
+	gitFlow.phase = 'pushed';
+	gitFlow.focus = true;
+	gitPopupShape = '';
+	renderGitChanges();
+}
+/** Push or Publish from the flow's card: the Branches pane's own action, followed here. */
+function pushFromGitFlow(action: 'push' | 'publish'): void {
+	if (!gitFolder || branchBusy) { return; }
+	gitFlow = { folder: gitFolder, push: true, phase: 'pushing', seen: true, focus: false };
+	gitPopupShape = '';
+	runRemoteAction(action, action === 'publish' ? publishRemoteChoice : undefined);
+	renderGitChanges();
+}
+/** The card at the top of the Commit window's footer: progress, then the next step. */
+function renderGitFlow(): void {
+	const flow = gitFlow;
+	if (!flow || flow.folder !== gitFolder) { return; }
+	const card = el('div', { class: `git-flow ${flow.phase}` });
+	card.setAttribute('role', 'status');
+	card.setAttribute('aria-live', 'polite');
+	gitPopupActions.append(card);
+	const upstream = branchState?.upstream;
+	if (flow.phase === 'committing' || flow.phase === 'pushing') {
+		const commit = state?.workdir.commit;
+		const text = flow.phase === 'pushing'
+			? (upstream && !upstream.gone ? `Pushing to ${upstream.remote}/${upstream.branch}…` : 'Publishing branch…')
+			: `${commit?.message ?? 'Committing…'}${flow.push ? ' Then push.' : ''}`;
+		card.append(el('div', { class: 'git-flow-line' }, codiconSpinner(), el('span', {}, text)));
+		return;
+	}
+	const current = branchState?.current;
+	const remotes = branchState?.remotes ?? [];
+	const title = flow.phase === 'pushed'
+		? `Pushed${upstream && !upstream.gone ? ` to ${upstream.remote}/${upstream.branch}` : ''}`
+		: `Committed${current ? ` on ${current}` : ''}`;
+	const close = button([icon('close')], { class: 'ghost round git-flow-close', title: 'Dismiss' });
+	close.setAttribute('aria-label', 'Dismiss');
+	close.addEventListener('click', () => { endGitFlow(); (gitPopup.querySelector<HTMLButtonElement>('.git-changes-commit:not(:disabled)') ?? branchSearch).focus(); });
+	card.append(el('div', { class: 'git-flow-line done' }, icon('pass-filled'), el('span', {}, title), close));
+	const buttons: HTMLButtonElement[] = [];
+	// The next step comes first and gets the accent: push what was just committed, or,
+	// once it is pushed, the pull request.
+	if (flow.phase === 'committed' && current) {
+		const publish = !upstream || upstream.gone;
+		if (publish ? remotes.length > 0 : upstream.ahead > 0) {
+			let target: string;
+			if (publish) {
+				const names = remotes.map(r => r.name);
+				if (!publishRemoteChoice || !names.includes(publishRemoteChoice)) { publishRemoteChoice = names.includes('origin') ? 'origin' : names[0]; }
+				target = publishRemoteChoice ?? '';
+			} else {
+				target = `${upstream.remote}/${upstream.branch}`;
+			}
+			const label: Child[] = [icon('cloud-upload'), publish ? 'Publish branch' : 'Push'];
+			if (!publish) { label.push(el('span', { class: 'git-commit-count' }, String(upstream.ahead))); }
+			const push = button(label, {
+				class: 'git-changes-commit primary',
+				title: publish ? `Push ${current} to ${target} and set its upstream` : `Push ${upstream.ahead} commit${upstream.ahead === 1 ? '' : 's'} to ${target}`,
+			});
+			push.disabled = branchBusy;
+			push.addEventListener('click', () => pushFromGitFlow(publish ? 'publish' : 'push'));
+			buttons.push(push);
+		}
+	}
+	const pr = pullRequestAction();
+	if (pr) {
+		const label: Child[] = [icon('git-pull-request'), 'Create PR'];
+		if (pr.external) { label.push(icon('link-external', 'git-flow-external')); }
+		const create = button(label, { class: buttons.length ? 'git-changes-commit push' : 'git-changes-commit primary', title: pr.tip });
+		create.addEventListener('click', pr.run);
+		buttons.push(create);
+	}
+	if (buttons.length) {
+		card.append(el('div', { class: 'git-changes-row' }, ...buttons));
+	} else if (flow.phase === 'committed' && current && !remotes.length) {
+		card.append(el('div', { class: 'git-changes-hint info' }, icon('info'), el('span', {}, 'No remote to push to')));
+	}
+	// The branch's new ahead count can come a read after the commit: the focus waits for the button.
+	if (flow.focus && buttons[0]) {
+		flow.focus = false;
+		buttons[0].focus();
+	}
+}
 let gitFiles: WorkdirGitStatus | undefined;
 let gitError = '';
 let gitFetchError = '';
@@ -3265,6 +3400,7 @@ let gitPopupShape = '';
 
 function changeGitFiles(action: 'stage' | 'unstage', path?: string): void {
 	if (!gitFolder || !state || gitIndexPending) { return; }
+	dropFinishedGitFlow();
 	gitIndexPending = true;
 	gitError = '';
 	renderGitChanges();
@@ -3274,7 +3410,9 @@ function commitGitFiles(scope: 'staged' | 'all', push = false): void {
 	if (!gitFolder || !state || gitIndexPending) { return; }
 	const message = gitManual ? gitMessage.value : undefined;
 	if (message !== undefined && !message.trim()) { gitMessage.focus(); return; }
-	closePopups();
+	// The window stays open (asked for): it shows the commit's progress, then the next
+	// step — Push, Create PR — instead of making the user open it again.
+	startGitFlow(push);
 	if (push) { pushAfterCommit = true; }
 	gitManualSent = message !== undefined ? 'sent' : undefined;
 	post({ type: 'gitCommit', folder: gitFolder, tabId: state.activeTab, scope, ...(push ? { push: true } : {}), ...(message !== undefined ? { message } : {}) });
@@ -3398,13 +3536,15 @@ function renderGitChanges(): void {
 	const commitReason = busyReason || (gitManual ? (messageEmpty ? 'Write a commit message first' : '') : !modelAvailable ? 'Choose an available agent for commit messages in Chat Settings.' : '');
 	gitMessageBox.hidden = !gitManual || !gitFiles || !(staged || unstaged);
 	gitMessage.disabled = !!busyReason;
-	const shape = JSON.stringify([gitFiles, gitError, busyReason, commitReason, commitAgentId, commitChoice.effort, gitManual, gitFolder ?? '', state?.workdir.repos ?? null, gitRepoSummaries, branchState?.current ?? '']);
+	const flowShape = gitFlow ? [gitFlow.phase, gitFlow.folder, gitFlow.phase === 'committing' ? commit?.message ?? '' : '', branchBusy, branchState?.upstream ?? null, branchState?.remotes?.length ?? 0, branchState?.pullRequest ?? '', branchState?.gh ?? false] : null;
+	const shape = JSON.stringify([gitFiles, gitError, busyReason, commitReason, commitAgentId, commitChoice.effort, gitManual, gitFolder ?? '', state?.workdir.repos ?? null, gitRepoSummaries, branchState?.current ?? '', flowShape]);
 	if (shape === gitPopupShape) { return; }
 	renderCommitRepos();
 	gitPopupShape = shape;
 	gitPopupError.textContent = gitError;
 	gitPopupList.replaceChildren();
 	gitPopupActions.replaceChildren();
+	renderGitFlow();
 	if (!gitFiles) {
 		gitPopupList.append(el('div', { class: 'git-branch-empty' }, gitError || 'Loading Git changes…'));
 		return;
@@ -3480,7 +3620,8 @@ function renderGitChanges(): void {
 	row('staged', 'Commit staged', staged);
 	if (unstaged) { row('all', 'Commit all', total); }
 	if (busyReason) {
-		hint(busyReason, 'warning');
+		// The flow's card already shows a commit's progress.
+		if (gitFlow?.phase !== 'committing') { hint(busyReason, 'warning'); }
 	} else if (gitManual) {
 		hint(messageEmpty ? 'Write the message above' : 'Your message', 'info', 'edit').append(messageToggle());
 	} else if (commitReason) {
@@ -3726,6 +3867,31 @@ function runRemoteAction(action: GitRemoteAction, remote?: string, confirmed?: s
 	post({ type: 'gitRemoteAction', folder: gitFolder, action, ...(remote ? { remote } : {}), ...(confirmed ? { confirmed } : {}) });
 	renderBranches();
 }
+/**
+ * What Create PR does for the current branch, or nothing when the branch has no pull
+ * request to offer (unpublished, the default branch, not on GitHub). With `gh`, the GitHub
+ * tab: it shows this branch's pull request, or its Create form filled in and waiting for one
+ * click (asked for). Without it, GitHub's compare page in the system browser, always — it
+ * wants the user's own sign-in.
+ */
+function pullRequestAction(): { tip: string; external: boolean; run: () => void } | undefined {
+	const url = branchState?.pullRequest;
+	if (!branchState || !url) { return undefined; }
+	const inTab = !!branchState.gh && composerTabShown('github');
+	return {
+		tip: inTab ? 'Show this branch\'s pull request in the GitHub tab, or create it there' : 'Open GitHub\'s page to create a pull request, in the system browser',
+		external: !inTab,
+		run: () => {
+			if (!inTab) { post({ type: 'openLink', url, external: true }); return; }
+			closePopups();
+			// The pull request is this repository's: the tab stops following a pinned other one.
+			if (githubPin && githubPin !== gitFolder) { setGithubPin(undefined); }
+			githubPrWanted = gitFolder;
+			setComposerTab('github');
+			requestGithub(true);
+		},
+	};
+}
 function renderBranchSync(): void {
 	branchSync.replaceChildren();
 	const current = branchState?.current;
@@ -3785,25 +3951,11 @@ function renderBranchSync(): void {
 		} else if (upstream.behind) {
 			action('Pull', 'arrow-down', `Fetch and fast-forward to ${target}`, () => runRemoteAction('pull'));
 		}
-		if (branchState.pullRequest) {
-			const url = branchState.pullRequest;
-			// With `gh`, the GitHub tab: it shows this branch's pull request, or its Create form
-			// filled in and waiting for one click (asked for). Without it, GitHub's compare page
-			// in the system browser, always — it wants the user's own sign-in.
-			const inTab = !!branchState.gh && composerTabShown('github');
-			const pr = action('Create PR', 'git-pull-request', inTab
-				? 'Show this branch\'s pull request in the GitHub tab, or create it there'
-				: 'Open GitHub\'s page to create a pull request, in the system browser', () => {
-				if (!inTab) { post({ type: 'openLink', url, external: true }); return; }
-				closePopups();
-				// The pull request is this repository's: the tab stops following a pinned other one.
-				if (githubPin && githubPin !== gitFolder) { setGithubPin(undefined); }
-				githubPrWanted = gitFolder;
-				setComposerTab('github');
-				requestGithub(true);
-			});
+		const prAction = pullRequestAction();
+		if (prAction) {
+			const pr = action('Create PR', 'git-pull-request', prAction.tip, prAction.run);
 			pr.disabled = false;
-			if (!inTab) { pr.append(icon('link-external', 'git-branch-sync-external')); }
+			if (prAction.external) { pr.append(icon('link-external', 'git-branch-sync-external')); }
 		}
 	}
 	branchSync.append(el('div', { class: 'git-branch-sync-text', title: text }, text), actions);
@@ -4662,6 +4814,7 @@ vscode.onMessage(message => {
    remoteConfirm = message.confirm ? { action: message.action, ...(message.action === 'publish' && publishRemoteChoice ? { remote: publishRemoteChoice } : {}), text: message.confirm, key: message.confirmKey ?? '' } : undefined;
    renderBranches();
    if (!message.error && !remoteConfirm) { refreshGithubIfOpen(); }
+   followGitFlowPush(!!message.error || !!remoteConfirm);
    if (pushAfterCommit) {
     pushAfterCommit = false;
     if ((message.error || remoteConfirm) && !branchPopup.classList.contains('open')) {
@@ -11257,9 +11410,13 @@ function paintInput(): void {
  *   the line's left edge, as the pinned chips under the box do (asked for);
  * - the icon sits 5 px into the capsule and the label 21 px in (`badgeLabelOffset`), whatever the
  *   reference's digits: the invisible `@N` and the space after it are as wide as the textarea's own
- *   glyphs, so the label is pulled back over them and the room goes to the slot before the ×.
+ *   glyphs, so the label is drawn back over them (`position: relative`, which moves no glyph in the
+ *   flow) and the room goes to the slot before the ×.
  *
- * Wrapping does not change, since no line gets wider or narrower; only where things are drawn does.
+ * Wrapping does not change: every flow shift is given back before the next place a line may break.
+ * The label is the one part of a badge with such places inside it (`-`, `—`, `/`, CJK), so it is never
+ * moved in the flow: shifted there, more of it fitted before one of them, the mirror wrapped the badge
+ * later than the textarea did, and everything after it stood a line and some letters off the caret.
  */
 function layoutComposerBadges(): void {
 	type Badge = { wrap: HTMLElement; capsule: HTMLElement; bracket: HTMLElement; prefix: HTMLElement; gap: HTMLElement; label: HTMLElement; close: HTMLElement; closer: HTMLElement };
@@ -11279,7 +11436,8 @@ function layoutComposerBadges(): void {
 	for (const b of badges) {
 		b.capsule.style.cssText = '';
 		b.capsule.classList.remove('split');
-		b.gap.style.marginRight = b.close.style.marginLeft = b.closer.style.marginLeft = b.wrap.style.marginRight = '';
+		b.wrap.classList.remove('compact');
+		b.gap.style.marginRight = b.label.style.left = b.close.style.marginLeft = b.closer.style.marginLeft = b.closer.style.left = b.wrap.style.marginRight = '';
 		b.closer.style.removeProperty('--att-trail-gap');
 	}
 	const lineStart = inputMirror.getBoundingClientRect().left + parseFloat(getComputedStyle(inputMirror).paddingLeft);
@@ -11293,33 +11451,59 @@ function layoutComposerBadges(): void {
 		// A badge that opens a line has the line's edge before it, whatever ended the line above.
 		const before = open && open.left - lineStart < 1 ? 0 : edgeGap(b.wrap.previousSibling, 'end', lead);
 		const after = edgeGap(b.wrap.nextSibling, 'start', trail);
-		const pull = open && text && Math.abs(open.top - text.top) < 2 ? text.left - open.left - before - badgeLabelOffset : 0;
-		// Longer than the line, the textarea breaks the token where it overflows: drawn as one capsule cut at
-		// the line's edges, or its × slot reads as a second, empty badge on the next line.
-		const split = new Set([...b.capsule.getClientRects()].map(r => Math.round(r.top))).size > 1;
-		// From the label's end to the capsule's (which will cover the `]`): the room the × has before any
-		// correction. The label's pull is given back inside the capsule only as far as it brings this to
-		// `badgeCloseRoom`; the rest goes after the badge, where it reads as part of the space.
 		const labelEnd = b.label.getClientRects();
 		const end = labelEnd[labelEnd.length - 1];
 		const shut = b.closer.getClientRects()[0];
+		// The label is drawn back over the reserved `@N` when it is one piece on the `[`'s line; drawing moves
+		// nothing in the flow, so this holds for a badge broken elsewhere too (a `]` alone on the next line).
+		const pull = open && text && labelEnd.length === 1 && Math.abs(open.top - text.top) < 2 ? text.left - open.left - before - badgeLabelOffset : 0;
+		// Longer than the line, the textarea breaks the token where it overflows: drawn as one capsule cut at
+		// the line's edges, or its × slot reads as a second, empty badge on the next line.
+		const split = new Set([...b.capsule.getClientRects()].map(r => Math.round(r.top))).size > 1;
+		// Broken anywhere from `[` to `]`, the capsule included or not (a `]` alone on the next line): the
+		// textarea broke it where it overflowed, character by character, and a shift anywhere before its
+		// end moves that point, so the mirror broke it elsewhere and the next line stood off the caret.
+		const broken = split || new Set([open, shut].filter(Boolean).map(r => Math.round(r!.top))).size > 1
+			// Centres, not tops: the capsule's 2 px vertical padding puts its top above the `]`'s on one line.
+			|| (!!shut && [...b.capsule.getClientRects()].some(r => Math.abs(r.top + r.bottom - shut.top - shut.bottom) >= 4));
+		// From the label's end to the capsule's (which will cover the `]`): the room the × has before any
+		// correction. The label's pull is given back inside the capsule only as far as it brings this to
+		// `badgeCloseRoom`; the rest goes after the badge, where it reads as part of the space.
 		const room = end && shut && Math.abs(end.top - shut.top) < 2 ? shut.left - end.right + trail - after : undefined;
-		const inside = room === undefined ? pull : badgeCloseRoom - room;
-		return { lead, trail, pull, split, inside, before, after };
+		// Never more than the pull: in the flow that would push the no-break spaces and the `]` right of the
+		// textarea's, and a badge ending at the line's edge then overflowed there — the mirror broke before
+		// its `]` while the textarea kept it. The × only stands a little closer to the label then.
+		const inside = broken ? 0 : room === undefined ? pull : Math.min(pull, badgeCloseRoom - room);
+		// Short of the × room (a broken badge, or the clamp above), the × is drawn smaller, or it would cover
+		// the label's last letter.
+		const compact = broken || (room !== undefined && badgeCloseRoom - room - inside > 0.5);
+		return { lead, trail, pull, split, broken, compact, inside, before, after };
 	});
 	badges.forEach((b, i) => {
-		const { lead, trail, pull, split, inside, before, after } = plans[i];
+		const { lead, trail, pull, split, broken, compact, inside, before, after } = plans[i];
 		if (split) { b.capsule.classList.add('split'); }
+		if (compact) { b.wrap.classList.add('compact'); }
 		// Margin and padding always sum to zero, so the textarea's glyphs and the mirror's stay where they are.
 		b.capsule.style.marginLeft = `${before - lead}px`;
 		b.capsule.style.paddingLeft = `${lead - before}px`;
-		b.capsule.style.paddingRight = `${trail - after}px`;
 		b.capsule.style.setProperty('--att-lead', `${lead - before}px`);
-		b.closer.style.marginLeft = `${after - trail}px`;
-		if (after) { b.closer.style.setProperty('--att-trail-gap', `${after}px`); }
-		// Every shift is given back on the same line: the label's pull, inside before the ×, the rest after.
-		if (Math.abs(pull) > 0.25) { b.gap.style.marginRight = `${-pull}px`; }
-		if (Math.abs(inside) > 0.25) { b.close.style.marginLeft = `${inside}px`; }
+		if (broken) {
+			// The capsule's end padding would sit on the textarea's break point between the last no-break
+			// space and the `]`; the `]` (the ×) is drawn back onto the capsule's end instead.
+			b.closer.style.left = `${-trail}px`;
+		} else {
+			b.capsule.style.paddingRight = `${trail - after}px`;
+			b.closer.style.marginLeft = `${after - trail}px`;
+			if (after) { b.closer.style.setProperty('--att-trail-gap', `${after}px`); }
+		}
+		// The label is only drawn back. On one line the room it leaves is taken in the flow after it, where
+		// the line cannot break (no-break spaces and the `]`), and given back on the same line: inside before
+		// the ×, the rest after the badge. Given back on the next line, it moved everything after the badge
+		// there right by the pull and the caret stood left of the letters it follows: a broken badge gets no
+		// flow shift there at all.
+		if (Math.abs(pull) > 0.25) { b.label.style.left = `${-pull}px`; }
+		if (broken) { return; }
+		if (Math.abs(inside - pull) > 0.25) { b.close.style.marginLeft = `${inside - pull}px`; }
 		if (Math.abs(pull - inside) > 0.25) { b.wrap.style.marginRight = `${pull - inside}px`; }
 	});
 }
@@ -12173,6 +12357,8 @@ function closePopups(except?: HTMLElement, keep?: HTMLElement): void {
  if (except !== gitWindow) {
   branchNamePending = undefined;
   for (const b of [branchButton, commitButton, repoButton]) { b.setAttribute('aria-expanded', 'false'); }
+  // A finished commit's next step belongs to this opening of the window; one still running is shown again.
+  dropFinishedGitFlow();
  }
 	if (except !== agentsPanel && keep !== agentsPanel) {
 		agentsView = undefined;
@@ -13768,6 +13954,7 @@ function renderWorkdir(s: ChatViewState): void {
 		remoteConfirm = undefined;
 		publishRemoteChoice = undefined;
 		pushAfterCommit = false;
+		if (!keep) { clearTimeout(gitFlowTimer); gitFlow = undefined; }
 		gitFolder = folder;
 		if (composerTab === 'files') { openFilesTab(); }
 		branchState = undefined;
@@ -13797,6 +13984,7 @@ function renderWorkdir(s: ChatViewState): void {
 	const committing = commit?.phase === 'generating' || commit?.phase === 'committing';
 	// A failed commit is never pushed: Commit & Push must not open the Branches window later.
 	if (commit?.phase === 'error') { pushAfterCommit = false; }
+	followGitFlow(commit);
 	// The message written by hand goes once its commit went through — seen running,
 	// then gone without an error. A failure, or a commit never seen running, keeps it.
 	if (gitManualSent && committing) { gitManualSent = 'busy'; }

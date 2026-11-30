@@ -1,9 +1,10 @@
 // A browser tab's panel. The page itself is a WebContentsView main lays over `stage`, and its
 // DevTools a second one over `devtoolsStage`; this panel is everything around them, and it
 // tells main, after every layout change, where both are.
+import { focusField } from './keyboard';
 import { attachAddressSuggest } from './addressSuggest';
 import { ExtensionBar } from './extensionBar';
-import { recordPage } from './history';
+import { recordFavicon, recordPage } from './history';
 import type { DockviewApi, DockviewPanelApi, GroupPanelPartInitParameters, IContentRenderer } from 'dockview-core';
 import type { BrowserPrompt, BrowserTabState, Rect, TabId } from '../../shared/api';
 import type { Candidate } from '../../shared/launcherSuggest';
@@ -282,8 +283,7 @@ export class BrowserPanel implements IContentRenderer {
 		if (addressFocus?.(this.id)) {
 			return;
 		}
-		this.address.focus();
-		this.address.select();
+		focusField(this.address, true);
 	}
 
 	async go(input: string): Promise<void> {
@@ -311,6 +311,9 @@ export class BrowserPanel implements IContentRenderer {
 		if (!state.loading && !state.error && (state.url !== previous?.url || state.title !== previous?.title)) {
 			recordPage(state.url, state.title, state.url !== this.recorded);
 			this.recorded = state.url;
+		}
+		if (state.favicon && !state.loading) {
+			recordFavicon(state.url, state.favicon);
 		}
 		this.api?.setTitle(state.title || hostOf(state.url) || 'New Tab');
 		this.setTab({ icon: state.favicon ?? 'globe', busy: state.loading });
@@ -578,8 +581,7 @@ export class BrowserPanel implements IContentRenderer {
 
 	openFind(): void {
 		this.findBar.hidden = false;
-		this.findInput.focus();
-		this.findInput.select();
+		focusField(this.findInput, true);
 		if (this.findInput.value) {
 			window.hoverdeck.browser.find(this.id, this.findInput.value, true, false);
 		}

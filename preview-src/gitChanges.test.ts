@@ -25,6 +25,8 @@ class Node {
 	setAttribute(name: string, value: string): void { this.attrs[name] = value; }
 	addEventListener(event: string, handler: () => void): void { if (event === 'click') { this.clickHandler = handler; } }
 	click(): void { if (!this.disabled) { this.clickHandler?.(); } }
+	focused = false;
+	focus(): void { this.focused = true; }
 }
 function el(_tag: string, props: { class?: string; title?: string } = {}, ...children: (Node | string)[]): Node {
 	const node = new Node(); node.className = props.class ?? ''; node.title = props.title ?? ''; node.append(...children); return node;
@@ -56,7 +58,9 @@ function panel(staged: string[], unstaged: string[], available = true, manual?: 
 		gitMessage: Object.assign(new Node(), { value: manual ?? '' }), gitMessageBox: new Node(), gitManual: manual !== undefined,
 		setGitManual: (on: boolean) => actions.push({ kind: on ? 'manual' : 'agent' }),
 		gitRepoSummaries: [], branchState: undefined,
+		gitFlow: undefined as unknown, codiconSpinner: () => new Node(), branchSearch: new Node(),
 	};
+	(context as Record<string, unknown>).renderGitFlow = production('renderGitFlow', context);
 	(context as Record<string, unknown>).renderCommitRepos = production('renderCommitRepos', Object.assign(context, { gitRepoHead: new Node(), gitOtherRepos: new Node(), repoSummary: () => undefined, repoLine: () => '' }));
 	production('renderGitChanges', context)();
 	return { context, actions, list, footer };
@@ -126,8 +130,9 @@ test('the combined trigger remains accessible with staged files while the chat i
 		workdirLocation: new Node(), workdirSummary: new Node(), workdirFooter: new Node(), workdirPopup: new Node(),
 		commitNotice: new Node(), commitNoticeText: new Node(), commitFix: new Node(),
 		gitManualSent: undefined, gitManual: false, gitMessage: { value: '' },
-		syncGithubFolder() {}, renderRepoButton() {}, repoSwitching: false,
+		syncGithubFolder() {}, renderRepoButton() {}, repoSwitching: false, gitFlow: undefined,
 	};
+	context.followGitFlow = production('followGitFlow', context);
 	context.commitButton.disabled = true;
 	production('renderWorkdir', context)({
 		workdir: { current: { path: '/repo' }, workspace: [{ path: '/repo' }], references: [] },
@@ -164,4 +169,52 @@ test('a message written by hand needs no agent, only text, and the footer switch
 	assert.ok(!written.footer.textContent.includes('Choose model'));
 	toggle(written.footer)!.click();
 	assert.deepEqual(written.actions, [{ kind: 'agent' }]);
+});
+
+/** The flow card after a commit, with the branch as the host reports it then. */
+function flowCard(phase: 'committing' | 'pushing' | 'committed' | 'pushed', branch: Record<string, unknown>) {
+	const footer = new Node();
+	const opened: string[] = [];
+	const context: Record<string, unknown> = {
+		gitFlow: { folder: '/repo', push: false, phase, seen: true, focus: true }, gitFolder: '/repo', branchState: branch, branchBusy: false,
+		state: { workdir: { commit: phase === 'committing' ? { id: 'x', phase: 'generating', message: 'Generating commit message…' } : undefined } },
+		gitPopupActions: footer, gitPopup: new Node(), branchSearch: new Node(), publishRemoteChoice: undefined,
+		el, button, icon: () => new Node(), codiconSpinner: () => new Node(),
+		composerTabShown: () => false, post: (m: { url: string }) => opened.push(m.url),
+		pushFromGitFlow: (action: string) => opened.push(action), endGitFlow: () => {},
+	};
+	context.pullRequestAction = production('pullRequestAction', context);
+	production('renderGitFlow', context)();
+	const card = footer.children[0] as Node;
+	const row = card ? nodes(card, 'git-changes-row')[0] : undefined;
+	return { card, buttons: (row?.children ?? []) as Node[], opened };
+}
+
+test('a commit in progress shows its progress, and nothing to press', () => {
+	const { card, buttons } = flowCard('committing', { current: 'feat' });
+	assert.match(card.textContent, /Generating commit message/);
+	assert.equal(buttons.length, 0);
+});
+
+test('after a commit the next step is Push, focused, beside Create PR in the same style', () => {
+	const { card, buttons, opened } = flowCard('committed', { current: 'feat', upstream: { remote: 'origin', branch: 'feat', ahead: 1, behind: 0 }, remotes: [{ name: 'origin' }], pullRequest: 'https://github.com/o/r/pull/new/feat' });
+	assert.match(card.textContent, /Committed on feat/);
+	assert.deepEqual(buttons.map(b => b.textContent), ['Push1', 'Create PR']);
+	assert.equal(buttons[0].className, 'git-changes-commit primary');
+	assert.equal(buttons[1].className, 'git-changes-commit push');
+	assert.ok(buttons[0].focused);
+	for (const b of buttons) { b.click(); }
+	assert.deepEqual(opened, ['push', 'https://github.com/o/r/pull/new/feat']);
+});
+
+test('an unpublished branch offers Publish after a commit', () => {
+	const { buttons } = flowCard('committed', { current: 'feat', remotes: [{ name: 'origin' }] });
+	assert.deepEqual(buttons.map(b => b.textContent), ['Publish branch']);
+});
+
+test('after the push, Create PR is the one next step', () => {
+	const { card, buttons } = flowCard('pushed', { current: 'feat', upstream: { remote: 'origin', branch: 'feat', ahead: 0, behind: 0 }, remotes: [{ name: 'origin' }], pullRequest: 'https://github.com/o/r/pull/new/feat' });
+	assert.match(card.textContent, /Pushed to origin\/feat/);
+	assert.deepEqual(buttons.map(b => b.textContent), ['Create PR']);
+	assert.equal(buttons[0].className, 'git-changes-commit primary');
 });

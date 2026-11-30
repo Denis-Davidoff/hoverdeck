@@ -1,5 +1,5 @@
 // A mini window: one browser tab's page in a window of its own, for a quick look. It opens in
-// the middle of the screen at 70% of its size, with a bar on top — back, forward, reload, the
+// the middle of the screen, 70% of its width and 90% of its height, with a bar on top — back, forward, reload, the
 // address, and "Open as Tab" at the right, which puts the page back into the main window as a
 // tab. The bar is the window's handle: it is dragged by it.
 //
@@ -15,8 +15,9 @@ import { exitPageFullScreen } from './fullScreen';
 
 /** The bar's height in CSS pixels, as `mini.html` draws it. */
 const barHeight = 40;
-/** The share of the screen's free area the window takes, each way. */
-const share = 0.7;
+/** The share of the screen's free area the window takes across and down (asked for: 90% high). */
+const widthShare = 0.7;
+const heightShare = 0.9;
 /** How far each further mini window on a screen is moved down and right, and after how many it starts over. */
 const cascade = 28;
 const cascadeSteps = 6;
@@ -71,8 +72,8 @@ export class MiniWindow {
 	constructor(owner: BrowserWindow, private readonly view: WebContentsView, private readonly host: MiniHost, options: MiniOptions = {}) {
 		const display = owner.isVisible() ? screen.getDisplayMatching(owner.getBounds()) : screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
 		const area = display.workArea;
-		const width = Math.max(480, Math.round(area.width * share));
-		const height = Math.max(360, Math.round(area.height * share));
+		const width = Math.min(area.width, Math.max(480, Math.round(area.width * widthShare)));
+		const height = Math.min(area.height, Math.max(360, Math.round(area.height * heightShare)));
 		// Each mini window already on this screen moves the next one down and right, so a link
 		// opened from a mini window does not land exactly over it; back to the centre after a few.
 		const others = [...windows.values()].filter((mini) => !mini.window.isDestroyed() && screen.getDisplayMatching(mini.window.getBounds()).id === display.id).length;
@@ -80,14 +81,15 @@ export class MiniWindow {
 		// macOS makes a window opened while the application is in full screen a full-screen window
 		// too — a tab of the full-screen one, by the default "Prefer tabs: in full screen" — so a
 		// link opened from a main window in full screen took the whole screen (measured: 1800×1130
-		// instead of 70%). Such a window is made not full-screenable (macOS then leaves it a plain
+		// instead of its own size). Such a window is made not full-screenable (macOS then leaves it a plain
 		// window) and a full-screen auxiliary (`visibleOnFullScreen` without joining every Space), so
 		// it shows over the full-screen window instead of on another desktop; once shown it gets its
 		// own full screen back (the green button, a page's `requestFullscreen`).
 		const overFullScreen = process.platform === 'darwin' && BrowserWindow.getAllWindows().some((w) => !w.isDestroyed() && w.isVisible() && w.isFullScreen());
 		this.window = new BrowserWindow({
-			x: Math.round(area.x + (area.width - width) / 2) + step,
-			y: Math.round(area.y + (area.height - height) / 2) + step,
+			// At 90% high a cascaded window would pass the bottom of the screen: kept inside the free area.
+			x: Math.min(Math.round(area.x + (area.width - width) / 2) + step, area.x + area.width - width),
+			y: Math.min(Math.round(area.y + (area.height - height) / 2) + step, area.y + area.height - height),
 			width,
 			height,
 			minWidth: 360,
@@ -251,6 +253,9 @@ export function miniCommand(window: BrowserWindow, command: AppCommand): boolean
 			mini.receive('forward');
 			break;
 		case 'focusAddressBar':
+			// The page's view holds the keyboard as often as not: the bar takes it first, or its
+			// field gets the caret and the keys still go to the page.
+			mini.window.webContents.focus();
 			mini.window.webContents.send(Channel.MiniFocusAddress);
 			break;
 	}

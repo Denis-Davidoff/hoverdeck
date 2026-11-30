@@ -4,6 +4,8 @@
 // what is chosen; Escape or a click outside opens nothing. It is an overlay (overlays.ts): the pages
 // it covers are pictures while it is open.
 import { codicon } from './iconTab';
+import { focusField, rememberKeyboard } from './keyboard';
+import { suggestIcon } from './suggestIcon';
 import { trackOverlay } from './overlays';
 import { inlineCompletion, looksLikeAddress, rankSuggestions, type Candidate } from '../../shared/launcherSuggest';
 
@@ -34,7 +36,7 @@ export function showLauncher(src: LauncherSource): void {
 	if (open) {
 		return;
 	}
-	const restore = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	const restore = rememberKeyboard();
 	const candidates = src.candidates();
 	const box = document.createElement('div');
 	box.className = 'launcher';
@@ -80,15 +82,7 @@ export function showLauncher(src: LauncherSource): void {
 			element.setAttribute('role', 'option');
 			element.setAttribute('aria-selected', String(index === active));
 			element.classList.toggle('active', index === active);
-			if (row.favicon) {
-				const img = document.createElement('img');
-				img.className = 'launcher-favicon';
-				img.src = row.favicon;
-				img.alt = '';
-				element.append(img);
-			} else {
-				element.append(codicon(row.icon, 'launcher-icon'));
-			}
+			element.append(suggestIcon({ favicon: row.favicon, codicon: row.icon }));
 			const text = document.createElement('span');
 			text.className = 'launcher-text';
 			const label = document.createElement('span');
@@ -246,11 +240,11 @@ export function showLauncher(src: LauncherSource): void {
 		document.removeEventListener('pointerdown', outside, true);
 		box.remove();
 		if (restoreFocus) {
-			restore?.focus();
+			restore();
 		}
 	}
 
 	open = { close };
-	input.focus();
+	focusField(input);
 	update();
 }

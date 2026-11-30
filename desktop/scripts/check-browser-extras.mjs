@@ -168,6 +168,21 @@ try {
 
 	const errors = ui.logs.filter((l) => /error|exception/i.test(l));
 	check('the application renderer logged no errors', errors.length === 0, errors.join(' | '));
+
+	// The window's own renderer going (as after a night asleep) reloads the window, and its page
+	// is the same page, laid out again; the log says why.
+	const keptPage = await connect(await app.waitFor((t) => t.url === `${base}/p`, 'the page before the window goes'));
+	await keptPage.evaluate('window.__kept = 7');
+	const pageId = await app.mainEval(`process.mainModule.require('electron').webContents.getAllWebContents().find(w => w.getURL() === ${JSON.stringify(`${base}/p`)}).id`);
+	await app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows().find(w => w.webContents.getURL().startsWith('hoverdeck://') || w.webContents.getURL().startsWith('http://localhost')).webContents.forcefullyCrashRenderer()`);
+	const windowState = () => app.mainEval(`(() => { const e = process.mainModule.require('electron'); const w = e.BrowserWindow.getAllWindows().find(x => x.webContents.getType() === 'window' && !x.getParentWindow() && x.contentView.children.length > 0); if (!w) return 'none'; const c = w.webContents; const p = e.webContents.getAllWebContents().find(x => x.getURL() === ${JSON.stringify(`${base}/p`)}); const shown = p && w.contentView.children.some(v => v.webContents === p && v.getVisible()); return c.isCrashed() ? 'crashed' : c.isLoading() ? 'loading' : shown ? 'shown' : 'up'; })()`);
+	const recovered = await until(windowState, (s) => s === 'shown', 15_000);
+	check('the window\'s renderer gone, the window reloads and lays its page out again', recovered === 'shown', recovered);
+	const samePage = await app.mainEval(`process.mainModule.require('electron').webContents.getAllWebContents().find(w => w.getURL() === ${JSON.stringify(`${base}/p`)})?.id`);
+	const kept = await Promise.race([keptPage.evaluate('window.__kept'), sleep(3000).then(() => 'no answer')]);
+	check('and the page is the same page, not loaded again', samePage === pageId && kept === 7, `${pageId} → ${samePage}, ${kept}`);
+	const logged = await app.mainEval(`process.mainModule.require('node:fs').readFileSync(process.mainModule.require('node:path').join(process.mainModule.require('electron').app.getPath('userData'), 'logs', 'hoverdeck.log'), 'utf8')`);
+	check('the log says the window\'s renderer went and the window was reloaded', /renderer gone reason=\S+/.test(logged) && /window#\d+ reload/.test(logged), logged.split('\n').slice(-4).join(' | '));
 } catch (error) {
 	if (!failed) {
 		console.log(`FAIL ${error.message}`);
