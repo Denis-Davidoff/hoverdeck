@@ -1,6 +1,6 @@
 import * as assert from 'node:assert';
 import { test } from 'node:test';
-import { codeBlock, link, placeholderNames, splitPlaceholders, toggleInline, toggleLines, type TextEdit } from './markdownEdit.ts';
+import { codeBlock, link, placeholderNames, splitPlaceholders, toggleInline, toggleLines, wrapSelection, type TextEdit } from './markdownEdit.ts';
 
 function apply(value: string, edit: TextEdit): { value: string; selected: string } {
 	const next = value.slice(0, edit.start) + edit.text + value.slice(edit.end);
@@ -89,4 +89,20 @@ test('a link selects what is left to type', () => {
 test('placeholders are named once each, by the rule the host fills them by', () => {
 	assert.deepStrictEqual(placeholderNames('Review {{pr}} on {{ branch }}', 'again {{pr}} {{9bad}} {{a-b}}'), ['pr', 'branch', 'a-b']);
 	assert.deepStrictEqual(splitPlaceholders('a {{x}} b'), [{ text: 'a ' }, { param: 'x', raw: '{{x}}' }, { text: ' b' }]);
+});
+
+test('a mark typed over a selection wraps it and keeps it selected', () => {
+	assert.deepStrictEqual(wrapSelection('say hello now', 4, 9, '*'), { start: 4, end: 9, text: '*hello*', selectionStart: 5, selectionEnd: 10 });
+	assert.deepStrictEqual(wrapSelection('a b', 2, 3, '('), { start: 2, end: 3, text: '(b)', selectionStart: 3, selectionEnd: 4 });
+	assert.deepStrictEqual(wrapSelection('a b', 2, 3, '«'), { start: 2, end: 3, text: '«b»', selectionStart: 3, selectionEnd: 4 });
+});
+
+test('nothing selected, or a character that wraps nothing, is typed as usual', () => {
+	assert.strictEqual(wrapSelection('abc', 1, 1, '*'), undefined);
+	assert.strictEqual(wrapSelection('abc', 0, 2, 'x'), undefined);
+});
+
+test('a backtick over several lines makes a code block', () => {
+	const edit = wrapSelection('one\ntwo', 0, 7, '`')!;
+	assert.strictEqual(edit.text, '```\none\ntwo\n```');
 });

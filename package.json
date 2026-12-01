@@ -2,7 +2,7 @@
 	"name": "hoverdeck",
 	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
 	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals — in VS Code, in Chrome and from your phone.",
-	"version": "1.0.12",
+	"version": "1.0.13",
 	"enabledApiProposals": [
 		"externalUriOpener",
 		"browser"
@@ -220,6 +220,7 @@
 		"onCommand:hoverdeck.chat.addScreenshot",
 		"onCommand:hoverdeck.chat.addPage",
 		"onCommand:hoverdeck.chat.attachExplorerResources",
+		"onCommand:hoverdeck.chat.pasteAsLink",
 		"onCommand:hoverdeck.chat.attachEditorSelection",
 		"onCommand:hoverdeck.recording.start",
 		"onCommand:hoverdeck.recording.startChat",
@@ -590,6 +591,12 @@
 				"title": "%command.chat.attachExplorerResources.title%",
 				"category": "%category%",
 				"icon": "$(attach)"
+			},
+			{
+				"command": "hoverdeck.chat.pasteAsLink",
+				"title": "%command.chat.pasteAsLink.title%",
+				"category": "%category%",
+				"icon": "$(link)"
 			},
 			{
 				"command": "hoverdeck.chat.attachEditorSelection",
@@ -976,6 +983,23 @@
 						"default": true,
 						"title": "Sound When Agents Finish",
 						"markdownDescription": "%configuration.chat.sound.enabled.description%"
+					},
+					"hoverdeck.chat.pastedFiles": {
+						"type": "string",
+						"enum": [
+							"ask",
+							"link",
+							"copy"
+						],
+						"enumDescriptions": [
+							"%configuration.chat.pastedFiles.ask%",
+							"%configuration.chat.pastedFiles.link%",
+							"%configuration.chat.pastedFiles.copy%"
+						],
+						"default": "ask",
+						"scope": "application",
+						"title": "Pasted Files",
+						"markdownDescription": "%configuration.chat.pastedFiles.description%"
 					},
 					"hoverdeck.chat.sound.activeChat": {
 						"type": "boolean",
@@ -1478,6 +1502,13 @@
 			}
 		],
 		"menus": {
+			"webview/context": [
+				{
+					"command": "hoverdeck.chat.pasteAsLink",
+					"group": "9_cutcopypaste@10",
+					"when": "webviewSection == 'hoverdeckComposer'"
+				}
+			],
 			"explorer/context": [
 				{
 					"command": "hoverdeck.chat.attachExplorerResources",
@@ -1738,6 +1769,10 @@
 				{
 					"command": "hoverdeck.chat.closeTab",
 					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.pasteAsLink",
+					"when": "hoverdeck.chatFocused"
 				},
 				{
 					"command": "hoverdeck.chat.keepAwake",

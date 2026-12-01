@@ -226,6 +226,34 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     out: it stays alive and unseen until the application quits.
   `check:extras` ends the window's renderer and checks the reload, the same page shown again, and
   the log lines.
+- **A window frozen with its renderers alive.** Reported again after the fix above (2026-11-30):
+  the window frozen after idle. The log of the installed build showed every restart by the user
+  right after a `power resume`, and nothing else — no renderer or child gone, no `unresponsive`.
+  So the processes ran and answered while no frame reached the screen. Two changes:
+  - **The GPU and compositor field trials are off** (`index.ts`; see "Chrome's field trials").
+  - **A frame watch** (`watchFrames` in `windowWatch.ts`): while the window is focused, every 30 s
+    and 1–2 s after focus, show, restore, `resume`, `unlock-screen` and any display change, the
+    window's renderer is asked for one `requestAnimationFrame`. **Only a focused window is asked**:
+    an occluded one gets no frames by design (in a check run, which keeps occluded windows drawing,
+    an unfocused one is asked too). **Nor a window whose page Chromium reports hidden, nor one between
+    `lock-screen`/`suspend` and `unlock-screen`/`resume`**: a display that sleeps while the system
+    stays awake (the chat's keep-awake holds only system sleep) leaves the window focused and
+    visible to `isFocused()`/`isVisible()` while Chromium marks it occluded and draws nothing, and
+    the watch then reloaded it every 10 min all night — every terminal ended with it
+    (`did-start-navigation` → `shells.closeAll()`), unsaved editor text lost, the GPU process killed
+    each time. The probe answers "not due" for `document.visibilityState !== 'visible'` (asked at its start and again at its timeout, since a display can sleep while it waits), and for a
+    timer that fired over a second late (the renderer was in a long task, so the frame was not
+    missed, only not yet due). Reviewed, not measured on a sleeping display. A window closed during a recovery step ends it quietly: `window.isDestroyed()` is asked before `window.webContents`, whose getter throws on a closed window. None within 2.5 s is a stuck picture, and the window is brought
+    back step by step, each step logged and the frame asked again after it: every WebContents
+    `invalidate()`d; the GPU process ended (`process.kill` on its pid from `getAppMetrics`, Chromium
+    starts a new one; at most once in 10 min for the application, since Chromium falls back to
+    software after a few GPU crashes); the window reloaded (once in 10 min). A renderer that does
+    not answer the question at all is left to the hang path. Measured with the frame stubbed in a
+    check window (`window.requestAnimationFrame = () => 0`): invalidate, GPU restart, reload, and
+    frames back; an untouched window over 50 s logged nothing. **Not measured on the real freeze** —
+    read `hoverdeck.log` next time: `no frame` lines say which step brought it back, and their
+    absence while the window is frozen means the renderer draws and the stuck part is elsewhere
+    (the pages' views, which are not probed).
 - **Chromium's hang detector did not fire in the checks.** A page in an endless loop, the
   window in front, mouse and key events sent with `sendInputEvent` for 40 s: no
   `unresponsive`. The check emits the event from main and tests the application's half;
@@ -587,6 +615,16 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     the UAF detector), which cost speed, and Chrome's own UI and services. Plus the V8 trial
     `V8SqrtAllocationLimits` (a heap-growth heuristic for the garbage collector): its parameters
     in Chrome are V8's defaults, so `--js-flags=--sqrt-allocation-limits` alone matches it.
+    **The nine that change how frames are made and shown are off by default since 2026-11-30**
+    (`CADisplayLinkInGpu`, `HideDelegatedFrameHostMac`, `ThrottleRepeatedNoDamageFrames`, the
+    Graphite and GPU resource-pool ones, `SendGPUChannelEarly`): they went in on 11-27, the window
+    was first found frozen after idle on 11-28, and after the renderer-gone fix the freezes went on
+    with no process gone and no hang logged — the shape of frames that stop reaching the screen,
+    which is exactly what a display link that does not restart after sleep, or a frame host left
+    hidden after occlusion, would do. Not proven to be the cause; see
+    [A window frozen with its renderers alive](#a-window-frozen-with-its-renderers-alive).
+    `HOVERDECK_GPU_TRIALS=1` turns them back on, to measure. The eight kept are event dispatch,
+    task scheduling, ICU, heap and network.
     Verified: both reach the renderers and the GPU process (`ps -o command`). Measured by the user
     on Speedometer 3.1 (2026-11-27): with these and the picture fix below the score reached the
     top, on par with Chrome. Their method, worth keeping: the top score comes on the second run,

@@ -32,6 +32,12 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.0.13 — 2026-12-01
+
+- **Paste a file as a link** — a large file copied from disk can be attached by its path instead of a copy; "Paste as Link to File" is in the message box's context menu.
+- **Markdown as you type** — headings, quotes, code, bold, italic and text in quotation marks are marked in the message box and drawn as Markdown once sent; list markers show in yellow.
+- **Formatting keys** — ⌘B, ⌘I, ⌘E and ⌘K in the message box, and a mark typed over a selection wraps it.
+
 ## 1.0.12 — 2026-11-30
 
 - **Commit, then push** — the Git window stays open after Commit and Commit & Push, showing the commit's progress and then the next step: Push, Publish branch or Create PR.

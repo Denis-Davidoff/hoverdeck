@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { composerLinks, composerListEdit } from './composerFormatting.ts';
+import { markdownSegments } from './markdownMarks.ts';
 
 const source = readFileSync('preview-src/chat.ts', 'utf8');
 const lift = (name: string) => new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`).exec(source)![0];
@@ -21,7 +22,7 @@ function fixture() {
 	let items: any[] = [];
 	const panel = { classList: { contains: () => false } };
 	const context = {
-		input, composerLinks, composerListEdit, composerLinkPress: undefined, draggedAttachment: undefined,
+		input, markdownSegments, composerLinks, composerListEdit, composerLinkPress: undefined, draggedAttachment: undefined,
 		inputMirror: { querySelectorAll: () => [{ dataset: { url: 'https://google.com/' }, getClientRects: () => [{ left: 10, right: 150, top: 10, bottom: 30 }] }] },
 		isMacView: true, modKey: '⌘', navigator: { platform: 'Mac' }, localFileLink: () => undefined,
 		agentsPanel: panel, allAgentsPanel: panel, historyPanel: panel, agentAppsPanel: panel, skillEditor: panel,
@@ -35,7 +36,7 @@ function fixture() {
 	};
 	const linkEvents = source.slice(source.indexOf('let composerLinkPress:'), source.indexOf('/** The mirror behind the box, kept to its text and its scroll. */'));
 	const keys = source.slice(source.lastIndexOf("input.addEventListener('keydown', event => {"), source.indexOf("sendButton.addEventListener('click', () => {"));
-	const api = runInNewContext(transpileModule([lift('markComposerText'), lift('composerLinkHit'), lift('productLabel'), lift('linkMenu'), linkEvents, keys, '({ markComposerText });'].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText, context);
+	const api = runInNewContext(transpileModule([lift('markComposerText'), lift('markLinksAndCommands'), lift('composerLinkHit'), lift('productLabel'), lift('linkMenu'), linkEvents, keys, '({ markComposerText });'].join('\n'), { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText, context);
 	const event = (type: string, data: any = {}) => {
 		let prevented = false;
 		const event = { type, button: 0, metaKey: false, ctrlKey: false, shiftKey: false, preventDefault() { prevented = true; }, stopPropagation() {}, ...data };

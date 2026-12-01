@@ -7,13 +7,186 @@
 //
 // A renderer that stops answering is waited for `hangAskMs`, then a native question offers to
 // reload the window (its renderer is ended first: a hung one cannot reload itself).
-import { app, dialog, type BrowserWindow } from 'electron';
+//
+// A window can also freeze with every process alive and answering: the renderer runs, but no
+// frame reaches the screen (reported after idle and sleep, with nothing gone in the log). So while
+// the window is focused — and only then: an occluded window gets no frames by design — it is
+// asked for one `requestAnimationFrame`. None within `frameWaitMs` is a stuck picture, and the
+// window is brought back step by step: invalidate, a new GPU process, a reload of the window.
+import { app, dialog, powerMonitor, screen, webContents as allContents, type BrowserWindow } from 'electron';
 import { mayReloadAgain } from './crashBudget';
 import { logEvent } from './diagnosticsLog';
 
 const hangAskMs = 10_000;
+/** How long a focused window may take to draw one frame before it counts as stuck. */
+const frameWaitMs = 2_500;
+/** How often a focused window is asked for a frame. */
+const frameEveryMs = 30_000;
+/** The GPU process is restarted at most once in this long, by any window. */
+const gpuRestartEveryMs = 10 * 60_000;
+let lastGpuRestart = 0;
+
+/**
+ * Answers whether the window's renderer produced a frame; `undefined` when it could not be asked, or
+ * when no frame was due. Two answers are not a stuck picture and must not lead to a reload:
+ * - a page Chromium reports hidden: a window occluded by a sleeping display, a locked screen or
+ *   another window gets no frames by design, while `isFocused()` and `isVisible()` stay true;
+ * - a timer that fired late: the renderer was busy in a long task, so the frame was not missed but
+ *   not yet due.
+ */
+async function drewFrame(window: BrowserWindow): Promise<boolean | undefined> {
+	// A closed window's `webContents` getter throws ("Object has been destroyed"), so ask first.
+	if (window.isDestroyed()) {
+		return undefined;
+	}
+	const contents = window.webContents;
+	if (contents.isDestroyed() || contents.isLoading() || contents.isCrashed()) {
+		return undefined;
+	}
+	const probe = `new Promise((done) => {
+		if (document.visibilityState !== 'visible') { done('hidden'); return; }
+		const started = performance.now();
+		requestAnimationFrame(() => done(true));
+		setTimeout(() => done(document.visibilityState !== 'visible' ? 'hidden' : performance.now() - started > ${frameWaitMs + 1_000} ? 'busy' : false), ${frameWaitMs});
+	})`;
+	const asked = contents.executeJavaScript(probe, false).then((value) => value === true ? true : value === false ? false : undefined, () => undefined);
+	// A renderer that does not answer at all is the hang path's to report, not this one's.
+	let timer: NodeJS.Timeout | undefined;
+	const silent = new Promise<undefined>((done) => { timer = setTimeout(() => done(undefined), frameWaitMs + 2_000); });
+	try {
+		return await Promise.race([asked, silent]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+function invalidateAll(): void {
+	for (const contents of allContents.getAllWebContents()) {
+		if (!contents.isDestroyed()) {
+			contents.invalidate();
+		}
+	}
+}
+
+/** Ends the GPU process so that Chromium starts a new one; answers whether one was ended. */
+function restartGpu(): boolean {
+	const gpu = app.getAppMetrics().find((metric) => metric.type === 'GPU');
+	if (!gpu) {
+		return false;
+	}
+	try {
+		process.kill(gpu.pid);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function watchFrames(window: BrowserWindow, quitting: () => boolean): void {
+	let checking = false;
+	let pending: NodeJS.Timeout | undefined;
+	let lastReload = 0;
+	// Between a lock or a suspend and its end nothing is drawn by design; a check there would read
+	// every missing frame as a fault and reload the window (its terminals and unsaved text with it).
+	let asleep = false;
+
+	// A check run keeps drawing occluded windows (index.ts), so there an unfocused one must draw too.
+	const drawsUnfocused = process.env['HOVERDECK_CHECK'] === '1';
+	const shouldCheck = (): boolean =>
+		!quitting() && !asleep && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && (window.isFocused() || drawsUnfocused);
+
+	const wait = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+
+	const check = async (why: string): Promise<void> => {
+		if (checking || !shouldCheck()) {
+			return;
+		}
+		checking = true;
+		try {
+			if ((await drewFrame(window)) !== false || !shouldCheck()) {
+				return;
+			}
+			logEvent(`window#${window.id} no frame (${why}); invalidating`);
+			invalidateAll();
+			await wait(500);
+			if ((await drewFrame(window)) !== false || !shouldCheck()) {
+				logEvent(`window#${window.id} frames back after invalidate`);
+				return;
+			}
+			const now = Date.now();
+			if (now - lastGpuRestart > gpuRestartEveryMs && restartGpu()) {
+				lastGpuRestart = now;
+				logEvent(`window#${window.id} still no frame; GPU process restarted`);
+				await wait(3_000);
+				invalidateAll();
+				if ((await drewFrame(window)) !== false || !shouldCheck()) {
+					logEvent(`window#${window.id} frames back after GPU restart`);
+					return;
+				}
+			}
+			if (now - lastReload > gpuRestartEveryMs && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+				lastReload = now;
+				logEvent(`window#${window.id} still no frame; reloading the window`);
+				window.webContents.reload();
+			} else {
+				logEvent(`window#${window.id} still no frame; recovery already tried recently`);
+			}
+		} finally {
+			checking = false;
+		}
+	};
+
+	const soon = (why: string, delay: number): void => {
+		if (pending) {
+			clearTimeout(pending);
+		}
+		pending = setTimeout(() => {
+			pending = undefined;
+			void check(why);
+		}, delay);
+	};
+
+	const onFocus = (): void => soon('focus', 1_000);
+	const onPower = (): void => {
+		asleep = false;
+		soon('wake', 2_000);
+	};
+	const onSleep = (): void => {
+		asleep = true;
+		if (pending) {
+			clearTimeout(pending);
+			pending = undefined;
+		}
+	};
+	const onDisplay = (): void => soon('display', 2_000);
+	window.on('focus', onFocus);
+	window.on('show', onFocus);
+	window.on('restore', onFocus);
+	powerMonitor.on('resume', onPower);
+	powerMonitor.on('unlock-screen', onPower);
+	powerMonitor.on('lock-screen', onSleep);
+	powerMonitor.on('suspend', onSleep);
+	screen.on('display-added', onDisplay);
+	screen.on('display-removed', onDisplay);
+	screen.on('display-metrics-changed', onDisplay);
+	const timer = setInterval(() => void check('periodic'), frameEveryMs);
+	window.on('closed', () => {
+		clearInterval(timer);
+		if (pending) {
+			clearTimeout(pending);
+		}
+		powerMonitor.off('resume', onPower);
+		powerMonitor.off('unlock-screen', onPower);
+		powerMonitor.off('lock-screen', onSleep);
+		powerMonitor.off('suspend', onSleep);
+		screen.off('display-added', onDisplay);
+		screen.off('display-removed', onDisplay);
+		screen.off('display-metrics-changed', onDisplay);
+	});
+}
 
 export function watchAppWindow(window: BrowserWindow, quitting: () => boolean): void {
+	watchFrames(window, quitting);
 	const contents = window.webContents;
 	const gone: number[] = [];
 	let restarting = false;

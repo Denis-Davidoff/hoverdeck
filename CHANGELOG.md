@@ -1,5 +1,9 @@
 # Changelog
 
+**1.0.13** — Paste a file copied from disk as a link to it instead of a copy ("Paste as Link to File" in the message box's context menu). Markdown is marked as you type in the message box — headings, quotes, code, bold, italic, quoted text — and drawn as Markdown once sent, with list markers in yellow. ⌘B, ⌘I, ⌘E and ⌘K format the message, and a mark typed over a selection wraps it.
+
+**Chrome plugin 1.0.13** — Paste a file copied from disk as a link to it instead of a copy ("Paste as Link to File" in the message box's context menu). Markdown is marked as you type in the message box — headings, quotes, code, bold, italic, quoted text — and drawn as Markdown once sent, with list markers in yellow. ⌘B, ⌘I, ⌘E and ⌘K format the message, and a mark typed over a selection wraps it.
+
 **1.0.12** — The Git window stays open after Commit and Commit & Push: it shows the commit's progress, then offers the next step — Push, Publish branch or Create PR. Fixed: with many attachment badges in the message box, the text drifted away from the caret (the last letter of a word could stand to the right of it).
 
 **Chrome plugin 1.0.12** — The Git window stays open after Commit and Commit & Push: it shows the commit's progress, then offers the next step — Push, Publish branch or Create PR. Fixed: with many attachment badges in the message box, the text drifted away from the caret (the last letter of a word could stand to the right of it).

@@ -20,7 +20,7 @@ import { messageFileDiff, messageFileLabel, messageFiles } from '../src/chat/mes
 import { messageContent, type MessageContent, type MessageContentKind } from '../src/chat/messageContent';
 import { fileGridNeighbor, type FileArrow } from './fileNavigation';
 import { composerLinks, composerListChecker, composerListEdit, composerListItem, type ComposerEdit } from './composerFormatting';
-import { codeBlock as mdCodeBlock, link as mdLink, placeholderNames, splitPlaceholders, toggleInline, toggleLines, type TextEdit } from './markdownEdit';
+import { codeBlock as mdCodeBlock, link as mdLink, placeholderNames, splitPlaceholders, toggleInline, toggleLines, wrapSelection, type TextEdit } from './markdownEdit';
 import { fenceEnd } from './markdownFence';
 import { attachmentMarker, readAttachmentMarkers, selectedAttachmentMarkers } from './attachmentMarkers';
 import { portableAttachmentText, prepareAttachmentText, readAttachmentText, type AttachmentText, type PreparedAttachmentText } from '../src/chat/attachmentText';
@@ -28,7 +28,8 @@ import type { TemporaryStorage } from '../src/core/temporaryFiles';
 import { aiFeatures, chatExcerptTurns, defaultFeaturePrompts, featureAgent, featurePromptLimit, readFeatureAiSettings, readTitleRefresh, titleRefreshLimits, type AiFeature, type FeatureAiSettings, type FeatureEffort } from '../src/chat/featureAi';
 import { createRecordingEncoder } from './recording';
 import { clipboardFiles, fileBase64 } from './clipboardFiles';
-import { pastedFileLimit } from '../src/chat/pastedFiles';
+import { fileSizeText, pastedFileLimit, pastedLinkThreshold } from '../src/chat/pastedFiles';
+import { fenceCloses, fenceOpen, markdownSegments, quoteMarker, type ListLine, type MarkdownSegment } from './markdownMarks';
 import { maxRecordingSeconds, minRecordingSeconds, readRecordingQuality, readRecordingSeconds, recordingProfiles, type RecordingQuality } from '../src/browser/recordingQuality';
 import { localFileLink } from '../src/chat/fileLinks';
 import { namesFile, resolveFileIcon, type FileIconTable } from '../src/chat/fileIconTable';
@@ -289,11 +290,20 @@ function renderChromeConnection(request: ChatViewState['chromeConnectionRequest'
 const attachmentsRow = el('div', { class: 'attachments' });
 const pasteStatus = el('div', { class: 'paste-status' });
 pasteStatus.hidden = true;
+/**
+ * "Link to the file on disk, or a copy?" — an element of its own: the status line beside it is
+ * rewritten by every later paste, and writing over the question took its buttons away while the
+ * paste queue waited on its answer, so Send stayed disabled until the view reloaded.
+ */
+const pasteChoice = el('div', { class: 'paste-status paste-choice' });
+pasteChoice.hidden = true;
 pasteStatus.setAttribute('role', 'status');
 let pendingPasteCount = 0;
 let pasteSequence = 0;
 let pasteQueue = Promise.resolve();
 const pastedFileRequests = new Map<string, (error?: string) => void>();
+type PastedLinks = { readonly tokens: readonly (string | null)[]; readonly mode: 'ask' | 'link' | 'copy' };
+const pastedLinkRequests = new Map<string, (answer: PastedLinks) => void>();
 const videoRecordingLabel = el('span', { class: 'video-recording-label' });
 const videoPauseButton = button([icon('debug-pause')], { class: 'ghost', title: 'Pause video recording' });
 const videoStopButton = button([icon('debug-stop')], { class: 'ghost', title: 'Stop video recording' });
@@ -305,6 +315,8 @@ let videoIsPaused = false;
 videoPauseButton.addEventListener('click', () => post({ type: 'controlRecording', action: videoIsPaused ? 'resume' : 'pause' }));
 videoStopButton.addEventListener('click', () => post({ type: 'controlRecording', action: 'stop' }));
 const input = el('textarea', { class: 'input' });
+// VS Code's own context menu over the box gets "Paste as Link to File" (`webview/context`, `webviewSection`).
+input.setAttribute('data-vscode-context', JSON.stringify({ webviewSection: 'hoverdeckComposer' }));
 input.rows = 1;
 const defaultPlaceholder = 'Start typing here…';
 input.placeholder = defaultPlaceholder;
@@ -583,7 +595,7 @@ const inputActions = el('div', { class: 'input-actions' },
 	el('span', { class: 'send-slot send-controls' }, sendButton, sendOptionsButton), el('span', { class: 'send-slot' }, micButton));
 inputWrap.append(attachmentsRow);
 const inputArea = el('div', { class: 'input-area' }, inputWrap, inputActions);
-const composer = el('div', { class: 'composer' }, videoRecordingBar, pasteStatus, voiceError, inputArea, toolbar);
+const composer = el('div', { class: 'composer' }, videoRecordingBar, pasteChoice, pasteStatus, voiceError, inputArea, toolbar);
 /** Asked when another agent is picked for a conversation that has started. */
 const switchCard = el('div', { class: 'switch-card' });
 /** The toolbar skills the tab's agent offers, above the message box. */
@@ -3468,11 +3480,18 @@ function themeFileIcon(name: string): HTMLElement | undefined {
  * (`namesFile`, outside inline code): how a prompt shows `src/chat/chatView.ts`.
  * Other nodes are passed through as they are.
  */
-function withFileIcons(nodes: readonly Node[]): Node[] {
+function withFileIcons(nodes: readonly Node[], inCode = false): Node[] {
  if (!fileIconTable) { return [...nodes]; }
  const table = fileIconTable;
  const out: Node[] = [];
  for (const node of nodes) {
+  // A Markdown mark (`markComposerText`) holds the words it marks: a path in a heading, a quote or
+  // inline code keeps its icon, inline code by the code rule.
+  if (node instanceof HTMLElement && /(^|\s)md-/.test(node.className) && !node.classList.contains('md-mark')) {
+   node.replaceChildren(...withFileIcons([...node.childNodes], inCode || node.classList.contains('md-code')));
+   out.push(node);
+   continue;
+  }
   if (node.nodeType !== Node.TEXT_NODE) { out.push(node); continue; }
   const text = node.textContent ?? '';
   let last = 0;
@@ -3485,7 +3504,7 @@ function withFileIcons(nodes: readonly Node[]): Node[] {
    const token = m[2].slice(0, end);
    if (!token) { continue; }
    const start = m.index + m[1].length;
-   const fileIcon = namesFile(table, token, false) ? themeFileIcon(token) : undefined;
+   const fileIcon = namesFile(table, token, inCode) ? themeFileIcon(token) : undefined;
    if (!fileIcon) { continue; }
    if (start > last) { out.push(document.createTextNode(text.slice(last, start))); }
    out.push(fileIcon, document.createTextNode(token));
@@ -4674,6 +4693,9 @@ vscode.onMessage(message => {
 			return;
 		case 'pastedFileResult':
 			pastedFileRequests.get(message.id)?.(message.error);
+			return;
+		case 'pastedFileLinks':
+			pastedLinkRequests.get(message.id)?.({ tokens: message.tokens, mode: message.mode });
 			return;
 		case 'recordingStatus': {
 			videoRecordingBar.hidden = !message.state;
@@ -8900,22 +8922,34 @@ function sentAttachmentChip(entry: Extract<ChatEntry, { kind: 'user' }>, referen
 function renderPromptText(text: string, chipFor: (reference: string) => AttachmentChip | undefined): HTMLElement {
 	const root = el('div', { class: 'bubble-text prompt-formatted' });
 	const frames: { spaces: number; kind: string; list: HTMLElement; last: HTMLElement }[] = [];
-	const appendText = (target: HTMLElement, text: string) => target.append(...markAttachmentTokens(text, chipFor, rest => withFileIcons(markComposerText(rest, knownCommands(state), true))));
+	const known = knownCommands(state);
+	// A quote or a code line is drawn as one block: its marks are several spans, and a block style on
+	// each of them stacked one full-width box per span.
+	const appendText = (target: HTMLElement, text: string, fenced = false, block?: 'quote' | 'fence') => {
+		const md = markdownSegments(text, fenced);
+		const nodes = markAttachmentTokens(text, chipFor, (rest, offset) => withFileIcons(markComposerText(rest, known, true, { segments: md, offset })));
+		if (block) { target.append(el('span', { class: `md-line md-line-${block}` }, ...nodes)); } else { target.append(...nodes); }
+	};
 	const lines = text.split('\n');
 	const continues = composerListChecker(lines);
 	let fence: string | undefined;
 	lines.forEach((line, index) => {
-		const delimiter = /^[ \t]*(`{3,}|~{3,})/.exec(line)?.[1];
-		if (delimiter) {
-			if (!fence) { fence = delimiter; }
-			else if (delimiter[0] === fence[0] && delimiter.length >= fence.length) { fence = undefined; }
+		// The fence rule of the message box's marks (`markdownMarks.ts`), so the two draw one text alike.
+		const inside = !!fence;
+		let delimiter = false;
+		if (fence) {
+			if (fenceCloses(line, fence)) { fence = undefined; delimiter = true; }
+		} else {
+			const opens = fenceOpen(line);
+			if (opens) { fence = opens; delimiter = true; }
 		}
-		const found = fence || delimiter ? undefined : composerListItem(line);
+		const code = inside || delimiter;
+		const found = code ? undefined : composerListItem(line);
 		// A numbered list starts at 1 or a; "3. later" on its own is a sentence.
 		const item = found && continues(index, found) ? found : undefined;
 		if (!item || !item.content.trim()) {
 			frames.length = 0;
-			appendText(root, line);
+			appendText(root, line, inside && !delimiter, code ? 'fence' : quoteMarker(line) ? 'quote' : undefined);
 			if (index < lines.length - 1) { root.append(document.createTextNode('\n')); }
 			return;
 		}
@@ -10705,11 +10739,11 @@ document.addEventListener('dragend', endAttachmentDrag);
  * Tokens drawn as chips. The token's own characters keep their width, so the mirror stays
  * aligned with the textarea's caret: the icon sits over `[@`, the brackets are transparent.
  */
-function markAttachmentTokens(text: string, chipFor: (reference: string) => AttachmentChip | undefined, rest: (text: string) => Node[]): Node[] {
+function markAttachmentTokens(text: string, chipFor: (reference: string) => AttachmentChip | undefined, rest: (text: string, offset: number) => Node[]): Node[] {
 	const out: Node[] = [];
 	let last = 0;
 	for (const token of tokensIn(text)) {
-		if (token.start > last) { out.push(...rest(text.slice(last, token.start))); }
+		if (token.start > last) { out.push(...rest(text.slice(last, token.start), last)); }
 		const chip = chipFor(token.reference);
 		const mark = chip ? chipIcon(chip) : icon('link');
 		mark.classList.add('att-token-icon');
@@ -10731,7 +10765,7 @@ function markAttachmentTokens(text: string, chipFor: (reference: string) => Atta
 			el('span', { class: 'att-token-hide att-token-x', text: ']' })));
 		last = token.end;
 	}
-	if (last < text.length) { out.push(...rest(text.slice(last))); }
+	if (last < text.length) { out.push(...rest(text.slice(last), last)); }
 	return out;
 }
 
@@ -11326,8 +11360,28 @@ function markCommands(text: string, known: ReadonlySet<string>): Node[] {
 	return out;
 }
 
+/**
+ * Markdown, links and commands over a piece of text, without changing any character. `md` is the
+ * Markdown of the whole text this piece was cut from (`markdownSegments`), with the piece's offset in
+ * it; without it the piece is read on its own. Code takes no link or command marks.
+ */
+function markComposerText(text: string, known: ReadonlySet<string>, interactive = false, md?: { readonly segments: readonly MarkdownSegment[]; readonly offset: number }): Node[] {
+	const segments = md?.segments ?? markdownSegments(text);
+	const offset = md ? md.offset : 0;
+	const nodes: Node[] = [];
+	for (const segment of segments) {
+		const start = Math.max(segment.start - offset, 0), end = Math.min(segment.end - offset, text.length);
+		if (end <= start) { continue; }
+		const piece = text.slice(start, end);
+		if (!segment.classes.length) { nodes.push(...markLinksAndCommands(piece, known, interactive)); continue; }
+		const code = segment.classes.includes('md-code') || segment.classes.includes('md-fence');
+		nodes.push(el('span', { class: segment.classes.join(' ') }, ...(code ? [document.createTextNode(piece)] : markLinksAndCommands(piece, known, interactive))));
+	}
+	return nodes;
+}
+
 /** Colour links without changing any characters or widths in the textarea mirror. */
-function markComposerText(text: string, known: ReadonlySet<string>, interactive = false): Node[] {
+function markLinksAndCommands(text: string, known: ReadonlySet<string>, interactive: boolean): Node[] {
 	const nodes: Node[] = [];
 	let last = 0;
 	for (const link of composerLinks(text)) {
@@ -11391,11 +11445,31 @@ function applyComposerEdit(edit: ComposerEdit, notify = true): void {
 	if (notify) { input.dispatchEvent(new Event('input', { bubbles: true })); }
 }
 
+/**
+ * The list rule of the composer's Enter (`composerListItem`, `composerListContinues`) for the mirror's
+ * marks: an item shows its marker in the list colour and a bar beside it, so the box says Enter will
+ * start the next item (asked for). Only once something follows the marker, or a bare `-` would already
+ * read as a list.
+ */
+function composerListLine(): ListLine {
+	let continues: ReturnType<typeof composerListChecker> | undefined;
+	return (lines, index) => {
+		const line = lines[index];
+		const item = composerListItem(line);
+		if (!item || line.length <= item.indent.length + item.marker.length) { return undefined; }
+		continues ??= composerListChecker(lines);
+		if (!continues(index, item)) { return undefined; }
+		return { indent: item.indent.length, marker: item.marker.length, ordered: item.number !== undefined };
+	};
+}
+
 /** The mirror behind the box, kept to its text and its scroll. */
 function paintInput(): void {
 	// A trailing line break needs something after it, or the mirror's last line
 	// is one short of the textarea's.
-	inputMirror.replaceChildren(...markAttachmentTokens(input.value, chipOfToken, text => markComposerText(text, knownCommands(state))), '\u200b');
+	const md = markdownSegments(input.value, false, composerListLine());
+	const known = knownCommands(state);
+	inputMirror.replaceChildren(...markAttachmentTokens(input.value, chipOfToken, (text, offset) => markComposerText(text, known, false, { segments: md, offset })), '\u200b');
 	inputMirror.scrollTop = input.scrollTop;
 	layoutComposerBadges();
 }
@@ -11637,27 +11711,112 @@ function recall(step: -1 | 1): boolean {
 	return true;
 }
 
+/**
+ * Which pasted files were copied from disk: the host matches them by name and size against the OS
+ * clipboard's file paths and hands back a token per match. Only in VS Code, where that clipboard is
+ * the machine's own; anything late or failed reads as "no file on disk", so the paste goes on as copies.
+ */
+function askPastedLinks(files: readonly File[]): Promise<PastedLinks | undefined> {
+	if (!canPasteHere()) { return Promise.resolve(undefined); }
+	const id = `links-${++pasteSequence}`;
+	return new Promise(resolve => {
+		const timer = setTimeout(() => { pastedLinkRequests.delete(id); resolve(undefined); }, 5_000);
+		pastedLinkRequests.set(id, answer => {
+			clearTimeout(timer);
+			pastedLinkRequests.delete(id);
+			resolve(answer);
+		});
+		post({ type: 'pastedFileLinks', id, files: files.map(file => ({ name: file.name, size: file.size })) });
+	});
+}
+
+/**
+ * Large files copied from disk: link to them where they are, or attach copies? Asked in the strip above
+ * the box, the link focused, so Enter takes it; Escape or Cancel leaves those files out.
+ */
+function askLinkOrCopy(files: readonly File[], untouched: () => boolean): Promise<'link' | 'copy' | 'cancel'> {
+	const total = files.reduce((sum, file) => sum + file.size, 0);
+	const what = files.length === 1 ? `${files[0].name} (${fileSizeText(total)})` : `${files.length} files (${fileSizeText(total)})`;
+	const tooBig = files.some(file => file.size > pastedFileLimit);
+	return new Promise(resolve => {
+		const link = button([icon('link'), el('span', { text: 'Link to file' })], { class: 'primary', title: 'Attach the path; the agent reads the file where it is on disk' });
+		const copy = button([icon('files'), el('span', { text: 'Attach copy' })], {
+			class: 'soft-button',
+			title: tooBig ? 'Files over 64 MB are linked even so' : 'Store a copy in HoverDeck\u2019s temporary folder',
+		});
+		const cancel = button([icon('close')], { class: 'ghost', title: 'Leave these files out (Escape)' });
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); done('cancel'); }
+		};
+		const done = (answer: 'link' | 'copy' | 'cancel') => {
+			const hadFocus = pasteChoice.contains(document.activeElement);
+			pasteChoice.removeEventListener('keydown', onKey);
+			pasteChoice.replaceChildren();
+			pasteChoice.hidden = true;
+			if (hadFocus) { input.focus(); }
+			resolve(answer);
+		};
+		link.addEventListener('click', () => done('link'));
+		copy.addEventListener('click', () => done('copy'));
+		cancel.addEventListener('click', () => done('cancel'));
+		pasteChoice.addEventListener('keydown', onKey);
+		pasteChoice.replaceChildren(
+			el('span', { class: 'paste-choice-text', text: `${what} ${files.length === 1 ? 'is' : 'are'} on disk. Attach a link to ${files.length === 1 ? 'it' : 'them'}, or a copy?` }),
+			el('span', { class: 'paste-choice-actions' }, link, copy, cancel));
+		pasteChoice.hidden = false;
+		// The keyboard comes here only if nothing was typed since the paste: the question arrives after
+		// a round trip to the host, and keys typed meanwhile must not land on a button (Space, Enter).
+		if (untouched()) { link.focus(); }
+	});
+}
+
 input.addEventListener('paste', event => {
 	if (!event.clipboardData || !state) { return; }
 	if (pasteAttachmentTokens(event)) { return; }
 	const files = clipboardFiles(event.clipboardData);
-	if (!files.length) { return; }
+	if (!files.length) {
+		linkPastedFileNames(event.clipboardData.getData('text/plain'));
+		return;
+	}
 	event.preventDefault();
 	const tabId = state.activeTab;
 	const chatId = state.chatId;
 	const text = event.clipboardData.getData('text/plain');
 	if (text) { insertIntoInput(text); }
+	const afterPaste = input.value;
+	const untouched = () => document.activeElement === input && input.value === afterPaste;
 	pendingPasteCount += files.length;
 	pasteStatus.hidden = false;
-	pasteStatus.textContent = 'Adding clipboard files…';
+	pasteStatus.classList.remove('is-danger');
+	pasteStatus.textContent = 'Adding clipboard files\u2026';
 	renderSend();
 	pasteQueue = pasteQueue.then(async () => {
 		const errors: string[] = [];
-		for (const file of files) {
+		// A link for every file copied from disk (`link`), for the large ones the user picks (`ask`), none for `copy`.
+		const links = await askPastedLinks(files);
+		const how = files.map((_, i): 'copy' | 'link' | 'skip' => links?.mode === 'link' && links.tokens[i] ? 'link' : 'copy');
+		if (links?.mode === 'ask') {
+			const large = files.map((_, i) => i).filter(i => links.tokens[i] && files[i].size > pastedLinkThreshold);
+			// A file over the copy limit has no choice to offer: it is linked.
+			const choose = large.filter(i => files[i].size <= pastedFileLimit);
+			const answer = choose.length ? await askLinkOrCopy(large.map(i => files[i]), untouched) : 'link';
+			for (const i of large) { how[i] = answer === 'cancel' ? 'skip' : answer === 'copy' && files[i].size <= pastedFileLimit ? 'copy' : 'link'; }
+		}
+		for (const [i, file] of files.entries()) {
 			try {
-				if (file.size > pastedFileLimit) { throw new Error(`${file.name}: files must be 64 MB or smaller.`); }
-				const base64 = await fileBase64(file);
+				if (how[i] === 'skip') { continue; }
 				const id = `paste-${++pasteSequence}`;
+				const token = links?.tokens[i] ?? undefined;
+				let base64: string | undefined;
+				if (how[i] === 'copy') {
+					try {
+						if (file.size > pastedFileLimit) { throw new Error('files must be 64 MB or smaller'); }
+						base64 = await fileBase64(file);
+					} catch {
+						// A copy that cannot be made of a file copied from disk becomes a link to it.
+						if (!token) { throw new Error(pasteReadError(file)); }
+					}
+				}
 				await new Promise<void>((resolve, reject) => {
 					const timer = setTimeout(() => {
 						pastedFileRequests.delete(id);
@@ -11668,7 +11827,9 @@ input.addEventListener('paste', event => {
 						pastedFileRequests.delete(id);
 						error ? reject(new Error(`${file.name}: ${error}`)) : resolve();
 					});
-					post({ type: 'pasteFile', id, tabId, chatId, name: file.name, mime: file.type, base64 });
+					post(base64 === undefined
+						? { type: 'attachPastedLink', id, tabId, chatId, token: token! }
+						: { type: 'pasteFile', id, tabId, chatId, name: file.name, mime: file.type, base64 });
 				});
 			} catch (error) {
 				errors.push(error instanceof Error ? error.message : String(error));
@@ -11677,10 +11838,70 @@ input.addEventListener('paste', event => {
 				renderSend();
 			}
 		}
-		pasteStatus.textContent = errors.length ? errors.join(' ') : pendingPasteCount ? 'Adding clipboard files…' : '';
+		pasteStatus.textContent = errors.length ? errors.join(' ') : pendingPasteCount ? 'Adding clipboard files\u2026' : '';
+		pasteStatus.classList.toggle('is-danger', errors.length > 0);
 		pasteStatus.hidden = !pasteStatus.textContent;
 	});
 });
+
+/**
+ * A paste of text that is nothing but file names. macOS keeps the browser engine out of Documents,
+ * Desktop and Downloads until VS Code is allowed in, and a file copied there in Finder then reaches
+ * the box as its name alone, no file. The default paste goes ahead; if every name is a file on the OS
+ * clipboard, the names just pasted are taken back out and each becomes a badge linking to the file.
+ */
+function linkPastedFileNames(text: string): void {
+	if (!state || !canPasteHere()) { return; }
+	const names = text.split(/\r\n|\r|\n/).filter(line => line !== '');
+	if (!names.length || names.length > 50 || !names.every(name => name.length <= 255 && !/[\\/\0]/.test(name) && /\.[^.\s]{1,12}$/.test(name))) { return; }
+	const tabId = state.activeTab;
+	const chatId = state.chatId;
+	const start = input.selectionStart;
+	// The textarea turns \r and \r\n into \n.
+	const pasted = text.replace(/\r\n?/g, '\n');
+	const id = `links-${++pasteSequence}`;
+	const timer = setTimeout(() => pastedLinkRequests.delete(id), 5_000);
+	pastedLinkRequests.set(id, answer => {
+		clearTimeout(timer);
+		pastedLinkRequests.delete(id);
+		if (!answer.tokens.length || answer.tokens.some(token => !token) || state?.chatId !== chatId) { return; }
+		if (input.value.slice(start, start + pasted.length) !== pasted) { return; }
+		if (!replaceInputUndoably(input.value.slice(0, start) + input.value.slice(start + pasted.length), 'deferred')) {
+			input.setRangeText('', start, start + pasted.length, 'start');
+			input.dispatchEvent(new Event('input', { bubbles: true }));
+		}
+		input.setSelectionRange(start, start);
+		rememberAttachmentCaret();
+		pendingPasteCount += answer.tokens.length;
+		renderSend();
+		for (const token of answer.tokens) {
+			const request = `paste-${++pasteSequence}`;
+			pastedFileRequests.set(request, error => {
+				pastedFileRequests.delete(request);
+				pendingPasteCount--;
+				renderSend();
+				if (error) {
+					pasteStatus.textContent = error;
+					pasteStatus.classList.add('is-danger');
+					pasteStatus.hidden = false;
+				}
+			});
+			post({ type: 'attachPastedLink', id: request, tabId, chatId, token: token! });
+		}
+	});
+	post({ type: 'pastedFileLinks', id, files: names.map(name => ({ name, size: -1 })), namesOnly: true });
+}
+
+/**
+ * Why a pasted file could not be copied, with the way out. The usual cause on macOS is privacy:
+ * the browser engine is kept out of Documents, Desktop and Downloads until VS Code is allowed in,
+ * and a file there arrives as a name whose bytes cannot be read.
+ */
+function pasteReadError(file: File): string {
+	const linkHint = canPasteHere() ? ' Right-click the message box and choose Paste as Link to File to attach it by its path instead.' : '';
+	if (file.size > pastedFileLimit) { return `${file.name} is ${fileSizeText(file.size)}; a pasted copy must be 64 MB or smaller.${linkHint}`; }
+	return `Could not read ${file.name}. If it is in Documents, Desktop or Downloads, macOS may be keeping VS Code out: allow it in System Settings \u2192 Privacy & Security \u2192 Files and Folders.${linkHint}`;
+}
 
 input.addEventListener('input', () => {
 	// A programmatic write (`setInputText`) is not the user's edit: it moves no history walk and opens no palette.
@@ -11691,6 +11912,50 @@ input.addEventListener('input', () => {
 	autosize();
 	renderSend();
 	followInlineToken();
+});
+
+/** A Markdown edit in the message box, as one undo step; its badges are synchronised by the input event. */
+function applyInputEdit(edit: TextEdit): void {
+	const value = input.value.slice(0, edit.start) + edit.text + input.value.slice(edit.end);
+	if (!replaceInputUndoably(value, 'deferred')) {
+		input.setRangeText(edit.text, edit.start, edit.end, 'end');
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+	}
+	input.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+	rememberAttachmentCaret();
+}
+
+/**
+ * ⌘B bold, ⌘I italic, ⌘E code, ⌘K link (Ctrl elsewhere), the skill editor's edits; and a Markdown
+ * mark, a quote or a bracket typed over a selection wraps it rather than replacing it. Taken only
+ * from the box, after the palette and the badge keys; stopped as well as prevented, since the
+ * webview hands every key on to the workbench, where ⌘B toggles the side bar and ⌘K starts a chord.
+ */
+input.addEventListener('keydown', event => {
+	// keyCode 229 is the first key of an IME composition, which reports isComposing false.
+	if (event.defaultPrevented || event.isComposing || composingInput || event.keyCode === 229) { return; }
+	const start = input.selectionStart, end = input.selectionEnd;
+	const primary = isMacView ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+	if (primary && !event.altKey && !event.shiftKey) {
+		const format: Record<string, (v: string, s: number, e: number) => TextEdit> = {
+			b: (v, s, e) => toggleInline(v, s, e, '**', 'bold text'),
+			// `_` inside a word is not emphasis (`foo_bar_baz`), so there it is `*`.
+			i: (v, s, e) => toggleInline(v, s, e, /[\p{L}\p{N}]/u.test(v[s - 1] ?? '') || /[\p{L}\p{N}]/u.test(v[e] ?? '') ? '*' : '_', 'italic text'),
+			e: (v, s, e) => toggleInline(v, s, e, '`', 'code'),
+			k: mdLink,
+		};
+		const run = format[event.key.toLowerCase()];
+		if (!run) { return; }
+		event.preventDefault();
+		event.stopPropagation();
+		applyInputEdit(run(input.value, start, end));
+		return;
+	}
+	if (event.metaKey || event.ctrlKey || event.altKey && !isMacView) { return; }
+	const edit = wrapSelection(input.value, start, end, event.key);
+	if (!edit) { return; }
+	event.preventDefault();
+	applyInputEdit(edit);
 });
 
 input.addEventListener('keydown', event => {

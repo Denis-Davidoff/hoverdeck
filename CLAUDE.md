@@ -8592,6 +8592,62 @@ Asked for: save the message in the box as a draft instead of sending it. **Save 
 
 The input mirror highlights HTTP(S) and `www.` links through `markComposerText` without changing the underlying text or its widths. Link hit testing runs through the textarea: a click opens internally, ⌘/Ctrl+click opens externally, and right-click offers both browsers and Copy Link through `linkMenu`. Selecting or dragging text does not open it. A single-slash scheme such as `https:/google.com` is normalized only for navigation/copy; the typed text stays intact. The host's existing `openLink` scheme validation still owns navigation.
 
+**Markdown is marked as it is typed, and drawn as Markdown once sent** (asked for).
+[preview-src/markdownMarks.ts](preview-src/markdownMarks.ts) (leaf, under test) cuts the text into
+segments carrying `md-*` classes and never changes a character: ATX headings `#`–`######`, `>`
+quotes, ``` / ~~~ fences, inline code (a backtick run closed by one of the same length), `**`/`__`
+bold, `*`/`_` italic (`_` only at word edges), `~~` strikethrough, with the syntax itself as
+`md-mark`. Code takes no link or command marks. `markComposerText` takes the whole text's segments
+and the piece's offset (`markAttachmentTokens` passes it), since a heading or a fence is a question
+about the line, not about the piece between two badges.
+
+- **In the box only what keeps every glyph's width**: colour, a tint behind code, a 0.35 px text
+  shadow for weight, line-through, the syntax at 45 % — never a font size, weight, family, style,
+  padding or margin, or the mirror leaves the textarea's caret (#601). Measured in headless Chrome:
+  117 characters marked and plain, at most 0.1 px apart (the text-item rounding #601 names), no line
+  breaking differently. Headings can therefore not be larger *in the box*.
+- **In a sent prompt** (`renderPromptText`, per line, `fenced` for a line inside a fence) headings
+  are sized and coloured as in a reply, code is mono on a tint, quotes carry the yellow edge, fences
+  are mono blocks with their fence lines dimmed. A list's markers (`1.`, `-`, `a.`) are the replies' yellow, not bold. The syntax stays in the DOM, hidden
+  (`.prompt-formatted .md-mark`), so `textContent` is the text sent — the send's flight matches a
+  prompt by it — while a selection copied from the prompt leaves it out.
+- Inline marks only on lines up to 4 000 characters and in at most 40 000 characters of one text
+  (the box is read again on every keystroke). The emphasis pairing finds each closer by a binary
+  search over positions found once (a scan per opener was quadratic: 20 lines of `*a ` took 1.5 s,
+  now 40 take 32 ms). A web address keeps its `_` and `*` (emphasis cut out of one broke the link).
+- **One fence rule** (`fenceOpen` / `fenceCloses`, and `quoteMarker`, exported from the leaf):
+  `renderPromptText` had its own, looser one, so ```` ```js``` inline ```` opened a code block in the
+  sent prompt that the box drew as inline code, and the rest of the message turned to code.
+- **A quote or a code line of a sent prompt is wrapped whole** (`md-line md-line-quote` /
+  `md-line-fence`) and the block style is on that wrapper. On the segment spans it stacked one
+  full-width box per span — every quote with a word in bold was three boxes.
+- **`withFileIcons` reaches into the marks** (not into the syntax spans), by the code rule inside
+  inline code, or a path in a heading or a quote lost its icon.
+- **Text in quotation marks is marked too** (`md-quoted`, asked for, not Markdown): `"…"`, `«…»`,
+  `“…”`, `„…“`, and `'…'` / `‘…’` only at word edges, so `don't` opens nothing. The marks stay
+  visible and inside the range; yellow on a pale yellow tint, darker on a light theme. Pairing is the
+  emphasis's binary search, never inside code or a web address.
+- **A heading in the box** is its level's colour, a 0.5 px faux bold and a faint band of its own
+  colour: it still cannot be larger there.
+- **A list item in the box shows that Enter continues the list** (asked for): its marker (`1.`, `-`,
+  `a)`) takes the list colour, and nothing else — a gutter bar and a faux bold were tried and taken
+  out on request; real padding is impossible, the textarea's caret would leave the mirror (#601).
+  Which lines are items is the composer's own Enter rule (`composerListItem`,
+  `composerListChecker`), passed in as `ListLine` (`composerListLine` in `chat.ts`), since the leaf
+  may not import it; a marker counts once something follows it, or a bare `-` would already be a
+  list.
+- **Formatting keys in the box** (asked for): ⌘B bold, ⌘I italic, ⌘E code, ⌘K link (Ctrl
+  elsewhere) — the skill editor's own edits from `markdownEdit.ts`, applied with `applyInputEdit`
+  (`replaceInputUndoably`, so ⌘Z takes them back in one step). Prevented **and stopped**: the webview
+  hands every key on to the workbench, where ⌘B toggles the side bar and ⌘K starts a chord — the same
+  rule as the skill editor. And **a mark typed over a selection wraps it** (`wrapSelection`): `` ` ``,
+  `*`, `_`, `~`, `"`, `«`, `(`, `[`, the selection kept so `*` twice makes it bold, a backtick over
+  several lines making a fenced block. Nothing selected, Ctrl/⌘, Alt outside macOS (AltGr), or an IME
+  composition (including its first key, `keyCode` 229, which reports `isComposing` false): the key is
+  typed as usual. ⌘I uses `*` beside a letter or digit — `foo_bar_baz` is not emphasis — and `_`
+  elsewhere. The listener sits before the palette's and after the badge
+  keys', and steps aside for anything already prevented.
+
 ### Attachments
 
 **A draft attachment is a token in the message text, `[@N label]`** (asked for, replacing the chip row above the box). `syncAttachmentTokens` in `chat.ts` inserts it at the caret, follows label changes, and removes the attachment when its token is deleted. The mirror and sent prompts share `markAttachmentTokens`, file/folder/type icons and capsule styling; invisible character slots reserve spacing so the textarea caret stays aligned. The icon is anchored at the end of its reserved prefix with a fixed 3 px gap before the label, even for multi-digit references; sent badges omit the unused remove-control space. Sent inline tokens replace duplicate attachment rows. Click opens the saved content; context menus copy, cut/delete drafts, or attach sent snapshots again.
@@ -8676,13 +8732,65 @@ matter:
   letter while paths built from `os.homedir()` keep it upper case, so a plain `===` never matched
   and the cleanup deleted the draft's own files. The file system there ignores case, so the
   whole path is folded, not only the drive letter.
+- **The badge names the file and its size** (`pastedFileLabel`: `report.pdf · 4.3 KB`), for a
+  copy, a link and Paste as Link to File alike (not a folder). It is part of the label, so of the
+  token's text: a badge keeps 120 characters, and a longer name is shortened in the middle, its
+  extension kept, so the cut never takes the size off.
 - **PNG, JPEG, GIF and WebP go to the agent as an image block** as well as a path; any other
   type — SVG included — is a file the agent reads itself.
 - Sending is held while a paste is still being attached, so a message cannot go out without
   the file it was written around.
 - **Known and left:** an office application (Excel, Word, Numbers) copies a picture of the
-  selection beside its text, and both are attached; a file over 64 MB is refused with a line
-  above the box.
+  selection beside its text, and both are attached; a file over 64 MB *with no place on disk* is
+  refused with a line above the box.
+
+**A pasted file copied from disk can be attached as a link to it instead of a copy** (asked for: a
+large file should not be read whole and stored twice). The webview's paste carries the bytes and
+never the path, so the host reads the OS clipboard's own file paths
+([src/chat/clipboardFilePaths.ts](src/chat/clipboardFilePaths.ts), leaf, under test): macOS JXA over
+`NSPasteboard` (`readObjectsForClassesOptions` with `NSURL`, file URLs only, ~40 ms), Windows
+`Clipboard.GetFileDropList()` in an STA PowerShell, Linux `wl-paste` / `xclip` `text/uri-list`.
+Rules:
+
+- **Every paste with files asks the host first** (`pastedFileLinks`, names and sizes only); the host
+  matches each to a clipboard path **by name and size, each path once, and only when exactly one
+  fits** (`matchPastedFiles`), and answers a token per match plus the mode. **Names are compared in
+  NFC**: macOS returns paths decomposed (`e` + U+0301), and a plain comparison missed every accented
+  name (caught by the test). The view never names a path: `attachPastedLink` hands back a token
+  (ten minutes, at most 100), and the host re-stats the file before `fileAttachment` — the same chip
+  and `Attached file: <path>` text as Explorer's Attach, its path in the badge's hover card.
+- **`hoverdeck.chat.pastedFiles`** (`application`): `ask` (default) asks above the box for files
+  over 1 MB (`pastedLinkThreshold`) — **Link to file** focused, Enter takes it, **Attach copy**,
+  Escape or × leaves them out; smaller ones are copied as before. `link` links every file that has
+  a place on disk, `copy` never asks. A file over 64 MB with a place on disk is linked without a
+  question (a copy is refused anyway). A file with no place on disk (a screenshot, an image copied
+  from a page) is always a copy.
+- **"Paste as Link to File"** (`hoverdeck.chat.pasteAsLink`) is in VS Code's own context menu over
+  the message box — `webview/context`, `when: webviewSection == 'hoverdeckComposer'`, from the
+  textarea's `data-vscode-context`, so the native Cut/Copy/Paste stay beside it — and in the palette
+  while a chat has focus. It attaches every file **and folder** on the clipboard by path to the tab
+  in front of the focused chat surface, whatever the size and the setting.
+- Editor only (`machine` rows in `commands.ts`, `canPasteHere()` in the view): on Chrome and the
+  website the clipboard is another machine's, and a paste goes on as copies.
+- **The question has an element of its own** (`pasteChoice`), never the status line: every paste
+  rewrites that line at once, and a second paste while the question was up took its buttons away
+  with the paste queue waiting on the answer — Send stayed disabled until the view reloaded. The
+  focus moves to the question only if nothing was typed since the paste (the answer from the host
+  can take a while, and Space or Enter would have chosen for the user).
+- **A file in a folder macOS keeps VS Code out of** (Documents, Desktop, Downloads until allowed in
+  Privacy & Security → Files and Folders) — reported as "a line with the file's name above the box,
+  no badge". Three things answer it: a copy that cannot be read, or is over 64 MB, **becomes a link
+  when the file has a place on disk** (the host never reads it); `localCandidates` keeps a path the
+  OS refuses to `stat` (`EPERM`/`EACCES`) **without a size, matched by name alone**, and the link's
+  attachment text tells the agent the file may be unreadable to it too; and a paste that arrives as
+  **text that is nothing but file names** (`linkPastedFileNames`: no `/`, an extension, at most 50
+  lines) asks the host with `namesOnly` and size -1 — if every name is a file on the OS clipboard,
+  the names just pasted are taken out again (only if still where they landed) and become link
+  badges, whatever the setting, since no copy is possible. Otherwise the error line names the
+  folder, the privacy setting and Paste as Link to File.
+- **Not run inside VS Code yet**, and Windows and Linux readers never run. Which of the two shapes
+  a protected file takes in VS Code's webview (an unreadable `File`, or a name as text) is not
+  measured; both are handled.
 
 **Clicking a chip opens what it attaches**, as a tab of the active editor group, among the other
 editors, and as a preview so the next chip reuses it — asked for. It opened `Beside` at first,
@@ -12233,6 +12341,20 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      shift before the × is never positive. Reported as "with many badges the caret stands left of
      the previous word's last letter". The one mismatch left is LayoutUnit rounding at a text-item
      boundary, a hundredth of a pixel, which can move a segment ending exactly at the edge.
+602. **A question written into a status line that others rewrite** → the composer's "link or copy?"
+     buttons lived in `pasteStatus`, which the next paste set to "Adding clipboard files…" at once; the
+     buttons went, the queued paste waited on an answer nobody could give, and Send stayed disabled
+     until the view reloaded. A question that something awaits gets an element nothing else writes.
+603. **A block style on inline segments** → a sent prompt's quote line is several spans (one per
+     mark), and `display: inline-block; width: 100%` on each made one line three stacked boxes.
+     Wrap the line once and style the wrapper.
+604. **Two parsers deciding one boundary** → the sent prompt opened a code fence on any line starting
+     with three backticks, the box only on a real fence; the same text was code in one and prose in
+     the other. Share the predicate (`fenceOpen` / `fenceCloses`).
+605. **A probe of "a frame was drawn" that does not ask whether one was due** → the desktop frame
+     watch read a sleeping display (window focused and visible, Chromium occluding it) as a frozen
+     picture and reloaded the window every 10 min, ending every terminal. Ask the page's
+     `visibilityState`, skip lock/suspend, and do not count a timer the renderer fired late.
 
 ## Special cases and non-obvious decisions
 

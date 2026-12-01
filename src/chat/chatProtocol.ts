@@ -1121,6 +1121,11 @@ export type HostToView =
 	| { readonly type: 'agentProcesses'; readonly chatId: string; readonly snapshot: AgentProcessSnapshot }
 	| { readonly type: 'pastedAttachments'; readonly request: string; readonly chatId: string; readonly results: readonly { readonly token: string; readonly id?: string }[] }
 	| { readonly type: 'pastedFileResult'; readonly id: string; readonly error?: string }
+	/**
+	 * The answer to `pastedFileLinks`: per pasted file, in order, a token naming the file on disk it
+	 * was copied from (the same name and size on the OS clipboard), or `null` when it has none.
+	 */
+	| { readonly type: 'pastedFileLinks'; readonly id: string; readonly tokens: readonly (string | null)[]; readonly mode: 'ask' | 'link' | 'copy' }
 	| { readonly type: 'temporaryStorage'; readonly storage?: TemporaryStorage; readonly error?: string }
 	| { readonly type: 'recordingStatus'; readonly state?: 'starting' | 'recording' | 'paused' | 'stopping'; readonly seconds: number }
 	| { readonly type: 'recording'; readonly id: string; readonly message: any }
@@ -1311,6 +1316,15 @@ export type ViewToHost =
 	| { readonly type: 'stop' }
 	| { readonly type: 'attach'; readonly kind: AttachmentKind }
 	| { readonly type: 'pasteFile'; readonly id: string; readonly tabId: string; readonly chatId: string; readonly name: string; readonly mime: string; readonly base64: string }
+	/**
+	 * Files over 1 MB pasted into the message box: the host looks for each among the file paths on
+	 * the OS clipboard, by name and size, and answers `pastedFileLinks`. Nothing is read or attached.
+	 * `namesOnly`: the paste carried just the files' names as text (macOS kept the browser engine out
+	 * of the folder), sizes are -1 and unknown, and the setting does not apply, a copy being impossible.
+	 */
+	| { readonly type: 'pastedFileLinks'; readonly id: string; readonly files: readonly { readonly name: string; readonly size: number }[]; readonly namesOnly?: boolean }
+	/** Attaches the file a `pastedFileLinks` token names by its path on disk, not as a copy; answered by `pastedFileResult`. */
+	| { readonly type: 'attachPastedLink'; readonly id: string; readonly tabId: string; readonly chatId: string; readonly token: string }
 	| { readonly type: 'removeAttachment'; readonly id: string }
 	/**
 	 * Attachment tokens pasted into the message box: each names the chip it was copied from. The host

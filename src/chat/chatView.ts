@@ -37,7 +37,8 @@ import { sleepHours, sleepMinutes, exchangeAwakeMinutes, readExchangeAwakeMinute
 import { VoiceRecording, voiceHelperPath, voiceUnavailable } from './voiceRecorder';
 import { tidyTranscript, voiceChipLabel, voiceLocalePattern, voiceMaxSeconds, voicePromptText, type HelperLine } from './voiceText';
 import { privateTempDirectory, projectTempDirectory, legacyPrivateTempDirectory, writeExclusive } from '../core/safeFiles';
-import { pastedFileLimit, pastedFileName, pastedImageType } from './pastedFiles';
+import { pastedFileLabel, pastedFileLimit, pastedFileName, pastedImageType } from './pastedFiles';
+import { clipboardFilePaths, localCandidates, matchPastedFiles } from './clipboardFilePaths';
 import { annotationClipboardText } from '../browser/annotationData';
 import type { BrowserRecording, RecordingDestination, RecordingEncoder } from '../browser/recording';
 import { readRecordingQuality, readRecordingSeconds, recordingQualityKey, recordingSecondsKey } from '../browser/recordingQuality';
@@ -839,6 +840,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private static readonly _surfaces = new Map<string, ChatViewProvider>();
 	/** The surface whose webview has keyboard focus, published as `hoverdeck.chatFocused` for the close-tab keybinding. */
 	private static _focusedSurface: ChatViewProvider | undefined;
+	/** Paths of files pasted into the message box, behind the tokens `pastedFileLinks` handed out. */
+	private readonly _pastedLinks = new Map<string, { readonly path: string; readonly expires: number }>();
 	/** Copied snapshots survive removal from their draft (Cut), sending, and switching surfaces. */
 	private static readonly _attachmentClipboard = new Map<string, Attachment>();
 	private static _sharedServices?: ChatServices;
@@ -2192,6 +2195,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'pasteFile':
 				await this._pasteFile(message);
+				return;
+			case 'pastedFileLinks':
+				await this._pastedFileLinks(message);
+				return;
+			case 'attachPastedLink':
+				await this._attachPastedLink(message);
 				return;
 			case 'removeAttachment': {
 				// A pin's chip is a binding, not a draft attachment: its X unpins.
@@ -3650,6 +3659,126 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		};
 	}
 
+	/**
+	 * Files pasted into the message box, by name and size: which of them were copied from disk, read
+	 * from the OS clipboard's file paths (a webview's paste carries the bytes and never the path). Each
+	 * match gets a token the view may hand back to `attachPastedLink`; the view never names a path, so
+	 * it can link only a file the clipboard really held. The setting rides along so the view decides
+	 * between asking, linking and copying without a field in every state.
+	 */
+	private async _pastedFileLinks(message: Extract<ViewToHost, { type: 'pastedFileLinks' }>): Promise<void> {
+		if (this._chromeCommand?.getStore() || !this._view) { return; }
+		const mode = pastedFilesMode();
+		let tokens: (string | null)[] = message.files.map(() => null);
+		const files = Array.isArray(message.files) ? message.files.slice(0, 50)
+			.filter(f => f && typeof f.name === 'string' && typeof f.size === 'number' && Number.isFinite(f.size)) : [];
+		if ((mode !== 'copy' || message.namesOnly === true) && files.length === message.files.length && !this._blocked()) {
+			const matches = matchPastedFiles(files, await localCandidates(await clipboardFilePaths()));
+			tokens = matches.map(found => found ? this._rememberPastedLink(found) : null);
+		}
+		this._postTerminal({ type: 'pastedFileLinks', id: message.id, tokens, mode });
+	}
+
+	/** A path the clipboard held, behind a token for ten minutes; the oldest go past 100. */
+	private _rememberPastedLink(file: string): string {
+		const now = Date.now();
+		for (const [token, link] of this._pastedLinks) {
+			if (link.expires < now || this._pastedLinks.size >= 100) { this._pastedLinks.delete(token); }
+		}
+		const token = generateUuid();
+		this._pastedLinks.set(token, { path: file, expires: now + 10 * 60_000 });
+		return token;
+	}
+
+	/** Attaches the file a `pastedFileLinks` token names where it is on disk: a path chip, no copy. */
+	private async _attachPastedLink(message: Extract<ViewToHost, { type: 'attachPastedLink' }>): Promise<void> {
+		try {
+			const blocked = this._blocked();
+			if (blocked) { throw new Error(blocked); }
+			const tab = this._tabs.find(tab => tab.id === message.tabId && tab.chat.id === message.chatId);
+			if (!tab) { throw new Error('The destination chat is no longer open.'); }
+			const link = typeof message.token === 'string' ? this._pastedLinks.get(message.token) : undefined;
+			if (!link || link.expires < Date.now()) { throw new Error('The pasted file is no longer known; paste it again.'); }
+			this._pastedLinks.delete(message.token);
+			// The OS may keep VS Code out of the folder (macOS: Documents, Desktop, Downloads) and still
+			// the path is what the user copied: it is linked, and the agent is told it may need access.
+			let denied = false;
+			let size: number | undefined;
+			try {
+				const stat = await fs.promises.stat(link.path);
+				if (!stat.isFile()) { throw new Error(`${path.basename(link.path)} is not a file.`); }
+				size = stat.size;
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				if (code !== 'EPERM' && code !== 'EACCES') {
+					throw code ? new Error(`${path.basename(link.path)} is not there any more.`) : error;
+				}
+				denied = true;
+			}
+			if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== message.chatId) {
+				throw new Error('The destination chat is no longer open.');
+			}
+			const linked = fileAttachment(vscode.Uri.file(link.path), this._workdir(tab), false);
+			const made = size === undefined ? linked : { ...linked, chip: { ...linked.chip, label: pastedFileLabel(linked.chip.label, size) } };
+			tab.attachments.push(denied ? withDeniedNote(made) : made);
+			this._post();
+			this._postMessage({ type: 'state', state: this._state() });
+			this._postMessage({ type: 'pastedFileResult', id: message.id });
+		} catch (error) {
+			this._postMessage({ type: 'pastedFileResult', id: message.id, error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+
+	/**
+	 * The message box's context menu, "Paste as Link to File": every file and folder on the OS
+	 * clipboard is attached to the tab in front by its path, whatever its size and whatever
+	 * `hoverdeck.chat.pastedFiles` says. Nothing is copied.
+	 */
+	public async pasteClipboardAsLinks(): Promise<void> {
+		const blocked = this._blocked();
+		if (blocked) {
+			refuse(blocked);
+			return;
+		}
+		const paths = await clipboardFilePaths();
+		if (!paths.length) {
+			refuse(vscode.l10n.t("The clipboard holds no files copied from disk."));
+			return;
+		}
+		const tab = this._active;
+		const folder = this._workdir(tab);
+		const linked: Attachment[] = [];
+		for (const file of paths) {
+			let stat: fs.Stats;
+			try {
+				stat = await fs.promises.stat(file);
+			} catch (error) {
+				const code = (error as NodeJS.ErrnoException).code;
+				// A protected folder (macOS: Documents, Desktop, Downloads) is the case this command is
+				// offered for: the path is what the user copied, linked as a file with the same note.
+				if (code === 'EPERM' || code === 'EACCES') {
+					linked.push(withDeniedNote(fileAttachment(vscode.Uri.file(file), folder, false)));
+				} else {
+					refuse(vscode.l10n.t("{0} is not there any more.", plainInLabel(file)));
+				}
+				continue;
+			}
+			const made = fileAttachment(vscode.Uri.file(file), folder, stat.isDirectory());
+			linked.push(stat.isDirectory() ? made : { ...made, chip: { ...made.chip, label: pastedFileLabel(made.chip.label, stat.size) } });
+		}
+		// The stats above awaited: the tab may have closed meanwhile.
+		if (!linked.length || this._disposed || !this._tabs.includes(tab)) { return; }
+		tab.attachments.push(...linked);
+		this._post();
+		this._focusInput();
+	}
+
+	/** "Paste as Link to File" acts on the chat that has focus — the one whose context menu it was chosen from. */
+	public static pasteAsLinkFocused(fallback: ChatViewProvider): Promise<void> {
+		const view = ChatViewProvider._focusedSurface;
+		return (view && !view._disposed ? view : fallback).pasteClipboardAsLinks();
+	}
+
 	private async _pasteFile(message: Extract<ViewToHost, { type: 'pasteFile' }>): Promise<void> {
 		let saved: string | undefined;
 		try {
@@ -3672,7 +3801,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			const imageType = pastedImageType(name, message.mime);
 			const video = message.mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(name);
 			tab.attachments.push({
-				chip: { id: generateUuid(), kind: video ? 'video' : 'file', label: name, ...(video ? {} : { iconName: name }) },
+				chip: { id: generateUuid(), kind: video ? 'video' : 'file', label: pastedFileLabel(name, data.length), ...(video ? {} : { iconName: name }) },
 				file: vscode.Uri.file(saved),
 				text: `Attached file: ${saved}`,
 				image: imageType ? { mediaType: imageType, base64: message.base64 } : undefined,
@@ -9822,6 +9951,17 @@ function frontTabFile(): vscode.Uri | undefined {
 		}
 	}
 	return fileOf(active);
+}
+
+/** A linked file the OS would not let VS Code read: the agent is told, so it can ask for access rather than guess. */
+function withDeniedNote(made: Attachment): Attachment {
+	return { ...made, text: `${made.text}\nThe operating system did not let VS Code read this file (a protected folder such as Documents, Desktop or Downloads); if you cannot read it either, ask the user to give access or move the file.` };
+}
+
+/** `hoverdeck.chat.pastedFiles`: ask for large files, always link, or always copy. Anything else is `ask`. */
+function pastedFilesMode(): 'ask' | 'link' | 'copy' {
+	const value = vscode.workspace.getConfiguration('hoverdeck.chat').inspect<unknown>('pastedFiles')?.globalValue;
+	return value === 'link' || value === 'copy' ? value : 'ask';
 }
 
 function fileAttachment(uri: vscode.Uri, folder: string | undefined, directory: boolean): Attachment {

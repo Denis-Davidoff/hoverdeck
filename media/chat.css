@@ -1236,6 +1236,15 @@ button {
 	color: var(--ds-muted);
 }
 .status-line { font-size: var(--ds-text-sm); line-height: var(--ds-leading); color: var(--ds-muted); }
+/* A large file copied from disk: link to it, or attach a copy? */
+.paste-status.paste-choice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; color: var(--fg); }
+.paste-status.paste-choice[hidden] { display: none; }
+.paste-choice-text { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; }
+.paste-choice-actions { display: flex; align-items: center; gap: 6px; }
+.paste-choice-actions button { display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box; height: var(--ctl-h); padding: 0 10px; border-radius: var(--ctl-radius); white-space: nowrap; }
+.paste-choice-actions button.primary { border: 0; background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.paste-choice-actions button.primary:hover { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
+.paste-choice-actions button.ghost { padding: 0 6px; }
 :is(.paste-status, .status-line).is-success { color: var(--ds-success); }
 :is(.paste-status, .status-line).is-warning { color: var(--ds-warning); }
 :is(.paste-status, .status-line).is-danger { color: var(--ds-danger); }
@@ -2023,6 +2032,56 @@ button {
 .prompt-formatted ul, .prompt-formatted ol { margin: 3px 0; padding-left: 24px; white-space: normal; }
 .prompt-formatted li { white-space: pre-wrap; }
 .prompt-formatted li > ul, .prompt-formatted li > ol { margin: 2px 0; }
+/* A sent prompt's list markers in the replies' list colour (asked for); not bold, as in the box. */
+.prompt-formatted li::marker { color: var(--vscode-charts-yellow, #cca700); }
+
+/* Markdown as the user types it (`markdownSegments`): one set of `md-*` classes, drawn two ways.
+   In the message box's mirror nothing may change a glyph's width — the textarea's caret is drawn
+   over the same characters — so it is colour, tint, a text shadow for weight, and lines; never a
+   font size, weight, family, style, padding or margin. */
+.md-h { --heading-top: var(--vscode-foreground); color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) var(--heading-yellow, 100%), var(--heading-top)); }
+:root[data-theme="dark"] .md-h, :root:not([data-theme]) body.vscode-dark .md-h { --heading-top: #fff; }
+.md-h1 { --heading-yellow: 0%; }
+.md-h2 { --heading-yellow: 20%; }
+.md-h3 { --heading-yellow: 40%; }
+.md-h4 { --heading-yellow: 60%; }
+.md-h5 { --heading-yellow: 80%; }
+.md-h6 { --heading-yellow: 100%; }
+.md-quote { color: color-mix(in srgb, var(--vscode-foreground) 80%, transparent); }
+.md-strike { text-decoration: line-through; }
+.md-quoted { color: var(--quoted-fg); background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 13%, transparent); border-radius: 3px; --quoted-fg: var(--vscode-charts-yellow, #cca700); }
+:root[data-theme="light"] .md-quoted, :root:not([data-theme]) body.vscode-light .md-quoted { --quoted-fg: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 45%, var(--vscode-foreground)); }
+.input-mirror .md-mark { opacity: .45; }
+.input-mirror .md-quote.md-mark { color: var(--vscode-charts-yellow, #cca700); opacity: 1; }
+.input-mirror .md-bold { text-shadow: .35px 0 0 currentColor, -.35px 0 0 currentColor; }
+/* A heading cannot be larger here (the caret is the textarea's): its colour, a heavier faux bold, and a faint band of its own colour. */
+.input-mirror .md-h { text-shadow: .5px 0 0 currentColor, -.5px 0 0 currentColor; background: color-mix(in srgb, currentColor 9%, transparent); }
+.input-mirror .md-h .md-mark { text-shadow: none; }
+.input-mirror .md-bold { color: var(--vscode-foreground); }
+.input-mirror .md-italic { color: color-mix(in srgb, var(--vscode-foreground) 82%, var(--vscode-charts-purple, #b180d7)); }
+/* A list item: its marker in the list colour (the replies' list markers are yellow), and nothing that
+   changes a glyph's width, so the textarea's caret stays where the mirror draws it. */
+.input-mirror .md-li-marker { color: var(--vscode-charts-yellow, #cca700); }
+:root[data-theme="light"] .input-mirror .md-li-marker, :root:not([data-theme]) body.vscode-light .input-mirror .md-li-marker { color: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 55%, var(--vscode-foreground)); }
+.input-mirror .md-code, .input-mirror .md-fence { color: var(--vscode-textPreformat-foreground, var(--fg)); background: var(--soft-2); border-radius: 3px; }
+
+/* A sent prompt: as the agents' replies draw it, the syntax kept in the text (copy, the send's
+   flight) and hidden, except a fence's own lines, which say where the code starts and ends. */
+.prompt-formatted .md-mark:not(.md-fence) { display: none; }
+.prompt-formatted .md-h { font-weight: 700; line-height: 1.3; }
+.prompt-formatted .md-h1 { font-size: 1.3em; }
+.prompt-formatted .md-h2 { font-size: 1.2em; }
+.prompt-formatted .md-h3 { font-size: 1.12em; }
+.prompt-formatted :is(.md-h4, .md-h5, .md-h6) { font-size: 1.05em; }
+.prompt-formatted .md-bold { font-weight: 700; }
+.prompt-formatted .md-italic { font-style: italic; }
+.prompt-formatted .md-code:not(.md-fence) { font-family: var(--mono); font-size: .9em; padding: 1px 5px; border-radius: 5px; background: var(--soft-2); color: var(--vscode-textPreformat-foreground, var(--fg)); }
+.prompt-formatted .md-line { display: inline-block; box-sizing: border-box; width: 100%; vertical-align: top; }
+/* An empty line still takes its height: a gap in a code block is a line of it. */
+.prompt-formatted .md-line:empty::before { content: '\200b'; }
+.prompt-formatted .md-line-quote { padding: 1px 10px; border-left: 3px solid var(--vscode-charts-yellow, #cca700); background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 7%, transparent); }
+.prompt-formatted .md-line-fence { padding: 0 8px; font-family: var(--mono); font-size: var(--mono-size); background: var(--code-bg); color: var(--vscode-textPreformat-foreground, var(--fg)); }
+.prompt-formatted .md-fence.md-mark { opacity: .55; }
 
 .chip {
 	position: relative;

@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { composerLinks, composerListChecker, composerListItem } from './composerFormatting.ts';
 import { attachmentMarker, readAttachmentMarkers } from './attachmentMarkers.ts';
+import { fenceCloses, fenceOpen, markdownSegments, quoteMarker } from './markdownMarks.ts';
 
 const source = readFileSync('preview-src/chat.ts', 'utf8');
 const lift = (name: string) => new RegExp(`function ${name}\\([\\s\\S]*?\\n\\}`).exec(source)![0];
@@ -46,11 +47,11 @@ function fixture(entry: any) {
 		gate: () => ({ s: 'on' }), attachmentHover: { attach() {} },
 		attachmentClipboardType: 'application/x-ai-browser-attachments',
 		attachmentMarker, sentAttachmentCopySequence: 0,
-		composerLinks, composerListChecker, composerListItem, linkNode: (url: string, text: string) => element('span', { class: 'link', text, title: url }),
+		markdownSegments, fenceOpen, fenceCloses, quoteMarker, composerLinks, composerListChecker, composerListItem, linkNode: (url: string, text: string) => element('span', { class: 'link', text, title: url }),
 	};
 	const code = [source.match(/const attachmentTokenPattern = [^\n]+/)![0],
 		...['attachmentToken', 'tokensIn', 'plainToken', 'chipIcon', 'attachmentIcon', 'markAttachmentTokens',
-			'sentAttachmentAt', 'sentAttachmentChip', 'dropSelectionOf', 'wireSentAttachment', 'markComposerText', 'renderPromptText', 'promptNode'].map(lift),
+			'sentAttachmentAt', 'sentAttachmentChip', 'dropSelectionOf', 'wireSentAttachment', 'markComposerText', 'markLinksAndCommands', 'renderPromptText', 'promptNode'].map(lift),
 		'({ promptNode, sentAttachmentChip });',
 	].join('\n');
 	const api = runInNewContext(transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText, context);

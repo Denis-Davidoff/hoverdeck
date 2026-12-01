@@ -76,6 +76,8 @@ export const COMMANDS = {
 	watchAgentProcesses: editor('The process monitor runs only in VS Code.'),
 	chatFocus: editor('Keybindings belong to VS Code.'),
 	composerClipboard: machine('The paste button reads the editor\u2019s own clipboard.'),
+	pastedFileLinks: machine('Paths of pasted files are read from the editor\u2019s own clipboard.'),
+	attachPastedLink: machine('Paths of pasted files are read from the editor\u2019s own clipboard.'),
 	inspectAgentProcess: editor('Process details open only in VS Code: the command line may carry credentials.'),
 
 	// The conversation.

@@ -1,5 +1,5 @@
 /*
- * Markdown formatting for the skill editor's prompt fields: each function
+ * Markdown formatting for the skill editor's prompt fields and the chat's message box: each function
  * takes the text and the selection and answers one edit to apply, so the
  * rules are tested without a DOM. Leaf module: no imports.
  */
@@ -169,4 +169,24 @@ export function splitPlaceholders(text: string): ({ text: string } | { param: st
 		out.push({ text: text.slice(last) });
 	}
 	return out;
+}
+
+/** What typing each character over a selection wraps it in: Markdown's own marks, quotes and brackets. */
+const wrapPairs: Readonly<Record<string, readonly [string, string]>> = {
+	'`': ['`', '`'], '*': ['*', '*'], '_': ['_', '_'], '~': ['~', '~'],
+	'"': ['"', '"'], '\u00ab': ['\u00ab', '\u00bb'], '(': ['(', ')'], '[': ['[', ']'],
+};
+
+/**
+ * A character typed while text is selected: the selection wrapped in it instead of replaced by it,
+ * and kept selected, so `*` twice makes it bold. A backtick over several lines makes a code block.
+ * `undefined` for an empty selection or a character that wraps nothing: it is typed as usual.
+ */
+export function wrapSelection(value: string, start: number, end: number, character: string): TextEdit | undefined {
+	const pair = wrapPairs[character];
+	if (!pair || start >= end) { return undefined; }
+	const selected = value.slice(start, end);
+	if (character === '`' && selected.includes('\n')) { return codeBlock(value, start, end); }
+	const [open, close] = pair;
+	return { start, end, text: open + selected + close, selectionStart: start + open.length, selectionEnd: end + open.length };
 }

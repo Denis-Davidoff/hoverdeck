@@ -1,6 +1,6 @@
 {
 	"$comment": "Thin Open VSX listings for HoverDeck, one per agent. Each is a manifest with no code: it depends on DenysDavydov.hoverdeck and sets hoverdeck.chat.defaultAgent. Built by scripts/package-listings.mjs; see CLAUDE.md, 'Per-agent listings on Open VSX'.",
-	"version": "1.0.12",
+	"version": "1.0.13",
 	"main": "DenysDavydov.hoverdeck",
 	"listings": [
 		{

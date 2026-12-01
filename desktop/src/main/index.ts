@@ -54,24 +54,35 @@ if (process.env['HOVERDECK_CHECK'] === '1') {
 // display link. Left out on purpose: the security hardening trials (PartitionAlloc checks and
 // quarantine, the UAF detector), which make Chrome slower, and everything of Chrome's own UI. See
 // CLAUDE.md, "Chrome's field trials".
+//
+// The trials that change how frames are produced and shown (the display link in the GPU process,
+// hiding the window's frame host while occluded, throttling frames with no damage, Graphite and
+// the GPU resource pools) are off by default since the window was found frozen on its last
+// picture after idle with every process alive (CLAUDE.md, "A window frozen with its renderers
+// alive"). `HOVERDECK_GPU_TRIALS=1` turns them back on, to measure.
+const gpuTrials = process.env['HOVERDECK_GPU_TRIALS'] === '1'
+	? [
+		'CADisplayLinkInGpu',
+		'InvalidateResourcesOnSizeChange',
+		'ResourcePoolPreferExactSizeReuse',
+		'UseDynamicBackingAllocations',
+		'ThrottleRepeatedNoDamageFrames',
+		'SkiaGraphiteDrawListLayer',
+		'SkiaGraphiteUsePersistentCache',
+		'SendGPUChannelEarly',
+		'HideDelegatedFrameHostMac',
+	]
+	: [];
 app.commandLine.appendSwitch('enable-features', [
-	'CADisplayLinkInGpu',
 	'SkipPostTaskForCallbacks',
 	'ShareEventArgsOnDispatch',
 	'HeapVectorPromptlyFree',
 	'CacheGurlSchemeIsHttpOrHttpsResult',
 	'UseIcu4xNormalizer',
-	'InvalidateResourcesOnSizeChange',
-	'ResourcePoolPreferExactSizeReuse',
-	'UseDynamicBackingAllocations',
-	'ThrottleRepeatedNoDamageFrames',
-	'SkiaGraphiteDrawListLayer',
-	'SkiaGraphiteUsePersistentCache',
-	'SendGPUChannelEarly',
-	'HideDelegatedFrameHostMac',
 	'AsyncThreadPoolInit',
 	'PreconnectManagerDirectFastPath',
 	'EnableIntermediateDnsResults',
+	...gpuTrials,
 ].join(','));
 // No ad-tracking APIs in pages (asked for: "no tracking"). The Privacy Sandbox ad APIs — Topics,
 // Protected Audience (FLEDGE: interest groups, ad auctions), Attribution Reporting, Shared Storage,

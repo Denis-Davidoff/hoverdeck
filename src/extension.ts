@@ -896,6 +896,7 @@ function activateBuild(context: vscode.ExtensionContext): void {
 			const resources = selected?.length ? selected : resource ? [resource] : [];
 			await chat.attachExplorerResources(resources);
 		}),
+		vscode.commands.registerCommand('hoverdeck.chat.pasteAsLink', () => ChatViewProvider.pasteAsLinkFocused(chat)),
 		vscode.commands.registerCommand('hoverdeck.chat.attachEditorSelection', () => chat.attachEditorSelection(vscode.window.activeTextEditor)),
 		// Internal, not contributed: `handToChat` (HoverDeck) puts a prompt in the box.
 		vscode.commands.registerCommand('hoverdeck.chat.draftPrompt', (text: unknown) => typeof text === 'string' ? chat.draftPrompt(text) : false),
