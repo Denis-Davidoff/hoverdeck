@@ -44,14 +44,14 @@ function fixture(entry: any) {
 			return node;
 		}, hasSelection: () => false, getSelection: () => null,
 		openMenu: (_anchor: any, items: any[]) => { menu = items; },
-		gate: () => ({ s: 'on' }), attachmentHover: { attach() {} },
+		gate: () => ({ s: 'on' }), attachmentHover: { attach() {} }, navigator: { platform: 'MacIntel' },
 		attachmentClipboardType: 'application/x-ai-browser-attachments',
 		attachmentMarker, sentAttachmentCopySequence: 0,
 		markdownSegments, fenceOpen, fenceCloses, quoteMarker, composerLinks, composerListChecker, composerListItem, linkNode: (url: string, text: string) => element('span', { class: 'link', text, title: url }),
 	};
 	const code = [source.match(/const attachmentTokenPattern = [^\n]+/)![0],
 		...['attachmentToken', 'tokensIn', 'plainToken', 'chipIcon', 'attachmentIcon', 'markAttachmentTokens',
-			'sentAttachmentAt', 'sentAttachmentChip', 'dropSelectionOf', 'wireSentAttachment', 'markComposerText', 'markLinksAndCommands', 'renderPromptText', 'promptNode'].map(lift),
+			'sentAttachmentAt', 'sentAttachmentChip', 'dropSelectionOf', 'revealInOsLabel', 'wireSentAttachment', 'markComposerText', 'markLinksAndCommands', 'renderPromptText', 'promptNode'].map(lift),
 		'({ promptNode, sentAttachmentChip });',
 	].join('\n');
 	const api = runInNewContext(transpileModule(code, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText, context);
@@ -102,6 +102,10 @@ test('sent badges open and reattach the correct item after history offsets, and 
 		{ type: 'rememberAttachments', ids: ['news'] },
 		{ type: 'copy', text: attachmentMarker(entry.attachmentData[2].chip) }, { type: 'reattachAttachment', id: 'news', entry: 21 },
 	]));
+	const reveal = f.menu().find(item => item.label === 'Reveal in Finder');
+	assert.equal(reveal.command, 'openFile');
+	reveal.run();
+	assert.equal(JSON.stringify(f.posted.at(-1)), JSON.stringify({ type: 'openFile', path: '/project/NEWS.md', reveal: true }));
 });
 
 test('attachments without inline tokens still render once using the shared badge markup', () => {

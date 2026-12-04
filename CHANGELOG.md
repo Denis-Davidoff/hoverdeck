@@ -1,5 +1,9 @@
 # Changelog
 
+**1.1.0** — Keep the display on while the computer is held awake (a switch in the Keep awake window). The message box grows to half the chat's height, with an expand button to stretch it further and Full height for the composer panels. A file or folder badge can be revealed in Finder or File Explorer. Send later is offered whenever messages still wait in the queue.
+
+**Chrome plugin 1.1.0** — Keep the display on while the computer is held awake (a switch in the Keep awake window). The message box grows to half the chat's height, with an expand button to stretch it further and Full height for the composer panels. A file or folder badge can be revealed in Finder or File Explorer. Send later is offered whenever messages still wait in the queue.
+
 **1.0.13** — Paste a file copied from disk as a link to it instead of a copy ("Paste as Link to File" in the message box's context menu). Markdown is marked as you type in the message box — headings, quotes, code, bold, italic, quoted text — and drawn as Markdown once sent, with list markers in yellow. ⌘B, ⌘I, ⌘E and ⌘K format the message, and a mark typed over a selection wraps it.
 
 **Chrome plugin 1.0.13** — Paste a file copied from disk as a link to it instead of a copy ("Paste as Link to File" in the message box's context menu). Markdown is marked as you type in the message box — headings, quotes, code, bold, italic, quoted text — and drawn as Markdown once sent, with list markers in yellow. ⌘B, ⌘I, ⌘E and ⌘K format the message, and a mark typed over a selection wraps it.

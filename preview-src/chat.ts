@@ -591,6 +591,21 @@ inputWrap.append(voiceBar);
 const voiceError = el('div', { class: 'voice-error' });
 voiceError.hidden = true;
 voiceError.setAttribute('role', 'alert');
+/**
+ * At the end of the composer tab row, on the Chat tab once the draft is three lines or more: the
+ * message box stretched until the footer takes three quarters of the column (asked for), until the
+ * message is sent or this is pressed again. The thread gives up height for it and gets its scroll
+ * back afterwards (`setInputExpanded`).
+ */
+const expandInputButton = button([icon('unfold')], { class: 'composer-maximize ghost expand-input', title: 'Expand the message box' });
+expandInputButton.hidden = true;
+expandInputButton.setAttribute('aria-pressed', 'false');
+/** Whether the message box is stretched to the chat's height (`expandInputButton`). */
+let inputExpanded = false;
+/** How many lines the draft is, as `autosize` last measured it; the button shows from three. */
+let inputLines = 0;
+/** Where the thread was before it gave its height to the box, put back when the box shrinks. */
+let threadBeforeExpand: { atEnd: boolean; top: number } | undefined;
 const inputActions = el('div', { class: 'input-actions' },
 	el('span', { class: 'send-slot send-controls' }, sendButton, sendOptionsButton), el('span', { class: 'send-slot' }, micButton));
 inputWrap.append(attachmentsRow);
@@ -886,20 +901,23 @@ composerTabs.addEventListener('contextmenu', event => {
 	openComposerTabsMenu(event.clientX, event.clientY);
 });
 /** Right of the tabs: the list under a tab other than Chat takes the most height it may, and back. */
-const composerMaximize = el('button', { class: 'composer-maximize ghost' }, icon('screen-full'));
+const composerMaximize = el('button', { class: 'composer-maximize ghost' }, icon('unfold'));
 composerTabs.append(composerMaximize);
+// At the end of the tab row too (asked for): the Chat tab's own "full height", for the message box.
+composerTabs.append(expandInputButton);
 let heightBeforeMaximize: number | undefined;
-function composerMaximized(): boolean { return overviewHeight !== undefined && overviewHeight >= overviewMax(); }
+function composerMaximized(): boolean { return overviewHeight !== undefined && overviewHeight >= overviewMaximized() - 1; }
 function renderComposerMaximize(): void {
 	const on = composerMaximized();
 	composerMaximize.hidden = composerTab === 'chat';
-	composerMaximize.replaceChildren(icon(on ? 'screen-normal' : 'screen-full'));
+	renderExpandInput();
+	composerMaximize.replaceChildren(icon(on ? 'fold' : 'unfold'));
 	composerMaximize.title = on ? 'Restore height' : 'Full height';
 	composerMaximize.setAttribute('aria-pressed', String(on));
 }
 composerMaximize.addEventListener('click', () => {
 	if (composerMaximized()) { overviewHeight = heightBeforeMaximize; heightBeforeMaximize = undefined; }
-	else { heightBeforeMaximize = overviewHeight; overviewHeight = overviewMax(); }
+	else { heightBeforeMaximize = overviewHeight; overviewHeight = overviewMaximized(); }
 	applyOverviewHeight();
 	vscode.setState({ ...(vscode.getState() ?? {}), overviewHeight });
 });
@@ -957,12 +975,22 @@ function unscrollComposer(): void {
 input.addEventListener('focus', () => { requestAnimationFrame(unscrollComposer); setTimeout(unscrollComposer, 350); });
 window.visualViewport?.addEventListener('resize', () => requestAnimationFrame(unscrollComposer));
 // The panel may grow only as far as the rest of the footer (tabs, message box, folder and Git line) still fits.
-const overviewMax = () => {
+/** The footer's height without the composer panel shown in it. */
+function overviewRest(): number {
 	const footer = document.querySelector<HTMLElement>('.footer');
 	const shown = [composerOverview, composerHistoryPanel, composerBashPanel, composerGithubPanel, filesPanel, composerTerminalPanel, skillBar].find(list => list.offsetHeight > 0);
-	const rest = footer ? footer.offsetHeight - (shown?.offsetHeight ?? 0) : 0;
-	return Math.max(overviewMin, Math.min(Math.round(window.innerHeight * 0.8), window.innerHeight - rest - 48));
-};
+	return footer ? footer.offsetHeight - (shown?.offsetHeight ?? 0) : 0;
+}
+const overviewMax = () => Math.max(overviewMin, Math.min(Math.round(window.innerHeight * 0.8), window.innerHeight - overviewRest() - 48));
+/**
+ * What the panels' "Full height" button sets (asked for): the whole footer at most three
+ * quarters of the view, so the end of the conversation stays in sight. A drag still goes to
+ * `overviewMax`.
+ */
+const maximizedShare = 0.75;
+function overviewMaximized(): number {
+	return Math.max(overviewMin, Math.min(overviewMax(), Math.round(window.innerHeight * maximizedShare - overviewRest())));
+}
 window.addEventListener('resize', () => { if (overviewHeight !== undefined) { applyOverviewHeight(); } });
 let overviewHeight: number | undefined;
 let composerHeightTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1330,6 +1358,7 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 	}
 	paintIndicator(save);
 	composer.classList.toggle('skills-mode', tab === 'skills');
+	if (tab !== 'chat' && inputExpanded) { setInputExpanded(false); }
 	renderComposerMaximize();
 	composer.classList.toggle('list-mode', tab === 'activity' || tab === 'history' || tab === 'bash' || tab === 'github' || tab === 'files' || tab === 'terminal');
 	composerOverview.hidden = tab !== 'activity';
@@ -2711,6 +2740,11 @@ function setFilesView(view: FilesView): void {
 	renderFiles();
 }
 function selectedPaths(): string[] { return [...filesSelected].map(filesPathOf); }
+/** The system file manager's own name for showing a file in it. */
+function revealInOsLabel(): string {
+	return navigator.platform.startsWith('Mac') ? 'Reveal in Finder' : navigator.platform.startsWith('Win') ? 'Reveal in File Explorer' : 'Open Containing Folder';
+}
+
 function filesAct(action: 'open' | 'delete' | 'copy' | 'cut' | 'paste' | 'copyPath' | 'copyRelativePath' | 'attach' | 'reveal' | 'revealOs', names?: string[]): void {
 	const paths = names ? names.map(filesPathOf) : selectedPaths();
 	if (action !== 'paste' && action !== 'copyPath' && action !== 'copyRelativePath' && action !== 'reveal' && action !== 'revealOs' && !paths.length) { return; }
@@ -2841,7 +2875,7 @@ function filesMenu(anchor: HTMLElement, entry?: FileEntryView): void {
 		{ icon: 'clippy', label: 'Paste', shortcut: `${mod}V`, disabled: !filesClipboard, run: () => filesAct('paste') },
 		{ icon: 'link', label: n === 1 ? 'Copy path' : 'Copy paths', separator: true, run: () => filesAct('copyPath') },
 		{ icon: 'list-tree', label: 'Reveal in Explorer', disabled: n !== 1, run: () => filesAct('reveal') },
-		{ icon: 'folder-opened', label: navigator.platform.startsWith('Mac') ? 'Reveal in Finder' : navigator.platform.startsWith('Win') ? 'Reveal in File Explorer' : 'Open Containing Folder', disabled: n !== 1, run: () => filesAct('revealOs') },
+		{ icon: 'folder-opened', label: revealInOsLabel(), disabled: n !== 1, run: () => filesAct('revealOs') },
 		{ icon: 'trash', label: n === 1 ? 'Delete' : `Delete ${n}`, shortcut: 'Del', separator: true, run: () => filesAct('delete') },
 	] : [
 		{ icon: 'clippy', label: 'Paste', shortcut: `${mod}V`, disabled: !filesClipboard, run: () => filesAct('paste') },
@@ -2849,7 +2883,7 @@ function filesMenu(anchor: HTMLElement, entry?: FileEntryView): void {
 		{ icon: 'link', label: 'Copy folder path', separator: true, run: () => filesAct('copyPath') },
 		{ icon: 'clippy', label: 'Attach this folder to chat', disabled: !filesDir, run: () => filesPost('attach', { paths: [filesDir] }) },
 		{ icon: 'list-tree', label: 'Reveal in Explorer', run: () => filesAct('reveal') },
-		{ icon: 'folder-opened', label: navigator.platform.startsWith('Mac') ? 'Reveal in Finder' : navigator.platform.startsWith('Win') ? 'Reveal in File Explorer' : 'Open Containing Folder', run: () => filesAct('revealOs') },
+		{ icon: 'folder-opened', label: revealInOsLabel(), run: () => filesAct('revealOs') },
 	];
 	openMenu(anchor, items, n ? (n === 1 ? single?.name : `${n} selected`) : (filesDir.split('/').pop() || folderName(filesFolder ?? '')), undefined, filesPanel);
 }
@@ -4294,6 +4328,10 @@ function followDraft(s: ChatViewState): void {
 	endRecall();
 	// A draft kept with `[att:…]` markers — badges whose chips went while it was put away — gets them made again.
 	assignInput(draftText(drafts[s.chatId] ?? (first ? savedView?.draft ?? '' : '')));
+	// The stretched box was for the draft of the conversation left behind. Shrunk once the new draft
+	// is in (measured from it, not from the old text), at once, and leaving the thread to
+	// `renderThread`, which puts the new conversation's back where it was.
+	setInputExpanded(false, { thread: 'leave', animate: false });
 	historyAt = inputHistory.length;
 	fromHistory = false;
 	const open = new Set(s.tabs.map(t => t.chatId));
@@ -9054,6 +9092,7 @@ function wireSentAttachment(badge: HTMLElement, chip: AttachmentChip, pending = 
 				post({ type: 'copy', text: attachmentMarker(chip) });
 			} },
 			...(chip.filePath ? [{ icon: 'link', label: 'Copy path', run: () => post({ type: 'copy', text: chip.filePath! }) }] : []),
+			...(chip.filePath ? [{ icon: 'folder-opened', label: revealInOsLabel(), command: 'openFile', run: () => post({ type: 'openFile', path: chip.filePath!, reveal: true }) }] : []),
 			{ icon: 'insert', label: 'Insert into message', command: 'reattachAttachment', disabled: !pending && savedEntry() === undefined, run: () => {
 				const entry = savedEntry();
 				if (pending) { post({ type: 'reattachAttachment', id: chip.id }); input.focus(); }
@@ -10506,6 +10545,7 @@ input.addEventListener('contextmenu', event => {
 		{ icon: 'copy', label: 'Copy', run: () => copyToken(token, false) },
 		{ icon: 'scissors', label: 'Cut', run: () => copyToken(token, true) },
 		...(chip.filePath ? [{ icon: 'link', label: 'Copy path', run: () => post({ type: 'copy', text: chip.filePath! }) }] : []),
+		...(chip.filePath ? [{ icon: 'folder-opened', label: revealInOsLabel(), command: 'openFile', run: () => post({ type: 'openFile', path: chip.filePath!, reveal: true }) }] : []),
 		...(chip.kind === 'video' ? [{ icon: 'save', label: 'Save video as…', run: () => post({ type: 'saveAttachment', id: chip.id }) }] : []),
 		{ icon: 'trash', label: 'Delete', separator: true, run: () => removeToken(token) },
 	], chip.label);
@@ -11216,18 +11256,188 @@ effortRange.addEventListener('input', () => {
 });
 
 function autosize(): void {
+	// While the box grows or shrinks to its new height, a state post or a keystroke leaves the height
+	// to the animation; its end measures again.
+	if (inputAnimating) { paintInput(); return; }
+	// Stretched, the box's height does not follow its text, so nothing needs measuring. Collapsing it
+	// to `height: auto` on every keystroke made the thread above take the room back for a moment,
+	// which drew it (and the pinned plan) and hid it again: the background flickered while typing.
+	if (inputExpanded) {
+		const height = `${expandedInputHeight()}px`;
+		if (input.style.height !== height) { input.style.height = height; }
+		if (document.activeElement === input) { revealInputCaret(); }
+		paintInput();
+		renderExpandInput();
+		return;
+	}
 	// `height: auto` collapses the box for the measurement and resets its scroll to the top, so a
 	// tall draft jumped away from the caret on every new line. Keep the scroll, then bring the caret
 	// back into view while the box is being typed in.
 	const scroll = input.scrollTop;
+	let lines = 0;
+	// Measured before the box collapses below, or the rest of the footer would read too small.
+	const most = naturalInputMax();
+	inputArea.style.setProperty('--input-max', `${most}px`);
 	keepThreadScroll(() => {
 		input.style.height = 'auto';
-		input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
+		// The text's own height, without the box's minimum, says how many lines the draft is.
+		input.style.minHeight = '0';
+		const natural = input.scrollHeight;
+		input.style.minHeight = '';
+		const style = getComputedStyle(input);
+		const line = parseFloat(style.lineHeight) || (parseFloat(style.fontSize) || 13) * 1.4;
+		lines = Math.round((natural - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0)) / line);
+		input.style.height = `${Math.min(input.scrollHeight, most)}px`;
 	});
 	input.scrollTop = scroll;
 	if (document.activeElement === input) { revealInputCaret(); }
 	paintInput();
+	inputLines = lines;
+	renderExpandInput();
 }
+
+/** Shown on the Chat tab while the draft is three lines or more, or the box is stretched. */
+function renderExpandInput(): void {
+	expandInputButton.hidden = composerTab !== 'chat' || (!inputExpanded && inputLines < 3);
+}
+
+/**
+ * The box's height when stretched: its own, plus the thread's (which then has none), less anything
+ * of the footer that would otherwise run past the bottom of the column. Never below what the box
+ * would have had anyway.
+ */
+const expandedShare = 0.75;
+
+function expandedInputHeight(): number {
+	const host = footer.parentElement;
+	const current = input.offsetHeight;
+	if (!host) { return current; }
+	const free = thread.parentElement === host ? thread.offsetHeight : 0;
+	const over = Math.max(0, footer.getBoundingClientRect().bottom - (host.getBoundingClientRect().bottom - (parseFloat(getComputedStyle(host).paddingBottom) || 0)));
+	// The footer takes at most three quarters of the column, so the end of the conversation stays in view.
+	const most = host.clientHeight * expandedShare - (footer.offsetHeight - current);
+	return Math.max(Math.min(current + free - over, most), Math.min(input.scrollHeight, naturalInputMax()), 120);
+}
+
+/** The message part grows with its text up to half the column (asked for), then scrolls. */
+const naturalShare = 0.5;
+
+/** The tallest the box grows on its own: the footer at half the column, never under 120 px. */
+function naturalInputMax(): number {
+	const host = footer.parentElement;
+	if (!host || !host.clientHeight) { return 200; }
+	return Math.max(120, Math.floor(host.clientHeight * naturalShare - (footer.offsetHeight - input.offsetHeight)));
+}
+
+/**
+ * `thread: 'leave'` shrinks the box without putting the thread back where it was before the stretch:
+ * after a send, which pins the thread to its end itself (`followAfterSend`), and on a switch to
+ * another conversation, whose thread `renderThread` restores to its own place. Held to the old
+ * position, the new chat's thread took the old chat's scroll, and a send flickered between the two.
+ * `animate: false` sets the height at once (a switch: the box then holds another draft).
+ */
+function setInputExpanded(expanded: boolean, options: { thread?: 'restore' | 'leave'; animate?: boolean } = {}): void {
+	// Leaving the thread alone also lets go of a shrink still holding it: a switch to another chat
+	// within the quarter second otherwise had the new thread pinned to the old one's scroll.
+	if (options.thread === 'leave') { threadHoldGeneration++; }
+	if (inputExpanded === expanded) { return; }
+	if (expanded) {
+		threadBeforeExpand = { atEnd: threadFollowsEnd, top: thread.scrollTop };
+	}
+	// The height on screen, read before `.expanded` goes: without it the old `--input-max` clamps the
+	// box at once and the shrink jumps before it animates. Mid-animation, it starts from where it is.
+	const scroll = input.scrollTop;
+	const from = input.offsetHeight;
+	inputExpanded = expanded;
+	inputArea.classList.toggle('expanded', expanded);
+	setIcon(expandInputButton, expanded ? 'fold' : 'unfold');
+	expandInputButton.title = expanded ? 'Shrink the message box back' : 'Expand the message box';
+	expandInputButton.setAttribute('aria-pressed', String(expanded));
+	inputAnimationEnd?.();
+	autosize();
+	const to = input.offsetHeight;
+	input.scrollTop = scroll;
+	const before = expanded || options.thread === 'leave' ? undefined : threadBeforeExpand;
+	if (!expanded) { threadBeforeExpand = undefined; }
+	// The thread put back where it was, at every frame while it grows back (it starts with no height,
+	// so one assignment at the start is clamped away) and once more at the end.
+	const generation = ++threadHoldGeneration;
+	const holdThread = () => {
+		if (!before || generation !== threadHoldGeneration) { return; }
+		thread.scrollTop = before.atEnd ? thread.scrollHeight : before.top;
+		threadFollowsEnd = before.atEnd;
+	};
+	if (options.animate === false) { holdThread(); } else { animateInputHeight(from, to, holdThread); }
+	if (document.activeElement === input) { revealInputCaret(); }
+}
+
+/** Bumped to let go of a stretch's thread hold: only the newest `setInputExpanded` may move the thread. */
+let threadHoldGeneration = 0;
+/** Whether the box's height is being animated: the resize observer leaves it alone meanwhile. */
+let inputAnimating = false;
+let inputAnimationEnd: (() => void) | undefined;
+
+/**
+ * The box grows or shrinks to its new height over a quarter of a second (asked for), the thread
+ * giving way beside it. Under reduced motion, or with nothing to move, it is set at once.
+ */
+function animateInputHeight(from: number, to: number, eachFrame: () => void): void {
+	inputAnimationEnd?.();
+	if (Math.abs(from - to) < 2 || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+		eachFrame();
+		return;
+	}
+	inputAnimating = true;
+	input.style.height = `${from}px`;
+	void input.offsetHeight;
+	input.classList.add('height-animating');
+	input.style.height = `${to}px`;
+	let frame = requestAnimationFrame(function tick() { eachFrame(); paintInput(); frame = requestAnimationFrame(tick); });
+	const finish = () => {
+		if (inputAnimationEnd !== finish) { return; }
+		inputAnimationEnd = undefined;
+		cancelAnimationFrame(frame);
+		clearTimeout(timer);
+		input.removeEventListener('transitionend', onEnd);
+		input.classList.remove('height-animating');
+		inputAnimating = false;
+		autosize();
+		eachFrame();
+		if (document.activeElement === input) { revealInputCaret(); }
+	};
+	const onEnd = (event: TransitionEvent) => { if (event.target === input && event.propertyName === 'height') { finish(); } };
+	const timer = setTimeout(finish, 400);
+	input.addEventListener('transitionend', onEnd);
+	inputAnimationEnd = finish;
+}
+
+expandInputButton.addEventListener('mousedown', event => event.preventDefault());
+expandInputButton.addEventListener('click', () => {
+	setInputExpanded(!inputExpanded);
+	input.focus();
+});
+// The column changes size (the window, a composer tab opening, a banner): the stretched box follows it.
+let expandFrame: number | undefined;
+let columnHeight = 0;
+const expandResize = new ResizeObserver(() => {
+	if (expandFrame !== undefined) { return; }
+	expandFrame = requestAnimationFrame(() => {
+		expandFrame = undefined;
+		if (inputAnimating) { return; }
+		// Not stretched, only the column's own height moves the box's limit (half of it); the footer
+		// growing with the text is the box measuring itself, which needs nothing more.
+		const column = footer.parentElement?.clientHeight ?? 0;
+		if (!inputExpanded) {
+			if (column !== columnHeight) { columnHeight = column; autosize(); }
+			return;
+		}
+		columnHeight = column;
+		const height = expandedInputHeight();
+		if (Math.abs(height - input.offsetHeight) > 1) { input.style.height = `${height}px`; paintInput(); }
+	});
+});
+expandResize.observe(chatMain);
+expandResize.observe(footer);
 
 /** Scrolls the message box so the line holding the caret is on screen. */
 function revealInputCaret(): void {
@@ -12017,14 +12227,21 @@ sendButton.addEventListener('click', () => {
 		send();
 	}
 });
+/** Whether a Send later would wait behind something: the host's `_queue` asks the same. */
+function queueBehind(): boolean {
+	return !!state && (state.running || !!state.queuePaused || state.pendingSends.some(p => p.kind === 'queue' && p.at === undefined));
+}
 function sendMenuItems(): MenuItem[] {
 	const mod = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+';
 	const hasContent = !!input.value.trim() || !!state?.attachments.some(chip => !isPinChip(chip));
 	return [
 		...(state?.running ? [{ icon: 'debug-stop', label: 'Stop', run: () => requestStop() }] : []),
 		{ icon: 'arrow-up', label: 'Send now', shortcut: 'Enter', disabled: !hasContent || !canSend(), run: () => send() },
-		{ icon: 'clock', label: 'Send later', shortcut: `${mod}Enter`, disabled: !state?.running || !hasContent || !canSend(),
-			description: state?.running ? 'After the current turn ends' : 'Available while the agent is working', run: () => send('queue') },
+		// Something to wait behind: a turn, a message still queued (the queue drains between turns, so
+		// `running` is false for a moment with messages waiting), or a paused queue. ⌘Enter always goes
+		// to the host, which decides the same; the row must not be stricter than the key.
+		{ icon: 'clock', label: 'Send later', shortcut: `${mod}Enter`, disabled: !queueBehind() || !hasContent || !canSend(),
+			description: state?.running ? 'After the current turn ends' : queueBehind() ? 'After the messages already waiting' : 'Available while the agent is working', run: () => send('queue') },
 		{ icon: 'calendar', label: 'Schedule…', disabled: !hasContent || !canSend(), description: 'Send at a time you choose',
 			run: () => openSchedulePicker(sendButton, undefined, at => { if (at !== undefined) { send('queue', at); } }) },
 		{ icon: 'note', label: 'Save as draft', shortcut: `${mod}⇧Enter`, disabled: !hasContent, description: 'Put it aside in Prompts → Drafts', run: () => saveAsDraft() },
@@ -12425,6 +12642,7 @@ function send(mode?: 'queue', at?: number): void {
 		// its token gone, the sync took the attachment out with it. The badges stay for the next message.
 		assignInput(tokensIn(text).map(t => text.slice(t.start, t.end)).join(' '));
 		saveDraft();
+		setInputExpanded(false);
 		autosize();
 		renderSend();
 		requestSkill(invoked.skill, skillAnchor(invoked.skill), invoked.values);
@@ -12441,6 +12659,7 @@ function send(mode?: 'queue', at?: number): void {
 	fromHistory = false;
 	assignInput('');
 	saveDraft();
+	setInputExpanded(false, { thread: 'leave' });
 	autosize();
 	renderSend();
 	// A sent message always brings the thread down to it, and keeps it at the end while the
@@ -16850,7 +17069,7 @@ function renderSleep(): void {
 		: sleep?.automatic ? 'Automatic awake is enabled — waiting for active tasks'
 		: 'Keep computer awake — off';
 	// The tab in front and the watched tab's name decide which row reads as chosen.
-	const signature = JSON.stringify([sleep?.mode, sleep?.minutes, sleep?.scope, sleep?.tabId, active, sleep?.error, sleep?.automatic, sleep?.automaticActive,
+	const signature = JSON.stringify([sleep?.mode, sleep?.minutes, sleep?.scope, sleep?.tabId, active, sleep?.error, sleep?.automatic, sleep?.automaticActive, sleep?.display,
 		state?.activeTab, tabScoped ? sleepTabTitle(sleep.tabId) : '', sleepTabTitle(state?.activeTab)]);
 	if (signature !== sleepSignature) {
 		sleepSignature = signature;
@@ -16954,8 +17173,8 @@ function buildSleepPopup(): void {
 	const list = el('div', { class: 'sleep-list' },
 		...(tabId ? [row('comment-discussion', 'yellow', 'Until this tab finishes', `The agents in ${sleepTabTitle(tabId)}`,
 			{ mode: 'agents', scope: 'tab', tabId }, watched === tabId)] : []),
-		row('hubot', 'blue', 'Until all tabs finish', 'Every tab of this window',
-			{ mode: 'agents', scope: 'window' }, sleep?.mode === 'agents' && sleep.scope !== 'tab'),
+		// "Until all tabs finish" is gone: "While tasks run" below does the same and re-arms by itself.
+		// The mode stays for `chat_keep_awake` (`until: window`), and the hero still names it.
 		row('coffee', 'orange', 'Indefinitely', 'Until you turn it off', { mode: 'forever' }, sleep?.mode === 'forever'));
 	const other = section('Or keep it awake', list);
 	// Another tab holds it: say so, so moving the hold here is a visible change.
@@ -16968,6 +17187,13 @@ function buildSleepPopup(): void {
 		post({ type: 'setAutomaticAwake', enabled: automatic.checked });
 		automatic.checked = sleep?.automatic === true;
 	});
+	// The display half: a preference for every hold, not a hold of its own.
+	const display = el('input', { class: 'sleep-switch' }); display.type = 'checkbox'; display.checked = sleep?.display === true;
+	display.setAttribute('role', 'switch');
+	display.addEventListener('change', () => {
+		post({ type: 'setKeepDisplayOn', enabled: display.checked });
+		display.checked = sleep?.display === true;
+	});
 	sleepPopup.replaceChildren(hero,
 		section('For a set time', el('div', { class: 'sleep-quick' }, ...sleepQuick.map(m => chip(m, ' quick'))), more, all),
 		other,
@@ -16975,7 +17201,12 @@ function buildSleepPopup(): void {
 			el('span', { class: 'sleep-card-icon tone-green' }, icon('sparkle')),
 			el('span', { class: 'sleep-option-text' }, el('span', { class: 'sleep-option-label', text: 'While tasks run' }),
 				el('span', { class: 'sleep-option-detail', text: 'Turns on and off by itself' })),
-			automatic));
+			automatic),
+		el('label', { class: 'sleep-automatic sleep-display' },
+			el('span', { class: 'sleep-card-icon tone-blue' }, icon('vm')),
+			el('span', { class: 'sleep-option-text' }, el('span', { class: 'sleep-option-label', text: 'Keep the display on' }),
+				el('span', { class: 'sleep-option-detail', text: 'While the computer is kept awake' })),
+			display));
 }
 /**
  * Opened from the cup in the view's title bar, which is outside the webview:

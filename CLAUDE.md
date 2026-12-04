@@ -7288,7 +7288,11 @@ toolbar; at most 30, prompts up to 20 000 characters.
   both lists. **Its height is the user's**:
   a handle above it (`.cl-resize`, pointer drag, double-click resets to the 33vh default) sets
   `overviewHeight` in the webview state, clamped to 80 px–80 % of the view, so every
-  `vscode.setState` carries it beside `composerTab`. A saved `agents` / `access` tab from before
+  `vscode.setState` carries it beside `composerTab`. **The Full height button at the end of the
+  tab row** (`composerMaximize`) sets the height that makes the whole footer three quarters of
+  the view (`overviewMaximized`, `maximizedShare`), not the drag's 80 % ceiling (asked for: the
+  end of the conversation stays in sight); a drag past it still counts as maximized, and a second
+  press restores the height from before. A saved `agents` / `access` tab from before
   the merge opens as Activity. Lists are rebuilt only when their rows change (#365); the
   look is the `cl-*` set in `chat.css`.
 - **Made in an editor drawn over the chat** (`openSkillEditor`, a `history-panel`), opened from
@@ -8510,6 +8514,24 @@ into the wrong one, or with nobody watching:
 
 **Send becomes Paste while the box is empty and the clipboard holds text** (asked for; `renderPaste` in `chat.ts`, `_composerClipboard` in `chatView.ts`). Same button, same place, a clipboard-and-page SVG of our own (`pasteGlyph`; codicons has no paste mark — `clippy` and `insert` were turned down) on the outlined disc Stop uses (`.send.paste`, asked for: paler than Send); nothing running, no draft chips (pinned terminals do not count), no file paste under way. The view asks the host `composerClipboard` `peek` (only whether there is text) when the box empties, on window and box focus, after a copy or cut, and every 2.5 s while the view has focus — never on every state post; a press asks `paste` and the text goes in at the caret through `pasteAttachmentTokens` (so `[att:…]` markers become chips) or as plain text. The host reads `env.clipboard` and answers straight to a ready view (`_postTerminal`), refusing more than 1 000 000 characters in the status bar. Editor only (`machine` row in `commands.ts`): Chrome and the website keep a plain Send. While Paste shows, the send menu does not open. **Not run inside VS Code yet.**
 
+**The message box grows with its text up to half the chat's height, then scrolls** (asked for; it stopped at 200 px). `naturalInputMax` in `chat.ts`: the footer at most half the column, never under 120 px; `autosize` measures it before collapsing the box and sets `--input-max` on `.input-area`, which both CSS caps read (the pins' 32 px margin is already taken off, since it is part of the footer). The column's own height changing runs `autosize` again (`expandResize`, which ignores the footer growing with the text).
+
+**An expand button at the end of the composer tab row stretches the message box further** (asked for; it was under the mic). The button is `expandInputButton`, after `composerMaximize`, with its look.
+- **When it shows:** on the Chat tab, once the draft is three lines or more (`inputLines`, counted as visual lines, wraps included), or while stretched (`renderExpandInput`). Another composer tab hides it and shrinks the box back.
+- **What it does:** the footer takes at most three quarters of the column (`expandedInputHeight`, `expandedShare`), so the end of the conversation stays in view. Both CSS caps are lifted (`.input-area.expanded`).
+- **Typing while stretched does not re-measure the box** (`autosize`'s early branch). Collapsing it to `height: auto` on every keystroke let the thread take the room back for a moment, and the background (the thread, the pinned plan) flickered with each key.
+- **What brings it back:** the same button, a send, or another conversation in front (`setInputExpanded(false)` in `send` and the draft switch).
+- **Animation:** the box's height animates both ways over a quarter second (`animateInputHeight`, `.height-animating`, which also lifts `max-height`; none under reduced motion). While it runs, `autosize` and the `ResizeObserver` leave the height alone, and its end measures again.
+- **The thread's scroll:** saved before the stretch and held at every frame while the thread grows back — but only when the button shrinks it. A send leaves the thread to `followAfterSend`, and a switch to another conversation shrinks the box at once, after the new draft is in, and leaves the thread to `renderThread` (`thread: 'leave'`): held to the old position, the new chat's thread took the old chat's scroll, and a send flickered between the old place and the end.
+- **The shrink starts from the height on screen**: `from` is read before `.expanded` comes off, or
+  the old `--input-max` clamps the box at once and it jumps before it animates.
+- **`thread: 'leave'` lets go of a shrink still holding the thread** (`threadHoldGeneration`), even when
+  the box is already shrunk: a switch to another chat within the quarter second otherwise showed the new
+  chat at the old one's scroll, and saved that.
+- **Known, left:** a draft typed under another composer tab is measured with that panel open, so back on
+  Chat the box stays at 120 px until the next keystroke.
+- **Tests:** `checkExpandInput` in `composerControlsSmoke.ts` checks it in headless Chrome (headless does not always advance a transition in its first frames, so it checks that the animation started, not its progress). Not run inside VS Code yet.
+
 **The send-options chevron beside Send shows only where there is no hover** (`@media (hover: none)`,
 `.ghost.round.send-options`): a pointer opens the send menu by hovering Send (or ↑/↓ on it), and
 the chevron there pushed Send left in a 58 px slot — reported as a bug. A touch screen (the
@@ -8539,6 +8561,10 @@ choose Send now or Send later (later by default); and a message can be sent at a
   focused card (`wirePendingDrag`, `queueAction` `move` with `before`). Only `queue` items move
   — a steer is already the agent's, and a skill's chained prompts keep their order
   (`pendingMovable`). The box is not rebuilt while a card is dragged (#365's rule).
+- **The send menu's Send later is offered whenever ⌘Enter would queue** (`queueBehind`): a turn
+  running, a paused queue, or an unscheduled message still waiting. It used to ask `running` alone,
+  so between two queued messages (the drain's half second, or a queue held by a turn that ended)
+  the row was disabled while ⌘Enter, which the host decides, queued fine (reported).
 - **Send now on a queued card** (`queueAction` `sendNow`) moves it into the running turn as a
   steer, or sends it at once when the tab is idle. A background toolbar run waiting in the queue
   can be sent now but not scheduled.
@@ -8650,7 +8676,9 @@ about the line, not about the piece between two badges.
 
 ### Attachments
 
-**A draft attachment is a token in the message text, `[@N label]`** (asked for, replacing the chip row above the box). `syncAttachmentTokens` in `chat.ts` inserts it at the caret, follows label changes, and removes the attachment when its token is deleted. The mirror and sent prompts share `markAttachmentTokens`, file/folder/type icons and capsule styling; invisible character slots reserve spacing so the textarea caret stays aligned. The icon is anchored at the end of its reserved prefix with a fixed 3 px gap before the label, even for multi-digit references; sent badges omit the unused remove-control space. Sent inline tokens replace duplicate attachment rows. Click opens the saved content; context menus copy, cut/delete drafts, or attach sent snapshots again.
+**A draft attachment is a token in the message text, `[@N label]`** (asked for, replacing the chip row above the box). `syncAttachmentTokens` in `chat.ts` inserts it at the caret, follows label changes, and removes the attachment when its token is deleted. The mirror and sent prompts share `markAttachmentTokens`, file/folder/type icons and capsule styling; invisible character slots reserve spacing so the textarea caret stays aligned. The icon is anchored at the end of its reserved prefix with a fixed 3 px gap before the label, even for multi-digit references; sent badges omit the unused remove-control space. Sent inline tokens replace duplicate attachment rows. Click opens the saved content; context menus copy, cut/delete drafts, or attach sent snapshots again. A badge naming a file or folder (`filePath`) also has **Reveal in Finder** (Reveal in File Explorer on Windows, Open Containing Folder elsewhere — `revealInOsLabel`, the Files tab's wording) in both menus: `openFile` with `reveal: true`, which runs `revealFileInOS`. The Chrome side panel has it too
+(`openFile` is forwarded from Chrome, on the editor's machine), so `readChromeChatCommand` carries
+`reveal` — dropped, the row opened the file in VS Code instead. The website refuses `openFile`.
 
 **Every space inside a token is a no-break space** (`attachmentToken`): a plain space let the textarea break a line inside a badge, so the line's last badge lost its × to the next line. The parsers accept either, so drafts and history from before still read. A token goes in with a space before it only when it would touch the word before, and one after only when a word follows (`spacedToken`, also at the edges of a paste). A click on a sent badge opens it — a click is told from the end of a drag-selection by how far the pointer moved, never by the selection, since the badge is `user-select: all` and a plain press already selects it with the selection's ends in the prompt around it (testing "is the selection inside the badge" read every click as the reader selecting text, and nothing opened); a right press is `preventDefault`ed so it selects no word beside the badge, and a selection holding the badge is dropped (`dropSelectionOf`); its menu's **Insert into message** puts it at the caret. A token acts as one character for selection and editing. The textarea owns mouse dragging of whole badges, with a lightweight preview, Escape/outside-drop cancellation, and no dependence on native textarea drag initiation. Sent badges use native drag with the same rich payload; the textarea accepts it at the drop position. The remove control is hit-tested through the mirror and highlights on hover. **The box's badges are laid out by `layoutComposerBadges`** (after every `paintInput` and on the mirror's resize), and every change it makes is a net zero in the line's width, so the textarea's caret and wrapping stay where the mirror draws them: the capsule covers its own transparent `[` and `]` (a negative margin and the same padding on each side), so two badges, or a badge and a word, are one space apart — the first version left the `]` and the label's pull *outside* the capsule, a 5–17 px gap after each badge that varied with the reference — and a badge that opens a line starts at the line's left edge, the same 12 px as the pinned chips under it (asked for). The icon sits 5 px into the capsule (`left: calc(5px - var(--att-lead))`) and the label 21 px in (`badgeLabelOffset`): the transparent `@N` and the space after it are the textarea's own glyphs, so `@7` and `@25` reserve different widths; the label is drawn back by that difference with `position: relative` (`left`), which moves no glyph in the flow — never with a margin before it (#601). **The label's end is 22 px from the capsule's (`badgeCloseRoom`: a 5 px gap, the 14 px ×, 3 px)**: the room the drawn-back label leaves is taken in the flow before the × (`.att-token-close` `margin-left`, never positive) as far as that room needs, and given back after the badge (`.att-token-wrap` `margin-right`); short of it (text glued after the badge) the × is drawn smaller (`.compact`) — about a pixel for `@1`–`@9`, a digit's width for `@10` on. Giving all of it back before the × (the first version) left a 7–14 px hole between the label and the × (reported). **The × is drawn on the closing `]` (`.att-token-x`), not on the reserved slot before it**: a badge longer than the line is broken by the textarea wherever it overflows, often inside that slot, and an absolutely placed × in a split inline span landed on the wrong line, leaving an empty stub capsule on the next. The one-glyph `]` is never split; a badge split across lines is drawn as one capsule cut at the line edges (`.split`, `box-decoration-break: slice`), and `attachmentHit` tests the 18 px at its end. **A token is `[@N label···]`: one no-break space after the reference, three for the ×** (it was two and six, then one and five — `syncAttachmentTokens` rewrites an older draft's token to the new one, since it rewrites any token that differs from `attachmentToken(chip)`). **Outside the box a badge is one unbreakable `inline-flex` piece** exactly one line tall (`calc(1em * var(--line) - 2px)` plus 1 px margins) with `vertical-align: top`: as a plain inline span it split between its icon and its label across two lines, and any other alignment either lifted the line box or put its text off the words around it. A label longer than the line ends in an ellipsis. **Text written right against a badge gets a 3 px gap taken out of that side's transparent bracket** (`edgeGap`, `badgeEdgeGap`): the capsule's margin and padding on that side are shifted by the same amount, so they still sum to zero, and the × moves in with it (`--att-trail-gap`, which `attachmentHit` subtracts). Without it a word typed straight after `]`, or two badges together, touched the capsule and the × covered part of the next letter (reported). A badge that opens a line gets none on its left. **Outside the box a badge has 1 px of margin on each side**: its border is a `box-shadow`, outside its box, so a folded prompt's `overflow: hidden` cut the left border off every badge at a line's start, and two badges written together touched (reported). Sent badges keep the fixed 21 px slot (`.att-token-prefix` outside `.input-mirror`), whose `@N` is hidden with a negative `text-indent` — and the icon inside it resets that to 0, since `text-indent` is inherited and threw the icon out of the badge.
 
@@ -9389,6 +9417,22 @@ minted per extension host, which costs nothing here: the choice does not survive
   `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` in a PowerShell reading stdin on
   Windows. Each ends when the daemon does — `-w` on macOS, stdin closing elsewhere — so a crash
   releases it too.
+- **Keep the display on** (asked for): a switch in the popup, `hoverdeck.chat.keepDisplayOn` in
+  `globalState`, one preference for every window (`setKeepDisplayOn`, both surfaces, feature `power`).
+  It is not a hold of its own: while anything holds the computer the window votes `display` instead
+  of `true`, and the daemon's lock then also keeps the display on — `caffeinate -d`,
+  `ES_DISPLAY_REQUIRED` (`2147483651`), logind `--what=sleep:idle` (honoured only where the
+  desktop's blanking asks logind). When the display half of the votes changes, the daemon replaces
+  its lock with the other kind. **The socket is `v2`** (`v2.sock`, pipe `…-v2`): a `v1` daemon from
+  an older build still running destroys a socket that sends `display`, so the window would reconnect
+  every second. Two daemons side by side, each holding its own windows' votes, are harmless.
+  **Each window reads the preference every second** (`SleepControl`'s `displayOn`): the daemon keeps
+  the display on while *any* window votes `display`, so a window holding the value it read at start
+  kept the display on after the user turned it off in another window. `globalState` changes made in
+  another window do reach this extension host (the workbench forwards them, `$acceptValue`).
+- **Choosing again sends the vote again, unchanged or not** (`choose`): the daemon's `error` is cleared
+  only by a vote, so a window that voted only on change could not retry an OS refusal, and `choose`
+  also wiped the error from the window — the hero read "starting…" for good.
 
 Why a daemon rather than a lock per window: two windows each running `caffeinate` would be correct
 too, but the first to switch off could not tell whether the computer was still held, and the
@@ -9404,6 +9448,9 @@ Details that matter:
   denies would be asked for every second.
 - **Refused in a remote or web window** (`hostIsRemote`): the lock would be taken on the wrong
   machine, or on none.
+- **"Until all tabs finish" is not offered in the popup** (removed on request): "While tasks run"
+  covers it and re-arms by itself. The mode (`agents`, `scope: 'window'`) stays — `chat_keep_awake`
+  sets it, and the hero still names it.
 - **The popup's layout** (asked for, twice: "more readable", then "more beautiful"): a sticky hero — the
   cup inside a ring (`--sleep-p`, a registered property so it animates) that empties as a timer runs out
   and is full for any other hold, the state in large type (the countdown in tabular figures), a line under

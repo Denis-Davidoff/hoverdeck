@@ -101,3 +101,90 @@ export async function checkComposerControls(frame: HTMLIFrameElement, initial: C
 	doc.querySelector<HTMLElement>('.sched-clear')!.click(); await wait();
 	check(received.some(message => message.type === 'queueAction' && message.id === 'd' && message.action === 'unschedule'), 'Taking the time away did not reach the host.');
 }
+
+/** The expand button: shown from three lines, stretches the box over the thread with an animation, and gives the thread its height back. */
+export async function checkExpandInput(frame: HTMLIFrameElement, initial: ChatViewState): Promise<void> {
+	const doc = frame.contentDocument!;
+	const win = frame.contentWindow!;
+	const wait = (ms = 100) => new Promise(resolve => setTimeout(resolve, ms));
+	const check = (value: unknown, message: string) => { if (!value) { throw new Error(message); } };
+	const event = (target: HTMLElement, name: string) => {
+		const e = doc.createEvent('Event'); e.initEvent(name, true, false); target.dispatchEvent(e);
+	};
+	const base: ChatViewState = {
+		...initial, running: false, entries: [], visualizations: {}, pendingSends: [],
+		agents: [{ id: 'codex', name: 'Codex', available: true, models: [{ id: 'test', label: 'Test', efforts: [], isDefault: true }] }],
+		selection: { agent: 'codex', model: 'test' }, attachments: [],
+		access: { tabs: [], chrome: false, terminals: [] },
+	};
+	const show = async (state: ChatViewState) => { win.postMessage({ type: 'state', state }, location.origin); await wait(); };
+	const input = doc.querySelector<HTMLTextAreaElement>('textarea.input')!;
+	const send = doc.querySelector<HTMLButtonElement>('.input-actions .send')!;
+	frame.style.width = '540px'; frame.style.height = '700px';
+	await show(base);
+	const expand = doc.querySelector<HTMLButtonElement>('.expand-input')!;
+	const typeText = (text: string) => { input.focus(); input.value = text; event(input, 'input'); };
+	typeText('one\ntwo'); await wait();
+	check(expand.hidden, 'Expand shows for two lines.');
+	typeText('one\ntwo\nthree'); await wait();
+	check(!expand.hidden, 'Expand does not show for three lines.');
+	const threadBox = doc.querySelector<HTMLElement>('.thread')!;
+	const small = input.getBoundingClientRect().height;
+	const threadHeight = threadBox.getBoundingClientRect().height;
+	expand.click(); await wait(20);
+	// Headless Chrome does not always advance a transition in its first frames, so this checks that
+	// the animation started towards the stretched height, not how far it has got.
+	check(input.classList.contains('height-animating') && getComputedStyle(input).transitionProperty.includes('height') && parseFloat(input.style.height) > small + 40, `Expanding is not animated: ${small} -> ${input.style.height}.`);
+	await wait(400);
+	// Stretched, the footer takes three quarters of the column and the thread keeps the rest.
+	const footerBox = doc.querySelector<HTMLElement>('.footer')!;
+	const column = footerBox.parentElement!.clientHeight;
+	const share = footerBox.getBoundingClientRect().height / column;
+	check(input.getBoundingClientRect().height > small + 40 && Math.abs(share - 0.75) < 0.02 && threadBox.getBoundingClientRect().height > 40, `The box did not take three quarters of the column: input ${input.getBoundingClientRect().height}, footer ${(share * 100).toFixed(1)}%, thread ${threadBox.getBoundingClientRect().height}.`);
+	check(expand.getAttribute('aria-pressed') === 'true', 'Expand is not marked pressed.');
+	// Typing while stretched must not collapse the box to measure it: the thread would take the room
+	// back for a moment and the background flicker on every keystroke.
+	const heights: string[] = [];
+	const watch = new MutationObserver(records => { for (const r of records) { heights.push((r.target as HTMLElement).style.height); } });
+	watch.observe(input, { attributes: true, attributeFilter: ['style'] });
+	typeText('one\ntwo\nthree\nfour'); await wait(40);
+	watch.disconnect();
+	check(!heights.includes('auto'), `Typing in the stretched box collapsed it: ${heights.join(', ')}.`);
+	typeText('one\ntwo\nthree'); await wait(40);
+	expand.click(); await wait(450);
+	check(Math.abs(input.getBoundingClientRect().height - small) < 2 && threadBox.getBoundingClientRect().height > threadHeight - 2, 'Collapsing did not give the thread its height back.');
+	expand.click(); await wait(450);
+	send.click(); await wait(450);
+	check(expand.getAttribute('aria-pressed') === 'false' && expand.hidden, 'Sending did not shrink the box back.');
+	check(expand.parentElement?.classList.contains('composer-tabs'), 'Expand is not at the end of the composer tab row.');
+	// Not stretched, a long draft grows the box until the footer is half the column, then scrolls.
+	typeText(Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n')); await wait(150);
+	const footerNow = doc.querySelector<HTMLElement>('.footer')!;
+	const half = footerNow.getBoundingClientRect().height / footerNow.parentElement!.clientHeight;
+	check(Math.abs(half - 0.5) < 0.03 && input.scrollHeight > input.clientHeight + 20, `A long draft did not grow the box to half the column: footer ${(half * 100).toFixed(1)}%.`);
+	typeText(''); await wait(60);
+	// Another conversation in front shrinks the stretched box at once, to the new draft's height.
+	const firstTab = base.tabs[0];
+	const empty = input.getBoundingClientRect().height;
+	if (firstTab) {
+		typeText('one\ntwo\nthree'); await wait();
+		expand.click(); await wait(450);
+		const other: ChatViewState = { ...base, chatId: 'expand-switch', activeTab: 'expand-switch-tab', tabs: [...base.tabs, { ...firstTab, id: 'expand-switch-tab', chatId: 'expand-switch' }] };
+		await show(other);
+		check(expand.getAttribute('aria-pressed') === 'false' && !input.classList.contains('height-animating') && Math.abs(input.getBoundingClientRect().height - empty) < 2,
+			`Switching chats did not shrink the stretched box at once to the new (empty) draft: ${input.getBoundingClientRect().height} vs ${empty}.`);
+		await show(base);
+		typeText(''); await wait(60);
+	}
+	// A composer panel's "Full height" takes the footer to three quarters of the view, not all of it.
+	const tabNamed = (name: string) => [...doc.querySelectorAll<HTMLButtonElement>('.composer-tab')].find(b => b.textContent === name)!;
+	tabNamed('Activity').click(); await wait(400);
+	const maximize = doc.querySelector<HTMLButtonElement>('.composer-maximize:not(.expand-input)')!;
+	check(!maximize.hidden, 'Full height is not offered on the Activity tab.');
+	maximize.click(); await wait(500);
+	const panelShare = doc.querySelector<HTMLElement>('.footer')!.getBoundingClientRect().height / win.innerHeight;
+	check(Math.abs(panelShare - 0.75) < 0.03 && maximize.getAttribute('aria-pressed') === 'true', `Full height did not take the footer to three quarters of the view: ${(panelShare * 100).toFixed(1)}%.`);
+	maximize.click(); await wait(500);
+	check(maximize.getAttribute('aria-pressed') === 'false', 'Full height did not restore.');
+	tabNamed('Chat').click(); await wait(400);
+}

@@ -260,6 +260,9 @@ test('trusted Chrome accepts bounded chat management without granting editor-onl
 	assert.equal(command({ type: 'setConnectionPermission', surface: 'chrome', group: 'messages', allowed: true }), undefined);
 	assert.equal(command({ type: 'answerChromeConnection', allow: true }), undefined);
 	assert.equal(command({ type: 'setSleep', choice: { mode: 'timer', minutes: -1 } }), undefined);
+	// A badge's "Reveal in Finder" from the side panel: the flag must reach the host, or it opens the file.
+	assert.equal((command({ type: 'openFile', path: '/tmp/a.txt', reveal: true })?.message as { reveal?: boolean }).reveal, true);
+	assert.equal('reveal' in (command({ type: 'openFile', path: '/tmp/a.txt' })!.message as object), false);
 });
 
 test('repeated concurrent command requests execute once and changed payload cannot reuse an ID', async () => {

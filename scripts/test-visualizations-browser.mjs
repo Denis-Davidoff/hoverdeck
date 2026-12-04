@@ -103,5 +103,5 @@ try {
   console.log(process.argv.includes('--surfaces') ? 'PASS: editor, Chrome and Exchange scroll navigation, usage and Stop at phone, tablet and desktop widths.' : 'PASS: full chat bootstrap under VS Code preload, host delivery, child rejection; sandbox and CSP; native images, files, tables, media, typed notifications, progress, plans, JSON search/copy and bound citations; cross-surface scroll navigation, usage and Stop.');
 } finally {
   await new Promise(resolve => server ? server.close(resolve) : resolve());
-  await rm(temporary, { recursive: true, force: true });
+  await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }

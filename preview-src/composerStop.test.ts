@@ -11,7 +11,7 @@ function fixture() {
 	const classes = new Set<string>();
 	const attributes = new Map<string, string>();
 	const sendButton = { disabled: false, title: '', classList: { toggle(name: string, on: boolean) { on ? classes.add(name) : classes.delete(name); }, contains: (name: string) => classes.has(name) }, setAttribute(name: string, value: string) { attributes.set(name, value); } };
-	const state = { running: true, turnsEnded: 3 as number | undefined, activeTab: 'a' as string | undefined, attachments: [] as any[], access: { tabs: [{ id: 'browser', owner: 'this' }] } };
+	const state = { running: true, turnsEnded: 3 as number | undefined, activeTab: 'a' as string | undefined, attachments: [] as any[], pendingSends: [] as any[], queuePaused: undefined as { by: string } | undefined, access: { tabs: [{ id: 'browser', owner: 'this' }] } };
 	const input = { value: '' };
 	const sendOptionsButton = { disabled: false };
 	const posted: any[] = [];
@@ -24,7 +24,7 @@ function fixture() {
 		state, input, canSend: () => true, isPinChip: (chip: any) => chip.kind === 'terminal' && chip.pinned === true, recallShown: undefined, sendWhenReady: undefined,
 		post: (message: unknown) => posted.push(message), toolbarInvocation() { assert.fail('an empty draft must not send'); },
 	});
-	const items = runInNewContext(transpileModule(lift('sendMenuItems'), {}).outputText + '\nsendMenuItems;', {
+	const items = runInNewContext(transpileModule(lift('queueBehind') + '\n' + lift('sendMenuItems'), {}).outputText + '\nsendMenuItems;', {
 		state, input, navigator: { platform: 'Mac' }, canSend: () => true,
 		isPinChip: (chip: any) => chip.kind === 'terminal' && chip.pinned === true,
 		send: (mode?: string) => posted.push({ type: 'send', mode }), requestStop,
@@ -144,4 +144,19 @@ test('tapping the explicit send-options button opens queue choices without stopp
 	handlers.get('click')!();
 	items[2].run();
 	assert.deepEqual(JSON.parse(JSON.stringify(f.posted)), [{ type: 'send', mode: 'queue' }]);
+});
+
+test('Send later is offered whenever ⌘Enter would queue: behind a waiting message or a paused queue, not only during a turn', () => {
+	const f = fixture();
+	f.input.value = 'next';
+	const later = () => f.items().find((item: any) => item.label === 'Send later');
+	f.state.running = false;
+	assert.equal(later().disabled, true, 'nothing to wait behind');
+	f.state.pendingSends = [{ id: 'q1', text: 'first', kind: 'queue', attachments: [] }];
+	assert.equal(later().disabled, false, 'a message still waits between turns (reported)');
+	f.state.pendingSends = [{ id: 'q1', text: 'first', kind: 'queue', at: Date.now() + 60_000, attachments: [] }];
+	assert.equal(later().disabled, true, 'a scheduled message does not hold this one');
+	f.state.pendingSends = [];
+	f.state.queuePaused = { by: 'agent' };
+	assert.equal(later().disabled, false, 'a paused queue keeps what is queued');
 });

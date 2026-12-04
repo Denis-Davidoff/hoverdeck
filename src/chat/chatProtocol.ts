@@ -1283,6 +1283,7 @@ export type ViewToHost =
 	| { readonly type: 'controlRecording'; readonly action: 'pause' | 'resume' | 'stop' }
 	| { readonly type: 'recording'; readonly id: string; readonly message: any }
 	| { readonly type: 'setAutomaticAwake'; readonly enabled: boolean }
+	| { readonly type: 'setKeepDisplayOn'; readonly enabled: boolean }
 	| { readonly type: 'setSleep'; readonly choice: SleepChoice }
 	/** The microphone button: start a voice message for the tab in front. */
 	| { readonly type: 'voiceStart' }
@@ -1464,7 +1465,7 @@ export type ViewToHost =
 	/** The approval menu's View Mode: `hoverdeck.chat.viewMode`. */
 	| { readonly type: 'setViewMode'; readonly mode: ChatViewMode }
 	/** A file a tool row names (Read, an edit), clicked: opened in an editor tab, whatever kind of file. */
-	| { readonly type: 'openFile'; readonly path: string }
+	| { readonly type: 'openFile'; readonly path: string; /** Show it in the system's file manager (Finder, File Explorer) rather than open it. */ readonly reveal?: boolean }
 	/** A link in a reply clicked: the built-in browser, or the system one with ⌘/Ctrl held. */
 	| { readonly type: 'localLinkInfo'; readonly url: string; readonly request: number }
 	| { readonly type: 'openLink'; readonly url: string; readonly external: boolean; readonly reveal?: boolean }

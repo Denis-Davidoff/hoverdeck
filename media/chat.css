@@ -1924,7 +1924,8 @@ button {
 .input-wrap:has(> .attachments:not([hidden])) > .input {
 	margin-bottom: 32px;
 	min-height: 36px;
-	max-height: 168px;
+	/* --input-max is set by autosize, the pins' margin already taken off it. */
+	max-height: var(--input-max, 168px);
 }
 .input-wrap:has(> .attachments:not([hidden])) > .input-mirror { bottom: 32px; }
 
@@ -1964,8 +1965,8 @@ button {
 	.ghost.round.send-options { display: inline-flex; }
 }
 
-/* Send / Stop and the mic sit 2 px higher and 4 px further right than the column (asked
-   for); a transform, so the queue button below them stays where it is. */
+/* Send / Stop, the mic and the expand button sit 2 px higher and 4 px further right than the
+   column (asked for); a transform, so nothing else in the column moves. */
 .input-actions > .send-slot:nth-child(-n + 2) {
 	transform: translate(4px, -2px);
 }
@@ -2022,7 +2023,8 @@ button {
 	font: inherit;
 	line-height: var(--line);
 	padding: 10px 12px 4px;
-	max-height: 200px;
+	/* Half the column at most (autosize sets it), 200 px until it has. */
+	max-height: var(--input-max, 200px);
 }
 
 .input::placeholder {
@@ -9422,6 +9424,8 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 	transition: background-color .12s;
 }
 .sleep-automatic:hover { background: var(--sleep-fill-hover); }
+/* the display switch sits right under the automatic one */
+.sleep-automatic + .sleep-automatic { margin-top: -6px; }
 /* a switch, not a checkbox: it turns a mode on and off */
 .sleep-automatic input.sleep-switch[type="checkbox"] {
 	appearance: none;
@@ -9815,3 +9819,12 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 .git-flow .git-changes-row { margin: 0; }
 .git-flow .git-flow-external { opacity: .7; font-size: 12px; }
 .git-flow.pushed, .git-flow.committed { border-color: color-mix(in srgb, var(--vscode-charts-green) 45%, transparent); }
+
+/* The message box stretched (`expandInputButton`): the height is set in code, so the usual caps go. */
+.input-area.expanded .input-wrap > .input { max-height: none; }
+/* Growing or shrinking, the height is the animation's; a limit would cut it short. */
+.input-wrap > .input.height-animating:not([hidden]) { max-height: none; }
+.composer-tabs > .expand-input[aria-pressed="true"] { color: var(--accent); opacity: 1; }
+/* The stretch and its undoing, animated (`animateInputHeight`); only while it runs, or every
+   keystroke's autosize would animate too. */
+.input-wrap > .input.height-animating { transition: height .25s cubic-bezier(.2, .8, .2, 1); }

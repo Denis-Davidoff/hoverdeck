@@ -123,7 +123,7 @@ export const COMMANDS = {
 	setConnectionPermission: editor('Connection permissions are changed only in VS Code.'),
 	openrouter: editor('The OpenRouter key and models are edited only in VS Code.'),
 	setNewsHidden: both('chat'),
-	setAutomaticAwake: both('chat'), setSleep: both('chat'),
+	setAutomaticAwake: both('chat'), setKeepDisplayOn: both('chat'), setSleep: both('chat'),
 	setExchangeKeepAwake: editor(),
 	controlRecording: chat('local', { no: 'Recording is available in VS Code and Chrome.', hide: true }),
 	recording: machine('Recording is available in VS Code and Chrome.'),
@@ -276,7 +276,7 @@ export function connectionPermission(type: string, feature?: string): Connection
 	if (['approve', 'toolbarApprove', 'setApprovalMode'].includes(type)) { return 'approvals'; }
 	if (['attach', 'pasteFile', 'attachPath', 'acceptSuggestion', 'removeAttachment', 'reattachAttachment'].includes(type)) { return 'attachments'; }
 	if (['files', 'openFile', 'openText', 'openDiff', 'localLinkInfo'].includes(type)) { return 'files'; }
-	if (['setSleep', 'setAutomaticAwake'].includes(type)) { return 'power'; }
+	if (['setSleep', 'setAutomaticAwake', 'setKeepDisplayOn'].includes(type)) { return 'power'; }
 	if (['select', 'switchAgent', 'setViewMode', 'saveFeatureAi', 'setNewsHidden', 'refreshAgents'].includes(type)) { return 'settings'; }
 	if (feature && ['skills', 'workdir', 'git', 'github'].includes(feature)) { return feature as ConnectionPermission; }
 	return undefined;

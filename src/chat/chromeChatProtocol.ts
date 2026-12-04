@@ -193,9 +193,9 @@ export function readChromeChatCommand(value: unknown): ChromeChatCommand | undef
 	if (raw.attachments !== undefined && (!attachments || m.type !== 'send')) { return undefined; }
 	let message: ViewToHost;
 	switch (m.type) {
-		case 'setAutomaticAwake':
+		case 'setAutomaticAwake': case 'setKeepDisplayOn':
 			if (typeof m.enabled !== 'boolean') { return undefined; }
-			message = { type: 'setAutomaticAwake', enabled: m.enabled }; break;
+			message = { type: m.type, enabled: m.enabled }; break;
 		case 'setSleep': {
 			const choice = m.choice as SleepChoice;
 			if (!validSleepChoice(choice)) { return undefined; }
@@ -225,7 +225,8 @@ export function readChromeChatCommand(value: unknown): ChromeChatCommand | undef
 			message = { type: 'setApprovalMode', key: m.key, mode: m.mode as 'ask' | 'auto' | 'deny' }; break;
 		case 'openFile':
 			if (typeof m.path !== 'string' || m.path.length > 4096 || m.path.includes('\0')) { return undefined; }
-			message = { type: 'openFile', path: m.path }; break;
+			// Chrome is on the editor's machine, so revealing in Finder is as good from there.
+			message = { type: 'openFile', path: m.path, ...(m.reveal === true ? { reveal: true } : {}) }; break;
 		case 'setNewsHidden':
 			if (typeof m.hidden !== 'boolean') { return undefined; }
 			message = { type: 'setNewsHidden', hidden: m.hidden }; break;

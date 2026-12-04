@@ -57,8 +57,8 @@ export function readExchangeUiCommand(value: unknown): ExchangeUiCommand | undef
 			if (!text('url',20000) || !Number.isSafeInteger(m.request)) { return undefined; } message = { type: 'localLinkInfo', url: m.url, request: m.request }; break;
 		case 'setNewsHidden':
 			if (typeof m.hidden !== 'boolean') { return undefined; } message = { type: 'setNewsHidden', hidden: m.hidden }; break;
-		case 'setAutomaticAwake':
-			if (typeof m.enabled !== 'boolean') { return undefined; } message = { type: 'setAutomaticAwake', enabled: m.enabled }; break;
+		case 'setAutomaticAwake': case 'setKeepDisplayOn':
+			if (typeof m.enabled !== 'boolean') { return undefined; } message = { type: m.type, enabled: m.enabled }; break;
 		case 'setSleep': {
 			const c = m.choice;
 			if (!c || typeof c !== 'object' || !validSleepChoice(c)) { return undefined; }

@@ -11,6 +11,8 @@ export function readExchangeAwakeMinutes(value: unknown): number {
 export interface SleepState {
 	automatic?: boolean;
 	automaticActive?: boolean;
+	/** Keep the display on as well while the computer is held awake. */
+	display?: boolean;
 	mode: SleepChoice['mode'];
 	until?: number;
 	minutes?: number;

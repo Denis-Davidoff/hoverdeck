@@ -13,23 +13,44 @@ export class SleepControl {
 	private retry?: ReturnType<typeof setTimeout>;
 	private disposed = false;
 	private wanted = false;
+	/** What was last sent to the daemon: `false`, `true` or `display`. */
+	private vote = 'false';
 	private osActive = false;
 	private connecting = false;
 	private endpoint = '';
 	private armedAt = 0;
-	/** `working(tabId)`: whether that tab still works — or, with no id, any tab of the window. */
-	constructor(private readonly working: (tabId?: string) => boolean, private readonly changed: () => void, private readonly unavailable?: string) {
+	/**
+	 * `working(tabId)`: whether that tab still works — or, with no id, any tab of the window.
+	 * `displayOn`: the "keep the display on" preference, read at every update — it is one for every
+	 * window, and the daemon keeps the display on while any window votes for it, so a window must
+	 * not go on voting with a value another window has since changed.
+	 */
+	constructor(private readonly working: (tabId?: string) => boolean, private readonly changed: () => void, private readonly unavailable?: string,
+		private readonly displayOn?: () => boolean) {
 		this.timer = setInterval(() => this.update(), 1000);
 	}
 	public choose(choice: SleepChoice): void {
 		if (!validSleepChoice(choice)) { return; }
 		this.armedAt = Date.now();
-		this.state = { mode: choice.mode, active: false, ...(this.state.automatic ? { automatic: true } : {}),
+		this.state = { mode: choice.mode, active: false, ...this.kept(),
 			...(choice.mode === 'timer' ? { minutes: choice.minutes, until: Date.now() + choice.minutes * 60000 } : {}),
 			...(choice.mode === 'agents' ? (choice.scope === 'tab' ? { scope: 'tab' as const, tabId: choice.tabId } : { scope: 'window' as const }) : {}) };
+		const sent = this.vote;
 		this.update();
-		this.socket?.write(`${this.wanted}\n`);
+		// Sent even when the vote is unchanged (a changed one `update` has just sent): a refusal from
+		// the OS sticks in the daemon until a window votes again, so choosing again is what retries it.
+		if (this.vote === sent) { this.socket?.write(`${this.vote}\n`); }
 		this.changed();
+	}
+	/** Keep the display on too while the computer is held awake; for a control made without `displayOn`, whose read would overrule it. */
+	public setDisplay(enabled: boolean): void {
+		this.state.display = enabled || undefined;
+		this.update();
+		this.changed();
+	}
+	/** The preferences a new choice, or a hold running out, leaves as they were. */
+	private kept(): Partial<SleepState> {
+		return { ...(this.state.automatic ? { automatic: true } : {}), ...(this.state.display ? { display: true } : {}) };
 	}
 	public setAutomatic(enabled: boolean): void {
 		this.state.automatic = enabled;
@@ -47,16 +68,19 @@ export class SleepControl {
 	public update(): void {
 		if (this.disposed) { return; }
 		const before = JSON.stringify(this.state);
+		if (this.displayOn) { this.state.display = this.displayOn() || undefined; }
 		if ((this.state.mode === 'timer' && Date.now() >= this.state.until!) ||
 			(this.state.mode === 'agents' && !this.working(this.state.scope === 'tab' ? this.state.tabId : undefined) && Date.now() - this.armedAt > 500)) {
-			this.state = { mode: 'off', active: false, ...(this.state.automatic ? { automatic: true } : {}) };
+			this.state = { mode: 'off', active: false, ...this.kept() };
 		}
 		const automaticActive = this.state.automatic === true && this.working();
 		if (this.state.automatic !== undefined) { this.state.automaticActive = automaticActive; }
 		const wanted = this.state.mode !== 'off' || automaticActive;
 		if (wanted && this.unavailable) { this.state.error = this.unavailable; }
 		if (wanted && !this.unavailable && !this.socket && !this.connecting) { this.start(); }
-		if (wanted !== this.wanted) { this.wanted = wanted; this.socket?.write(`${wanted}\n`); }
+		this.wanted = wanted;
+		const vote = !wanted ? 'false' : this.state.display ? 'display' : 'true';
+		if (vote !== this.vote) { this.vote = vote; this.socket?.write(`${vote}\n`); }
 		this.state.active = wanted && this.osActive;
 		if (!wanted) { this.state.error = undefined; }
 		if (JSON.stringify(this.state) !== before) { this.changed(); }
@@ -66,11 +90,12 @@ export class SleepControl {
 		try {
 			const uid = process.platform === 'win32' ? userInfo().username.replace(/[^a-zA-Z0-9_-]/g, '_') : String(process.getuid!());
 			const directory = join(tmpdir(), `ai-browser-wake-${uid}`);
-			if (process.platform === 'win32') { this.endpoint = `\\\\.\\pipe\\ai-browser-wake-${uid}-v1`; }
+			// v2: the vote can be `display`, which a v1 daemon (an older build still running) refuses.
+			if (process.platform === 'win32') { this.endpoint = `\\\\.\\pipe\\ai-browser-wake-${uid}-v2`; }
 			else { mkdirSync(directory, { recursive: true, mode: 0o700 });
 				const info = lstatSync(directory);
 				if (!info.isDirectory() || info.uid !== process.getuid!()) { throw new Error('Unsafe sleep coordinator directory.'); }
-				chmodSync(directory, 0o700); this.endpoint = join(directory, 'v1.sock'); }
+				chmodSync(directory, 0o700); this.endpoint = join(directory, 'v2.sock'); }
 			this.open(true);
 		} catch (err) { this.connecting = false; this.state.error = String(err); }
 	}
@@ -80,7 +105,7 @@ export class SleepControl {
 		socket.once('connect', () => {
 			if (this.disposed) { socket.destroy(); return; }
 			this.connecting = false; this.socket = socket;
-			socket.write(`${this.wanted}\n`);
+			socket.write(`${this.vote}\n`);
 		});
 		socket.on('data', data => {
 			buffer += String(data);

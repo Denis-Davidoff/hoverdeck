@@ -317,6 +317,8 @@ function readViewMode(): ChatViewMode {
 	return config.get<unknown>(collapseToolsSetting) === false ? 'standard' : 'compact';
 }
 const automaticAwakeKey = 'hoverdeck.chat.automaticAwake';
+/** Keep the display on as well while the computer is held awake; one choice for every window. */
+const keepDisplayOnKey = 'hoverdeck.chat.keepDisplayOn';
 /** The most of a tool's input or output opened in a tab; past it the text is cut with a line saying so. */
 const openTextLimit = 2_000_000;
 /** The most the message box's Paste button takes from the clipboard; a longer text is refused in the status bar. */
@@ -1037,6 +1039,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				.some(t => t.busy || t.waiting || (t.queuedCount > 0 && !t.paused) || this._runs.runningIn(t.chat.id) > 0),
 			() => { this._publishSleep(); this._post(); },
 			hostIsRemote() ? "Sleep prevention requires a local VS Code window." : undefined,
+			// Read every second: globalState is shared by every window, so a change made in another
+			// window reaches this one's vote too.
+			() => _context.globalState.get(keepDisplayOnKey) === true,
 		);
 		this._sleep.setAutomatic(_context.globalState.get(automaticAwakeKey) === true);
 		void this._readNews();
@@ -1786,6 +1791,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 					this._sleep.setAutomatic(message.enabled);
 				}
 				return;
+			case 'setKeepDisplayOn':
+				if (typeof message.enabled === 'boolean') {
+					await this._context.globalState.update(keepDisplayOnKey, message.enabled);
+					// Every surface reads the preference each second; this host's take it at once.
+					for (const surface of new Set([...ChatViewProvider._surfaces.values(), this])) { surface._sleep.update(); }
+				}
+				return;
 			case 'setSleep':
 				// A tab closed while the popup was open: nothing to wait for.
 				if (message.choice?.mode === 'agents' && message.choice.scope === 'tab') {
@@ -2420,7 +2432,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				await this._openLink(message.url, message.external, message.reveal);
 				return;
 			case 'openFile':
-				await this._openFile(message.path);
+				await this._openFile(message.path, undefined, undefined, message.reveal === true);
 				return;
 			case 'setViewMode':
 				if ((chatViewModes as readonly unknown[]).includes(message.mode)) {
@@ -9509,6 +9521,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				...(s.mode === 'timer' ? { until: iso(s.until) } : {}),
 				...(s.mode === 'agents' ? { scope: s.scope ?? 'window' } : {}),
 				...(s.automatic ? { automatic: true, automaticActive: s.automaticActive === true } : {}),
+				...(s.display ? { displayOn: true } : {}),
 				...(s.error ? { error: s.error } : {}),
 			};
 		};

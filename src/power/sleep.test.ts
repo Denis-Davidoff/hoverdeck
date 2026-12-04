@@ -103,14 +103,42 @@ test('all platforms request system sleep prevention while allowing display sleep
 	} finally { f.close(); }
 });
 
+test('the display vote also keeps the display on, on every platform', () => {
+	const f = fixture();
+	try {
+		const { inhibitorCommand } = f.require('./sleepDaemon.js');
+		assert.deepEqual(inhibitorCommand('darwin', 123, true).args, ['-d', '-i', '-w', '123']);
+		assert.ok(inhibitorCommand('linux', 123, true).args.includes('--what=sleep:idle'));
+		const windows = inhibitorCommand('win32', 123, true).args.join(' ');
+		assert.ok(windows.includes('2147483651')); // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+		assert.ok(!windows.includes('2147483649'));
+	} finally { f.close(); }
+});
+
+test('the display preference survives a choice and a hold running out', () => {
+	const f = fixture();
+	const { SleepControl } = f.require('./sleepControl.js') as { SleepControl: typeof Control };
+	const control = new SleepControl(() => false, () => {}, 'Test: no OS assertion');
+	try {
+		control.setDisplay(true);
+		control.choose({ mode: 'timer', minutes: 5 });
+		assert.equal(control.state.display, true);
+		control.state.until = Date.now() - 1; control.update();
+		assert.equal(control.state.mode, 'off');
+		assert.equal(control.state.display, true, 'kept for the next hold');
+		control.setDisplay(false);
+		assert.ok(!control.state.display);
+	} finally { control.dispose(); f.close(); }
+});
+
 test('two windows share one assertion and release only after the last disconnect', async () => {
 	const f = fixture();
 	const endpoint = process.platform === 'win32' ? `\\\\.\\pipe\\wake-test-${process.pid}` : join(f.directory, 'test.sock');
 	const log = join(f.directory, 'inhibitor.log');
 	const helper = join(f.directory, 'helper.cjs');
-	writeFileSync(helper, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(log)}, 'start\\n'); console.log('READY'); process.stdin.resume(); process.stdin.on('end', () => { fs.appendFileSync(${JSON.stringify(log)}, 'stop\\n'); process.exit(0); });`);
+	writeFileSync(helper, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(log)}, 'start ' + process.argv[2] + '\\n'); console.log('READY'); process.stdin.resume(); process.stdin.on('end', () => { fs.appendFileSync(${JSON.stringify(log)}, 'stop\\n'); process.exit(0); });`);
 	const runner = join(f.directory, 'runner.cjs');
-	writeFileSync(runner, `const {spawn}=require('child_process'); require('./power/sleepDaemon.js').runSleepDaemon(${JSON.stringify(endpoint)}, () => spawn(process.execPath, [${JSON.stringify(helper)}], {stdio:['pipe','pipe','pipe']}));`);
+	writeFileSync(runner, `const {spawn}=require('child_process'); require('./power/sleepDaemon.js').runSleepDaemon(${JSON.stringify(endpoint)}, display => spawn(process.execPath, [${JSON.stringify(helper)}, display ? 'display' : 'system'], {stdio:['pipe','pipe','pipe']}));`);
 	const daemon: ChildProcess = spawn(process.execPath, [runner], { stdio: 'ignore' });
 	const sockets: Socket[] = [];
 	const events: { active: boolean; error?: string }[] = [];
@@ -131,13 +159,21 @@ test('two windows share one assertion and release only after the last disconnect
 		await until(() => events.some(e => e.active));
 		await until(() => lines().includes('start'));
 		assert.equal(lines().split('start').length - 1, 1);
+		// One window asks for the display too: the assertion is replaced by one that holds it.
+		sockets[0].write('display\n');
+		await until(() => lines().includes('start display'));
+		sockets[0].write('true\n');
+		await until(() => lines().split('start').length - 1 === 3);
+		assert.equal(lines().split('\n').filter(l => l.startsWith('start')).at(-1), 'start system', 'back to the system half alone');
+		if (process.platform !== 'darwin') { await until(() => lines().split('stop').length - 1 === 2); }
+		const stops = lines().split('stop').length - 1;
 		sockets[0].write('false\n');
 		await new Promise(r => setTimeout(r, 80));
-		assert.ok(!lines().includes('stop'), 'turning off one window retains the assertion');
+		assert.equal(lines().split('stop').length - 1, stops, 'turning off one window retains the assertion');
 		sockets[1].destroy();
 		if (process.platform !== 'darwin') { await until(() => lines().includes('stop')); }
 		await until(() => events.at(-1)?.active === false);
-		assert.equal(lines().split('start').length - 1, 1);
+		assert.equal(lines().split('start').length - 1, 3);
 	} finally {
 		for (const socket of sockets) { socket.destroy(); }
 		if (daemon.exitCode === null && daemon.signalCode === null) { const exited = once(daemon, 'exit'); daemon.kill(); await exited; }
@@ -205,4 +241,34 @@ test('Exchange viewer joins arm, renew and disable timers without shortening exi
   control.choose({mode:'off'});assert.equal(control.state.mode,'off');
   control.connected(0);assert.equal(control.state.mode,'off');
  }finally{Date.now=now;control.dispose();f.close();}
+});
+
+test('choosing again resends the vote, so a refusal the daemon keeps is retried', () => {
+	const f = fixture();
+	const { SleepControl } = f.require('./sleepControl.js') as { SleepControl: typeof Control };
+	const control = new SleepControl(() => false, () => {});
+	const lines: string[] = [];
+	try {
+		// Stand in for the daemon's socket: no daemon is started for this.
+		(control as unknown as { socket: { write(l: string): void; destroy(): void } }).socket = { write: l => lines.push(l), destroy() {} };
+		control.choose({ mode: 'timer', minutes: 5 });
+		control.choose({ mode: 'timer', minutes: 10 });
+		assert.deepEqual(lines, ['true\n', 'true\n'], 'the second choice votes again although its vote is the same');
+	} finally { control.dispose(); f.close(); }
+});
+
+test('the display preference is read at every update, so another window changing it reaches this vote', () => {
+	const f = fixture();
+	const { SleepControl } = f.require('./sleepControl.js') as { SleepControl: typeof Control };
+	let shared = true;
+	const control = new SleepControl(() => false, () => {}, undefined, () => shared);
+	const lines: string[] = [];
+	try {
+		(control as unknown as { socket: { write(l: string): void; destroy(): void } }).socket = { write: l => lines.push(l), destroy() {} };
+		control.choose({ mode: 'forever' });
+		assert.equal(lines.at(-1), 'display\n');
+		shared = false; control.update();
+		assert.equal(lines.at(-1), 'true\n');
+		assert.ok(!control.state.display);
+	} finally { control.dispose(); f.close(); }
 });

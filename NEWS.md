@@ -32,6 +32,13 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.1.0 — 2026-12-04
+
+- **Keep the display on** — a switch in the Keep awake window keeps the screen on too while the computer is held awake.
+- **Room to write** — the message box grows to half the chat's height, and an expand button at the end of the composer tabs stretches it further; Full height opens the composer panels to three quarters of the view.
+- **Reveal in Finder** — a file or folder badge's menu shows it in Finder, File Explorer or the containing folder.
+- **Send later between turns** — the send menu offers Send later whenever messages are still waiting in the queue, as ⌘Enter already did.
+
 ## 1.0.13 — 2026-12-01
 
 - **Paste a file as a link** — a large file copied from disk can be attached by its path instead of a copy; "Paste as Link to File" is in the message box's context menu.
