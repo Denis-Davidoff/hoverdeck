@@ -15,6 +15,7 @@ import { CodexShells } from './codexShells';
 import { agentProcesses, processOwnerVariable } from './agentProcesses';
 import type { AgentBackend, AgentSession, BrowserServer, TurnInput } from './agents';
 import type { AgentUsage, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
+import { codexMcpServers, codexNextCursor, type McpServerSummary } from './mcpServers';
 
 /**
  * Codex, driven as its own VS Code extension drives it: `codex app-server`,
@@ -209,6 +210,28 @@ export class CodexBackend implements AgentBackend {
 			this._skills = skills;
 			this._projectSkills.set(cwd, skills);
 			return skills;
+		});
+	}
+
+	/**
+	 * The MCP servers the app-server loaded (`mcpServerStatus/list`), ChatGPT apps included as the
+	 * `codex_apps` server. With the thread of `chatId` loaded in this app-server it is named, so the
+	 * thread's own MCP connections (its project config, the server the chat injected) answer; without
+	 * one the user's global config does. At most five pages.
+	 */
+	public mcpServers(_cwd: string, _ownSettings: boolean, chatId?: string): Promise<McpServerSummary[]> {
+		return this._held(async () => {
+			await this.ready();
+			const threadId = chatId ? [...this._all].find(session => session.chatId === chatId)?.loadedThread : undefined;
+			const servers: McpServerSummary[] = [];
+			let cursor: string | undefined;
+			for (let page = 0; page < 5; page++) {
+				const response = await this.request('mcpServerStatus/list', { ...(threadId ? { threadId } : {}), ...(cursor ? { cursor } : {}) });
+				servers.push(...codexMcpServers(response));
+				cursor = codexNextCursor(response);
+				if (!cursor) { break; }
+			}
+			return servers;
 		});
 	}
 
@@ -564,6 +587,15 @@ class CodexSession implements AgentSession {
 
 	public get ref(): string | undefined {
 		return this._threadId;
+	}
+
+	public get chatId(): string | undefined {
+		return this._chatId;
+	}
+
+	/** The thread, while it is loaded in the app-server running now; a restarted server has to resume it first. */
+	public get loadedThread(): string | undefined {
+		return this._threadId && this._loadedIn === this._backend.generation ? this._threadId : undefined;
 	}
 
 	public get running(): boolean {

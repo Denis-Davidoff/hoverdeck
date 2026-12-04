@@ -219,6 +219,7 @@ test('Claude launches Ultracode independently and preserves tool approval settin
 		vscode: { EventEmitter: Emitter, l10n: { t: (text: string) => text } },
 		'./agentProtocol': protocol, './agentProcess': { JsonLineProcess: FakeProcess, withTimeout: <T>(promise: Promise<T>) => promise },
 		'./agentProcesses': { agentProcesses: { environment: () => ({}) } },
+		'./mcpServers': load('src/chat/mcpServers.ts'),
 		'./autoTitle': {}, './commitMessage': {}, '../core/safeFiles': {},
 		'../core/uuid': { generateUuid: () => 'probe-uuid' }, '../core/chatCapability': {}, '../core/flavor': flavorModule,
 	});

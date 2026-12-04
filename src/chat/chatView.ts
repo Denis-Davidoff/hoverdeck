@@ -54,6 +54,7 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { AgentRegistry, agentNames, isAgentId, type BrowserServer } from './agents';
+import { mcpPinContext, mcpPinOf, sortMcpServers, withOwnMcpServer, type McpListing, type McpServerSummary } from './mcpServers';
 import { sweepBrowserConfigs, writeTerminalBrowserConfig } from './claudeAgent';
 
 /** The environment variable a resumed `codex` reads the browser server's authorization from. */
@@ -364,6 +365,10 @@ const projectConfigFiles = ['.claude/settings.json', '.claude/settings.local.jso
 const maxEmptyTabs = 5;
 /** A folder's listing is reused for this long: the button is opened again and again while a message is written. */
 const workdirListingMs = 15_000;
+/** How long the MCP tab's answer is kept: asking starts a CLI process or holds the app-server. */
+const mcpListingMs = 20_000;
+/** The most MCP servers one conversation tab may have attached. */
+const mcpPinLimit = 20;
 /** Editor events come in bursts (a folder of files opened at once): one Git read for the lot. */
 const gitEventDebounceMs = 300;
 /**
@@ -932,6 +937,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		released: chatId => this._runs.stopChat(chatId),
 		pinnedTerminals: tab => ChatViewProvider._pinnedInfos(tab),
 		pinnedBrowserContext: tab => this._pinnedBrowserContext(tab),
+		pinnedMcpContext: tab => this._pinnedMcpContext(tab),
 		linkedChatContext: chatId => chatConnectionsEnabled ? this._linkedChatContext(chatId) : '',
 		managedTaskEnded: chat => this._ownedTaskEnded(chat),
 		browserConversationChanged: (previousChatId, tab, keepPins) => this._moveBrowserPins(previousChatId, tab, keepPins),
@@ -955,6 +961,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private _resetTimer: { at: number; timer: ReturnType<typeof setTimeout> } | undefined;
 	private _postTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly _subscriptions: vscode.Disposable[] = [];
+	/** The MCP tab's answers, by agent, folder and chat; see `_listMcp`. */
+	private readonly _mcpListings = new Map<string, { readonly at: number; readonly servers: McpServerSummary[] }>();
+	private readonly _mcpAsking = new Map<string, Promise<McpServerSummary[]>>();
 	private _nativeBrowser: BrowserApiState | undefined;
 	private readonly _projectId: string;
 
@@ -1542,6 +1551,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			messageCount: this._active.chat.entries.filter(entry => entry.kind === 'user' || entry.kind === 'assistant').length,
 			running: this._active.running,
 			turnsEnded: this._active.turnsEnded,
+			...(this._active.mcpPins.length ? { mcpPins: this._active.mcpPins } : {}),
+			...(this._tabAgent(this._active) ? { mcpAgent: this._tabAgent(this._active) } : {}),
 			// The pins first: they are the conversation's, not a draft's, and carry no `@N`.
 			attachments: [...this._pinChips(this._active), ...this._active.attachments.map(a => ({ ...a.chip, reference: attachmentReference(a.chip) }))],
 			suggestions: this._suggestions().map(s => s.chip),
@@ -1974,6 +1985,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'trustWorkdir':
 				await this._trustWorkdir();
+				return;
+			case 'listMcp':
+				if (typeof message.tabId === 'string') { await this._listMcp(message.tabId, message.refresh === true); }
+				return;
+			case 'pinMcp':
+				if (typeof message.tabId === 'string' && typeof message.id === 'string') { this._pinMcp(message.tabId, message.id, message.pinned === true); }
 				return;
 			case 'listCommands':
 				if (!this._blocked() && isAgentId(message.agent) && !this._registry.detecting) {
@@ -3877,6 +3894,91 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			...owned.map(tab => `${tab.id}: ${JSON.stringify(plainInPrompt(tab.title))} — ${JSON.stringify(tab.url)}`),
 			`Use only the built-in ${mcpServerName()} MCP for these tabs. Call browser_state first and browser_tabs for the current list; browser_select_tab chooses one of the pinned tabs. Do not launch a separate browser. If these tools are unavailable, report that.`,
 		].join('\n');
+	}
+
+	/* ------------------------------------------------------------------ MCP tab */
+
+	/** The agent a tab's conversation runs on, or would with its first message. */
+	private _tabAgent(tab: ChatTab): AgentId | undefined {
+		return tab.started ? tab.chat.agent : this._selection(tab).agent;
+	}
+
+	/** Each message of a tab with attached MCP servers names them; only those of the tab's agent. */
+	private _pinnedMcpContext(tab: ChatTab): string | undefined {
+		const agent = this._tabAgent(tab);
+		return mcpPinContext(tab.mcpPins.filter(pin => pin.agent === agent), text => plainInPrompt(text, 120));
+	}
+
+	private _mcpKey(agent: AgentId, tab: ChatTab): string {
+		return [agent, tab.cwd, tab.chat.id].join('\0');
+	}
+
+	/**
+	 * Answers the MCP tab for one conversation tab: the servers its agent's CLI loaded (see
+	 * `mcpServers.ts`). Asking starts a short-lived Claude Code in the folder, or holds Codex's
+	 * app-server, so an answer is kept `mcpListingMs` per agent, folder and chat, and one question
+	 * runs at a time per key; the tab's Refresh asks again. Straight to a ready view, never queued.
+	 */
+	private async _listMcp(tabId: string, refresh: boolean): Promise<void> {
+		const tab = this._tabs.find(t => t.id === tabId);
+		if (!tab) { return; }
+		const answer = (rest: Omit<McpListing, 'tabId' | 'at'>) => this._postTerminal({ type: 'mcpServers', listing: { tabId, at: Date.now(), ...rest } });
+		if (this._blocked()) { answer({ error: vscode.l10n.t("The chat cannot run in this window, so its agent's MCP servers are not listed.") }); return; }
+		if (this._registry.detecting) { await this._registry.detect(); }
+		const agent = this._tabAgent(tab);
+		if (!agent) { answer({ error: vscode.l10n.t("No agent is available to list MCP servers for.") }); return; }
+		// An agent detection found unusable (signed out, not installed) is not asked: for Codex that would start its
+		// app-server for nothing, the rule the skills listing follows (#224).
+		const info = this._registry.agents.find(a => a.id === agent);
+		if (!info?.available) { answer({ agent, error: info?.problem ?? vscode.l10n.t("{0} is not available, so its MCP servers cannot be listed.", agentNames[agent]) }); return; }
+		const backend = this._registry.backend(agent);
+		if (!backend?.mcpServers) {
+			answer({ agent, servers: withOwnMcpServer([], Boolean(this._browserServer())), unsupported: vscode.l10n.t("{0} does not tell HoverDeck which MCP servers it has. In this chat it has HoverDeck's own server: the browser, editor and chat tools.", agentNames[agent]) });
+			return;
+		}
+		const key = this._mcpKey(agent, tab);
+		const kept = this._mcpListings.get(key);
+		if (kept && !refresh && Date.now() - kept.at < mcpListingMs) { answer({ agent, servers: kept.servers }); return; }
+		let asking = this._mcpAsking.get(key);
+		if (!asking) {
+			const cwd = tab.cwd;
+			asking = backend.mcpServers(cwd, !this._untrusted(cwd), tab.chat.id).then(servers => sortMcpServers(withOwnMcpServer(servers, Boolean(this._browserServer()))));
+			this._mcpAsking.set(key, asking);
+			void asking.finally(() => this._mcpAsking.delete(key)).catch(() => undefined);
+		}
+		try {
+			const servers = await asking;
+			const now = Date.now();
+			for (const [k, v] of this._mcpListings) { if (now - v.at > mcpListingMs * 15) { this._mcpListings.delete(k); } }
+			this._mcpListings.set(key, { at: now, servers });
+			// A pin keeps the tools the agent is told of; a fresh listing brings them up to date.
+			const fresh = tab.mcpPins.map(pin => { const server = pin.agent === agent ? servers.find(s => s.id === pin.id) : undefined; return server ? mcpPinOf(agent, server) : pin; });
+			if (JSON.stringify(fresh) !== JSON.stringify(tab.mcpPins)) { tab.mcpPins = fresh; this._post(); }
+			answer({ agent, servers });
+		} catch (err) {
+			answer({ agent, error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+
+	/** Attaches a listed server to the conversation tab, or detaches it. Only one the tab was last answered with. */
+	private _pinMcp(tabId: string, id: string, pinned: boolean): void {
+		const tab = this._tabs.find(t => t.id === tabId);
+		if (!tab || this._blocked()) { return; }
+		if (!pinned) {
+			const left = tab.mcpPins.filter(pin => pin.id !== id);
+			if (left.length !== tab.mcpPins.length) { tab.mcpPins = left; this._post(); }
+			return;
+		}
+		const agent = this._tabAgent(tab);
+		const server = agent ? this._mcpListings.get(this._mcpKey(agent, tab))?.servers.find(s => s.id === id) : undefined;
+		if (!agent || !server || server.builtIn || server.legacy) { refuse(vscode.l10n.t("That MCP server is not listed for this chat any more. Refresh the MCP tab.")); return; }
+		if (server.status === 'needsAuth' || server.status === 'failed' || server.status === 'disabled') {
+			refuse(vscode.l10n.t("{0} cannot be used now ({1}). Fix it in {2} first.", server.title, server.status === 'needsAuth' ? vscode.l10n.t("not signed in") : server.status, agentNames[agent]));
+			return;
+		}
+		if (tab.mcpPins.some(pin => pin.id === id && pin.agent === agent)) { return; }
+		tab.mcpPins = [...tab.mcpPins.filter(pin => pin.id !== id), mcpPinOf(agent, server)].slice(-mcpPinLimit);
+		this._post();
 	}
 
 	/** Clear keeps bindings on the tab; opening a different saved chat releases them. */

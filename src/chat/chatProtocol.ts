@@ -821,6 +821,10 @@ export interface ChatViewState {
 	readonly visualizationsUnchanged?: boolean;
 	/** The tab in front's Access tab: editor only. */
 	readonly access?: ChatAccess;
+	/** The MCP servers attached to the tab in front (the MCP composer tab): editor only. See `mcpServers.ts`. */
+	readonly mcpPins?: readonly import('./mcpServers').McpPin[];
+	/** The agent the tab in front's attached MCP servers are named to (`_tabAgent`): editor only. */
+	readonly mcpAgent?: AgentId;
 	/** Rendered through the remote workspace website. */
 	readonly remoteWorkspace?: boolean;
 	/** Local server settings; the connection key is never included. */
@@ -1209,6 +1213,8 @@ export type HostToView =
 	| { readonly type: 'setTabDraft'; readonly chatId: string; readonly text: string }
 	| { readonly type: 'chooseNewChatLocation' }
 	| { readonly type: 'fileIcons'; readonly table?: import('./fileIconTable').FileIconTable }
+	/** The MCP tab's answer for one conversation tab: the servers its agent's CLI loaded, or why there are none. */
+	| { readonly type: 'mcpServers'; readonly listing: import('./mcpServers').McpListing }
 	| { readonly type: 'gitIndexResult'; readonly folder: string; readonly error?: string }
 	| { readonly type: 'gitBranchNameResult'; readonly id: number; readonly name?: string; readonly error?: string }
 	| { readonly type: 'gitBranchResult'; readonly folder: string; readonly action: 'switch' | 'create' | 'delete'; readonly error?: string }
@@ -1473,6 +1479,10 @@ export type ViewToHost =
 	| { readonly type: 'refreshAgents' }
 	/** The "/" palette opened: list the agent's skills again, in case one was added. */
 	| { readonly type: 'listCommands'; readonly agent: AgentId }
+	/** The MCP tab asks for the servers of the tab's agent; `refresh` asks the CLI again past the host's copy. */
+	| { readonly type: 'listMcp'; readonly tabId: string; readonly refresh?: boolean }
+	/** Attaches (or detaches) one listed server to the conversation tab; `id` is `McpServerSummary.id`. */
+	| { readonly type: 'pinMcp'; readonly tabId: string; readonly id: string; readonly pinned: boolean }
 	/** A toolbar skill added (no such id yet) or edited. */
 	| { readonly type: 'saveToolbarSkill'; readonly skill: ToolbarSkill }
 	| { readonly type: 'deleteToolbarSkill'; readonly id: string }

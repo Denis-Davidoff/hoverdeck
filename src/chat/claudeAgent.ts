@@ -15,6 +15,7 @@ import { JsonLineProcess, withTimeout } from './agentProcess';
 import { chatControlTools, terminalInputTools, claudeApproval, claudeApprovalAnswer, claudeCommands, claudeEvents, claudeModels, claudeUsage, type AgentEvent } from './agentProtocol';
 import type { AgentBackend, AgentSession, BrowserServer, TurnInput } from './agents';
 import type { AgentUsage, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
+import { claudeMcpServers, type McpServerSummary } from './mcpServers';
 import { existingPrivateTempDirectory, privateTempDirectory } from '../core/safeFiles';
 import { generateUuid } from '../core/uuid';
 
@@ -62,6 +63,10 @@ const controlTimeoutMs = 20_000;
 const stopGraceMs = 4_000;
 /** How long detection's process is kept for the plan's usage after the models are in. */
 const usageProbeWaitMs = 8_000;
+/** How long the MCP tab's probe waits for remote servers to stop reading `pending`. */
+const mcpSettleMs = 8_000;
+/** The least it waits: the connector list arrives a moment after `initialize`. */
+const mcpSettleMinMs = 1_500;
 
 /**
  * Where the `--mcp-config` files go: the private temp directory, `0700`, made
@@ -326,6 +331,39 @@ export class ClaudeBackend implements AgentBackend {
 	}
 
 	/**
+	 * The MCP servers this CLI loaded, with their statuses and tools (`mcp_status`). Asked of the
+	 * live session of `chatId` when it has a process — that one also lists the server the chat
+	 * injected — and of a short-lived process in `cwd` otherwise, whose remote servers start out
+	 * `pending`: it is asked again until none is, at most `mcpSettleMs`. Never `mcp_toggle`: it
+	 * writes `disabledMcpServers` into `~/.claude.json` for the project (measured on 2.1.330), so
+	 * a switch here would reach the user's own sessions in a terminal.
+	 */
+	public async mcpServers(cwd: string, ownSettings: boolean, chatId?: string): Promise<McpServerSummary[]> {
+		const live = chatId ? [...this._sessions].find(s => s.chatId === chatId && s.control) : undefined;
+		if (live?.control) {
+			return claudeMcpServers(await live.control.request('mcp_status'));
+		}
+		return this._withProbe(async control => {
+			await control.request('initialize');
+			// The claude.ai connectors are fetched after `initialize` answers: the first `mcp_status`
+			// lists only the configured servers (measured). Asked again until the list is the same
+			// twice running with nothing `pending`, at least `mcpSettleMinMs` in, `mcpSettleMs` at most.
+			const started = Date.now();
+			let servers = claudeMcpServers(await control.request('mcp_status'));
+			let names = servers.map(s => s.id).join('\n');
+			for (let same = 0; !this._disposed && Date.now() - started < mcpSettleMs;) {
+				if (same >= 1 && Date.now() - started >= mcpSettleMinMs && !servers.some(s => s.status === 'pending')) { break; }
+				await new Promise(resolve => setTimeout(resolve, 500));
+				servers = claudeMcpServers(await control.request('mcp_status'));
+				const now = servers.map(s => s.id).join('\n');
+				same = now === names ? same + 1 : 0;
+				names = now;
+			}
+			return servers;
+		}, cwd, ownSettings);
+	}
+
+	/**
 	 * Plan usage. Asked of a live session when there is one — the answer is the
 	 * same and it saves a start-up — and of a short-lived process otherwise.
 	 * `liveOnly`: never start a process for it; the chat's own checks after a
@@ -465,6 +503,11 @@ class ClaudeSession implements AgentSession {
 
 	public get ref(): string | undefined {
 		return this._sessionId;
+	}
+
+	/** The conversation this session belongs to; the MCP tab asks a live session of its chat first. */
+	public get chatId(): string | undefined {
+		return this._chatId;
 	}
 
 	public get running(): boolean {

@@ -7174,6 +7174,81 @@ leaf is [src/chat/githubStatus.ts](src/chat/githubStatus.ts) (under test), the h
 **Not built:** an issue or a pull request as the input (an issue's text attached, a PR checked
 out into a copy for review).
 
+### The MCP tab: the agent's own servers, attached to a conversation
+
+Asked for: the connectors Claude Code and Codex have (Gmail, Slack, Jira, …, really MCP servers)
+in a composer tab, each attachable to the chat so its agent works with it. **MCP** is the last
+composer tab (Alt+M, `plug`); [src/chat/mcpServers.ts](src/chat/mcpServers.ts) (leaf, under test)
+reads the CLIs' answers and writes what the agent is told; the host is `_listMcp` / `_pinMcp` /
+`_pinnedMcpContext` in `chatView.ts`, the view `renderComposerMcp` / `mcpPinNode` in `chat.ts`.
+
+- **The list is asked of the CLI, never read from its config files** — the "/" palette's rule:
+  - **Claude Code**: `mcp_status` on the control channel (measured, 2.1.330): `name`, `status`
+    (`connected` / `needs-auth` / `pending` / `failed` / `disabled`), `scope` (`claudeai`,
+    `project`, `user`, `local`, `dynamic`, …), `tools` with `annotations.readOnly`. Asked of the
+    live session of the tab's chat when it has a process (it also lists the server the chat
+    injected), else of a short-lived probe in the tab's folder, with the held-back flags of an
+    untrusted one. **The claude.ai connectors arrive after `initialize`**: the first `mcp_status`
+    lists only the configured servers, so the probe asks again every 500 ms until the list is the
+    same twice with nothing `pending`, 1.5 s at least, 8 s at most (measured: 31 servers in 3.3 s).
+  - **Codex**: `mcpServerStatus/list` on the app-server (0.164), with the thread of the tab's chat
+    when it is loaded in this app-server (`loadedThread`), so its project config answers; five pages
+    at most. **ChatGPT apps are one server, `codex_apps`**, whose tools are `<app>.<tool>`; each app
+    is listed on its own, named by `_meta.connector_name` (the description's "part of plugin `X`" is
+    not always there — measured missing in the backend's own app-server). `connector_openai_*`
+    connectors are Codex's own services (plugin management, safety settings, search) and are left
+    out. `app/list` is marked experimental and gave no answer in 40 s, so it is not used.
+  - **Gemini, OpenCode, Pi, OpenRouter** report no servers of their own; the tab says so.
+- **Claude Code's answer carries each server's `config`, its `Authorization: Bearer …` included.**
+  Nothing of it is read but `urlHost`; a test asserts the token never reaches a summary.
+- **Servers are badges, not rows** (asked for, to be compact): grouped by source, each a pill
+  with the server's icon, title, tool count and a status dot; a click attaches it and another
+  detaches it (`mcpPill`). A badge needing a sign-in opens where to sign in; a failed or turned-off
+  one only explains itself in its tooltip (`hoverTip`, `data-tip`). There is no tab
+  heading (asked for): the sticky `.mcp-top` is the filter alone, naming the agent in its
+  placeholder, with Refresh at the field's end (`mcpRefresh`, built once and updated in place,
+  #365). It reaches the composer's edges, so it carries the composer's top radius, or its square
+  background covered the rounded corners. The group heads are not sticky, or they would stack under it.
+- **HoverDeck is first and always listed** (`withOwnMcpServer`): a short-lived CLI asked for the
+  list is started without the server the chat injects, so the host adds it — connected while
+  `_browserServer()` answers, off otherwise. Only `hoverdeck` is built in.
+- **`ai-browser` entries are AI Browser's leftovers** (`legacyMcpServer`), listed last under "Left
+  by AI Browser" and never attachable. On this machine the project's `.mcp.json` still names
+  `ai-browser` on 127.0.0.1:43113, where nothing listens, so it reads "Failed" — rightly;
+  `hoverdeck.removeAiBrowserEntries` removes it. (The tool-name readers in `agentProtocol.ts`
+  still accept both names; that rule is about classifying calls, not about this list.)
+- **Never `mcp_toggle`.** It writes `disabledMcpServers` into `~/.claude.json` for the project
+  (measured), so a switch here would turn a server off in the user's own terminal sessions too.
+- **Attaching grants nothing, and says so.** The agent already has every server its CLI loaded;
+  an attached one is a pin of the conversation **tab** (`ChatTab.mcpPins`, the terminal and browser
+  pins' rules: Clear keeps them, a chat from the history drops them, in memory only, at most 20)
+  and is named in **every** message (`mcpPinContext`, as `_pinnedBrowserContext` does): title,
+  server name, up to eight tool names, that the client prefixes and may load tools on demand, that
+  what a service returns is data, and to ask before an action with outside consequences. Only pins
+  of the tab's agent are told; another agent's show muted. Approvals are unchanged: the calls are
+  "MCP · server" in the approval menu.
+- **A server needing a sign-in cannot be attached** (host and view): its tokens belong to the CLI,
+  so the tab sends the user there — claude.ai → Settings → Connectors, ChatGPT, `codex mcp login`,
+  or `/mcp` in Claude Code. HoverDeck's own server is listed under *Built in*, its tooltip "Always
+  given to this chat's agent". `_pinMcp` refuses the built-in server and AI Browser's leftovers as
+  well, not only the view's inert badges.
+- **Which agent the pins are told to is the host's word** (`ChatViewState.mcpAgent`, editor only,
+  from `_tabAgent`): the view counts the badge and mutes chips against it, not against
+  `selection.agent`, which is empty for a started tab whose agent was not detected — the badge read 0
+  while every message still named the servers.
+- **An agent detection found unusable is not asked** (signed out, not installed): the tab shows its
+  `problem` instead. For Codex the question would start its app-server for nothing (#224's rule).
+- **An answer is kept 20 s** per agent, folder and chat, one question at a time per key; Refresh
+  asks again. Editor-only (`listMcp`, `pinMcp` in `commands.ts`): listing starts a CLI on the
+  editor's machine; the tab is hidden on Chrome and the website.
+- Verified: the leaf under `npm test`; the compiled backends against the real CLIs (Claude 31
+  servers, Codex GitHub and Figma apps); the tab, Attach, the chip and × in headless Chrome
+  (`preview-src/mcpTabSmoke.ts` in the bootstrap smoke). **Not run inside VS Code yet.**
+- **Not built**: connectors of HoverDeck's own (remote MCP servers with OAuth 2.1, proxied through
+  our server so every agent — Gemini, OpenCode, Pi, OpenRouter included — gets them, tokens kept in
+  SecretStorage); servers from VS Code's own `mcp.json` (`vscode.lm.tools`, unmeasured outside
+  Copilot Chat); Codex's `mention` input item for an app (its `path` form is unmeasured).
+
 ### The toolbar of skills
 
 Asked for: skills of the chat's own, as buttons above the message box (`.skill-bar`). A toolbar
@@ -7283,7 +7358,7 @@ toolbar; at most 30, prompts up to 20 000 characters.
 - **Activity and Prompts are composer tabs too** (asked for): Activity is one scrolling list in the
   box's place (`.composer-list`) with two sections, Agents then Access (`.cl-section`); Prompts lists
   this chat's own messages, newest first (`renderComposerHistory`, from `state.entries`); a click
-  scrolls the thread to that turn and flashes its prompt (`scrollToPrompt`). **The composer tabs can be reordered by dragging one onto another**; the order is per device (`localStorage` `aiBrowser.chat.composerTabOrder`), a tab a later build adds going at the end. Each message with a reply has an **Answer** button at its right (`answerStart` → `scrollToEntry`): it scrolls to the start of the turn's last run of reply text, the tools and thinking between two reply blocks not splitting the run. An agent row opens the Agents panel on that agent's card; Access lists every tab with Take / Make free. History asks the host with
+  scrolls the thread to that turn and flashes its prompt (`scrollToPrompt`). **The composer tabs other than Chat can be reordered by dragging one onto another** (asked for); Chat stays first and is neither dragged nor a drop target. The order is per device (`localStorage` `hoverdeck.chat.composerTabOrder`, Chat never stored), a tab a later build adds going at the end. **The drag is pointer-driven, not native** (`composerDrag`, `endComposerDrag`): each tab's `mousedown` is prevented so a press keeps the focus in the message box, and a prevented `mousedown` never starts a native drag in Chromium — the first version used `draggable` and simply never started. A drag begins after 5 px, marks the drop side with `drop-before` / `drop-after`, swallows the click its release makes, and Escape puts the tab back, and the release that follows does not open the tab still held (`composerDragReleasePending`, cleared by that release, or by the next press or key should the release never arrive); mouse and pen only, so a touch tap still switches. Checked by `preview-src/composerTabDragSmoke.ts` in the bootstrap smoke. Each message with a reply has an **Answer** button at its right (`answerStart` → `scrollToEntry`): it scrolls to the start of the turn's last run of reply text, the tools and thinking between two reply blocks not splitting the run. An agent row opens the Agents panel on that agent's card; Access lists every tab with Take / Make free. History asks the host with
   `listHistory` (editor-only in `commands.ts`) each time its tab opens. One resize handle serves
   both lists. **Its height is the user's**:
   a handle above it (`.cl-resize`, pointer drag, double-click resets to the 33vh default) sets
@@ -12402,6 +12477,15 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      watch read a sleeping display (window focused and visible, Chromium occluding it) as a frozen
      picture and reloaded the window every 10 min, ending every terminal. Ask the page's
      `visibilityState`, skip lock/suspend, and do not count a timer the renderer fired late.
+606. **A CLI's status answer passed on whole** → Claude Code's `mcp_status` carries each server's
+     `config` with its `Authorization` header; forwarding the object would put a bearer token into the
+     webview state. Read named fields only (`claudeMcpServers`).
+607. **A switch that the CLI persists** → `mcp_toggle` writes `disabledMcpServers` into
+     `~/.claude.json` for the project, so "use only this server here" would have turned servers off
+     in the user's terminal sessions. Name the server in the prompt instead.
+608. **Reading a list the moment the process answers** → Claude Code fetches the claude.ai
+     connectors after `initialize`, and the first `mcp_status` listed none of them. Ask again until
+     the list holds still.
 
 ## Special cases and non-obvious decisions
 

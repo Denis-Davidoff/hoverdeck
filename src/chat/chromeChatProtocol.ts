@@ -76,7 +76,7 @@ const viewFields = {
 	approvals: 'shared', switchTo: 'shared', commands: 'shared', toolbar: 'shared', toolbarRuns: 'shared',
 	skillAgents: 'shared', viewMode: 'shared', collapseTools: 'shared', context: 'shared', workdir: 'shared',
 	usage: 'shared', usageAlert: 'shared', snapshotEvents: 'shared',
-	access: 'editor', windowFocused: 'editor', sound: 'shared', entriesOffset: 'override', messageCount: 'shared', runningShells: 'shared',
+	access: 'editor', mcpPins: 'editor', mcpAgent: 'editor', windowFocused: 'editor', sound: 'shared', entriesOffset: 'override', messageCount: 'shared', runningShells: 'shared',
 	remoteFiles: 'editor', agentProcesses: 'editor',
 } as const satisfies Record<keyof ChatViewState, 'shared' | 'editor' | 'override'>;
 

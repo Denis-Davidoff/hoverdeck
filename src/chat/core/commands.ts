@@ -140,6 +140,8 @@ export const COMMANDS = {
 	// Footer features, negotiated with Chrome per feature.
 	usage: both('usage'), dismissUsageAlert: both('usage'),
 	compact: both('context'),
+	// The servers a CLI loaded are listed by starting it on the editor's machine, and attaching one names it to the agent there.
+	listMcp: editor('MCP servers are listed and attached in VS Code.'), pinMcp: editor('MCP servers are listed and attached in VS Code.'),
 	listCommands: both('skills'), runToolbarSkill: both('skills'), stopToolbarSkill: both('skills'), toolbarApprove: both('skills'),
 	saveToolbarSkill: both('skills'), deleteToolbarSkill: both('skills'), moveToolbarSkill: both('skills'), placeToolbarSkill: both('skills'),
 	listWorkdir: both('workdir'), setWorkdir: { feature: 'workdir', chrome: 'host', exchange: 'mixed' },

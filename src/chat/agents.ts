@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { binarySource, chooseAgentBinary, describeBinary } from './agentBinary';
 import type { AgentEvent } from './agentProtocol';
 import type { AgentId, AgentUsage, ChatAgent, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
+import type { McpServerSummary } from './mcpServers';
 import { ClaudeBackend } from './claudeAgent';
 import { CodexBackend } from './codexAgent';
 import { GeminiBackend } from './geminiAgent';
@@ -104,6 +105,13 @@ export interface AgentBackend extends vscode.Disposable {
 	commands(cwd?: string, ownSettings?: boolean): Promise<ChatCommand[]>;
 	/** The last list `commands()` (or, for Claude Code, `models()`) read; undefined before one. */
 	readonly knownCommands: readonly ChatCommand[] | undefined;
+	/**
+	 * The MCP servers its own CLI loaded, as the composer's MCP tab lists them: asked of the live
+	 * session of `chatId` when there is one, else of a short-lived process (Claude Code) or the
+	 * app-server (Codex) in `cwd`. Absent for an agent that reports none (Gemini, OpenCode, Pi,
+	 * OpenRouter). See `mcpServers.ts`.
+	 */
+	mcpServers?(cwd: string, ownSettings: boolean, chatId?: string): Promise<McpServerSummary[]>;
 	/**
 	 * The plan's limits, read whole. `liveOnly`: only from a process already
 	 * running, never one started for it — the chat's own checks after a turn.

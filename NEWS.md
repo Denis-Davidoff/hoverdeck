@@ -32,6 +32,11 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.1.1 — 2026-12-04
+
+- **MCP tab** — a composer tab (Alt+M) lists the agent's own MCP servers and connectors, grouped by where they come from; click a badge to attach that server to the chat, and every message names it to the agent.
+- **Reorder the composer tabs** — drag a tab (all but Chat) to another place in the row; the order is kept on this device.
+
 ## 1.1.0 — 2026-12-04
 
 - **Keep the display on** — a switch in the Keep awake window keeps the screen on too while the computer is held awake.

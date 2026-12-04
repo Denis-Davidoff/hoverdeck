@@ -18,6 +18,7 @@ import { selectionTree, treeHasMarkup, treeHtml, treeMarkdown } from './selectio
 import { historyPeriodRange, type HistoryPeriod } from './historyPeriod';
 import { messageFileDiff, messageFileLabel, messageFiles } from '../src/chat/messageFiles';
 import { messageContent, type MessageContent, type MessageContentKind } from '../src/chat/messageContent';
+import type { McpListing, McpPin, McpServerSummary, McpStatus } from '../src/chat/mcpServers';
 import { fileGridNeighbor, type FileArrow } from './fileNavigation';
 import { composerLinks, composerListChecker, composerListEdit, composerListItem, type ComposerEdit } from './composerFormatting';
 import { codeBlock as mdCodeBlock, link as mdLink, placeholderNames, splitPlaceholders, toggleInline, toggleLines, wrapSelection, type TextEdit } from './markdownEdit';
@@ -766,9 +767,11 @@ const composerTabGithub = button(composerTabLabel('GitHub'), { class: 'composer-
 const composerTabFiles = button(composerTabLabel('Files'), { class: 'composer-tab' });
 // The conversation's own terminal (Alt+T), in the message box's place: no toolbar, just the shell.
 const composerTabTerminal = button(composerTabLabel('Terminal'), { class: 'composer-tab' });
-type ComposerTab = 'chat' | 'skills' | 'activity' | 'history' | 'bash' | 'github' | 'files' | 'terminal';
-const composerTabButtons: Record<ComposerTab, HTMLButtonElement> = { chat: composerTabChat, skills: composerTabSkills, activity: composerTabActivity, history: composerTabHistory, bash: composerTabBash, github: composerTabGithub, files: composerTabFiles, terminal: composerTabTerminal };
-const composerTabs = el('div', { class: 'composer-tabs' }, composerTabChat, composerTabSkills, composerTabActivity, composerTabHistory, composerTabBash, composerTabTerminal, composerTabFiles, composerTabGithub);
+// The MCP servers (connectors) of the tab's agent, each attachable to the conversation (Alt+M).
+const composerTabMcp = button(composerTabLabel('MCP'), { class: 'composer-tab' });
+type ComposerTab = 'chat' | 'skills' | 'activity' | 'history' | 'bash' | 'github' | 'files' | 'terminal' | 'mcp';
+const composerTabButtons: Record<ComposerTab, HTMLButtonElement> = { chat: composerTabChat, skills: composerTabSkills, activity: composerTabActivity, history: composerTabHistory, bash: composerTabBash, github: composerTabGithub, files: composerTabFiles, terminal: composerTabTerminal, mcp: composerTabMcp };
+const composerTabs = el('div', { class: 'composer-tabs' }, composerTabChat, composerTabSkills, composerTabActivity, composerTabHistory, composerTabBash, composerTabTerminal, composerTabFiles, composerTabGithub, composerTabMcp);
 composerTabs.setAttribute('role', 'tablist');
 // One underline for the whole row, sliding between the tabs (asked for), instead of each tab
 // drawing its own that appears and fades. `paintIndicator` places it.
@@ -777,55 +780,104 @@ composerIndicator.setAttribute('aria-hidden', 'true');
 composerTabs.append(composerIndicator);
 for (const tab of Object.values(composerTabButtons)) { tab.setAttribute('role', 'tab'); }
 /**
- * The composer tabs can be put in any order by dragging one onto another; the
- * order is per device (`localStorage`), and a tab a later build adds goes at the end.
+ * The composer tabs other than Chat can be put in any order by dragging one onto another (asked for); Chat stays
+ * first. The order is per device (`localStorage`), and a tab a later build adds goes at the end.
+ *
+ * The drag is pointer-driven, not native: each tab's `mousedown` is prevented so a press keeps the focus in the
+ * message box (see the click wiring below), and a prevented `mousedown` never starts a native drag in Chromium.
  */
 const composerOrderKey = 'hoverdeck.chat.composerTabOrder';
 function applyComposerOrder(): void {
 	let saved: unknown;
 	try { saved = JSON.parse(localStorage.getItem(composerOrderKey) ?? 'null'); } catch { saved = null; }
 	const names = Object.keys(composerTabButtons) as ComposerTab[];
-	const order = Array.isArray(saved) ? saved.filter((n): n is ComposerTab => typeof n === 'string' && names.includes(n as ComposerTab)) : [];
-	for (const n of names) { if (!order.includes(n)) { order.push(n); } }
-	for (const n of order) { composerTabs.append(composerTabButtons[n]); }
+	const order = Array.isArray(saved) ? saved.filter((n): n is ComposerTab => typeof n === 'string' && n !== 'chat' && names.includes(n as ComposerTab)) : [];
+	for (const n of names) { if (n !== 'chat' && !order.includes(n)) { order.push(n); } }
+	for (const n of ['chat' as ComposerTab, ...order]) { composerTabs.append(composerTabButtons[n]); }
 }
-let draggedComposerTab: ComposerTab | undefined;
+function saveComposerOrder(): void {
+	const entries = Object.entries(composerTabButtons) as [ComposerTab, HTMLButtonElement][];
+	const order = [...composerTabs.children].map(c => entries.find(([, t]) => t === c)?.[0]).filter((n): n is ComposerTab => !!n && n !== 'chat');
+	try { localStorage.setItem(composerOrderKey, JSON.stringify(order)); } catch { /* order is kept for this view only */ }
+}
+/** A drag in progress: the tab held, where the press began, and whether it has moved far enough to be a drag. */
+let composerDrag: { name: ComposerTab; button: HTMLButtonElement; pointer: number; x: number; y: number; moving: boolean; target?: HTMLButtonElement; after?: boolean } | undefined;
+/** Set when a drag ends, so the click the release produces does not also switch tabs. */
+let composerDragClickSuppressed = false;
+/** A drag cancelled with Escape while the button is still down: the suppression lasts until that pointer is released. */
+let composerDragReleasePending: number | undefined;
+function clearComposerDropMarks(): void {
+	for (const t of Object.values(composerTabButtons)) { t.classList.remove('drop-before', 'drop-after'); }
+}
+/** The tab under `x` that a dragged tab may land beside: a shown tab other than Chat and the one being dragged. */
+function composerDropTarget(x: number, dragged: HTMLButtonElement): { target: HTMLButtonElement; after: boolean } | undefined {
+	const candidates = (Object.entries(composerTabButtons) as [ComposerTab, HTMLButtonElement][])
+		.filter(([n, b]) => n !== 'chat' && !b.hidden && b !== dragged)
+		.map(([, b]) => b)
+		.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+	if (!candidates.length) { return undefined; }
+	for (const b of candidates) {
+		const r = b.getBoundingClientRect();
+		if (x < r.right) { return { target: b, after: x > r.left + r.width / 2 }; }
+	}
+	return { target: candidates[candidates.length - 1], after: true };
+}
+function endComposerDrag(drop: boolean): void {
+	const drag = composerDrag;
+	composerDrag = undefined;
+	if (!drag) { return; }
+	drag.button.classList.remove('dragging');
+	composerTabs.classList.remove('reordering');
+	clearComposerDropMarks();
+	try { if (drag.button.hasPointerCapture(drag.pointer)) { drag.button.releasePointerCapture(drag.pointer); } } catch { /* already released */ }
+	if (!drag.moving) { return; }
+	composerDragClickSuppressed = true;
+	// Ended by Escape, the button is still held, and its release makes a click on the tab if it is over it: keep the
+	// click suppressed until that release. Ended by the release itself, its click follows at once.
+	if (drop) { setTimeout(() => { composerDragClickSuppressed = false; }, 0); } else { composerDragReleasePending = drag.pointer; }
+	if (!drop || !drag.target) { return; }
+	if (drag.after) { drag.target.after(drag.button); } else { drag.target.before(drag.button); }
+	saveComposerOrder();
+	paintIndicator(false);
+}
 for (const [name, b] of Object.entries(composerTabButtons) as [ComposerTab, HTMLButtonElement][]) {
-	b.draggable = true;
-	b.addEventListener('dragstart', e => {
-		draggedComposerTab = name;
-		e.dataTransfer?.setData('application/x-ai-browser-composer-tab', name);
-		if (e.dataTransfer) { e.dataTransfer.effectAllowed = 'move'; }
-		b.classList.add('dragging');
+	if (name === 'chat') { continue; }
+	b.addEventListener('pointerdown', e => {
+		if (e.pointerType !== 'mouse' && e.pointerType !== 'pen') { return; }
+		if (e.button !== 0 || composerDrag) { return; }
+		composerDrag = { name, button: b, pointer: e.pointerId, x: e.clientX, y: e.clientY, moving: false };
 	});
-	b.addEventListener('dragend', () => {
-		draggedComposerTab = undefined;
-		b.classList.remove('dragging');
-		for (const t of Object.values(composerTabButtons)) { t.classList.remove('drop-before', 'drop-after'); }
+	b.addEventListener('pointermove', e => {
+		const drag = composerDrag;
+		if (!drag || drag.button !== b || e.pointerId !== drag.pointer) { return; }
+		if (!drag.moving) {
+			if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) { return; }
+			drag.moving = true;
+			try { b.setPointerCapture(e.pointerId); } catch { /* a pointer the browser no longer tracks: the drag still follows the moves it gets */ }
+			b.classList.add('dragging');
+			composerTabs.classList.add('reordering');
+		}
+		const spot = composerDropTarget(e.clientX, b);
+		clearComposerDropMarks();
+		drag.target = spot?.target;
+		drag.after = spot?.after;
+		spot?.target.classList.add(spot.after ? 'drop-after' : 'drop-before');
 	});
-	b.addEventListener('dragover', e => {
-		if (!draggedComposerTab || draggedComposerTab === name) { return; }
-		e.preventDefault();
-		if (e.dataTransfer) { e.dataTransfer.dropEffect = 'move'; }
-		const r = b.getBoundingClientRect();
-		const after = e.clientX > r.left + r.width / 2;
-		b.classList.toggle('drop-after', after);
-		b.classList.toggle('drop-before', !after);
-	});
-	b.addEventListener('dragleave', () => b.classList.remove('drop-before', 'drop-after'));
-	b.addEventListener('drop', e => {
-		const from = draggedComposerTab;
-		b.classList.remove('drop-before', 'drop-after');
-		if (!from || from === name) { return; }
-		e.preventDefault();
-		const r = b.getBoundingClientRect();
-		const moved = composerTabButtons[from];
-		if (e.clientX > r.left + r.width / 2) { b.after(moved); } else { b.before(moved); }
-		const order = [...composerTabs.children].map(c => (Object.entries(composerTabButtons) as [ComposerTab, HTMLButtonElement][]).find(([, t]) => t === c)?.[0]).filter(Boolean);
-		try { localStorage.setItem(composerOrderKey, JSON.stringify(order)); } catch { /* order is kept for this view only */ }
-		paintIndicator(false);
-	});
+	b.addEventListener('pointercancel', () => { if (composerDrag?.button === b) { endComposerDrag(false); } });
+	b.addEventListener('lostpointercapture', () => { if (composerDrag?.button === b && composerDrag.moving) { endComposerDrag(false); } });
 }
+// Released anywhere: a press that never moved far enough is simply forgotten, and a drag lands where it is marked.
+window.addEventListener('pointerup', e => {
+	if (composerDrag && e.pointerId === composerDrag.pointer) { endComposerDrag(true); return; }
+	if (composerDragReleasePending === e.pointerId) { composerDragReleasePending = undefined; setTimeout(() => { composerDragClickSuppressed = false; }, 0); }
+});
+// A release that never reached this view (let go outside the window): the next press starts clean.
+const forgetComposerRelease = () => { if (composerDragReleasePending !== undefined) { composerDragReleasePending = undefined; composerDragClickSuppressed = false; } };
+window.addEventListener('pointerdown', forgetComposerRelease, true);
+// A key activates a tab with no press at all; Escape is the key that set the flag.
+window.addEventListener('keydown', e => { if (e.key !== 'Escape') { forgetComposerRelease(); } }, true);
+// Escape while dragging puts the tab back where it was.
+window.addEventListener('keydown', e => { if (e.key === 'Escape' && composerDrag?.moving) { e.preventDefault(); e.stopPropagation(); endComposerDrag(false); } }, true);
 applyComposerOrder();
 /**
  * Which composer tabs are shown (Chat Settings → Appearance), per device in
@@ -833,7 +885,7 @@ applyComposerOrder();
  * tab off the whole row is hidden, Chat's title with it.
  */
 const composerHiddenKey = 'hoverdeck.chat.composerTabsHidden';
-const optionalComposerTabs: [ComposerTab, string][] = [['skills', 'Workflows'], ['activity', 'Activity'], ['history', 'Prompts'], ['bash', 'Bash'], ['terminal', 'Terminal'], ['files', 'Files'], ['github', 'GitHub']];
+const optionalComposerTabs: [ComposerTab, string][] = [['skills', 'Workflows'], ['activity', 'Activity'], ['history', 'Prompts'], ['bash', 'Bash'], ['terminal', 'Terminal'], ['files', 'Files'], ['github', 'GitHub'], ['mcp', 'MCP']];
 function readHiddenComposerTabs(): Set<ComposerTab> {
 	let saved: unknown;
 	try { saved = JSON.parse(localStorage.getItem(composerHiddenKey) ?? 'null'); } catch { saved = null; }
@@ -845,8 +897,11 @@ let hiddenComposerTabs = readHiddenComposerTabs();
  * composer's terminal is the editor's own, never a remote surface's) and a host that can start one.
  */
 let composerTerminalAvailable = false;
+/** The MCP tab lists what the editor's CLIs loaded and attaches in VS Code only (`listMcp` is editor-only). */
+let composerMcpAvailable = true;
 function composerTabShown(tab: ComposerTab): boolean {
 	if (tab === 'terminal' && !composerTerminalAvailable) { return false; }
+	if (tab === 'mcp' && !composerMcpAvailable) { return false; }
 	return tab === 'chat' || !hiddenComposerTabs.has(tab);
 }
 function applyComposerTabVisibility(): void {
@@ -938,6 +993,8 @@ const composerBashPanel = el('div', { class: 'composer-list composer-bash' }, co
 const composerGithubList = el('div', { class: 'cl-section' });
 const composerGithubPanel = el('div', { class: 'composer-list composer-github' }, composerGithubList);
 const filesPanel = el('div', { class: 'composer-list composer-files' });
+const composerMcpList = el('div', { class: 'cl-section' });
+const composerMcpPanel = el('div', { class: 'composer-list composer-mcp' }, composerMcpList);
 const composerTerminalEmpty = el('div', { class: 'composer-terminal-empty', text: 'Starting the terminal…' });
 const composerTerminalPanel = el('div', { class: 'composer-list composer-terminal-panel' }, composerTerminalEmpty);
 const composerResize = el('div', { class: 'cl-resize', title: 'Drag to resize · double-click to reset' });
@@ -949,6 +1006,7 @@ composer.insertBefore(composerHistoryPanel, inputArea);
 composer.insertBefore(composerBashPanel, inputArea);
 composer.insertBefore(composerGithubPanel, inputArea);
 composer.insertBefore(filesPanel, inputArea);
+composer.insertBefore(composerMcpPanel, inputArea);
 composer.insertBefore(composerTerminalPanel, inputArea);
 const overviewMin = 80;
 /** The visible height (shrinks under a phone keyboard), for the CSS caps on the composer's lists. */
@@ -1017,7 +1075,7 @@ composerResize.addEventListener('pointerdown', e => {
 	e.preventDefault();
 	stopComposerHeightAnimation();
 	const startY = e.clientY;
-	const startH = (composerTab === 'history' ? composerHistoryPanel : composerTab === 'bash' ? composerBashPanel : composerTab === 'github' ? composerGithubPanel : composerTab === 'files' ? filesPanel : composerTab === 'terminal' ? composerTerminalPanel : composerTab === 'skills' ? skillBar : composerOverview).getBoundingClientRect().height;
+	const startH = (composerTab === 'history' ? composerHistoryPanel : composerTab === 'bash' ? composerBashPanel : composerTab === 'github' ? composerGithubPanel : composerTab === 'files' ? filesPanel : composerTab === 'terminal' ? composerTerminalPanel : composerTab === 'mcp' ? composerMcpPanel : composerTab === 'skills' ? skillBar : composerOverview).getBoundingClientRect().height;
 	composerResize.setPointerCapture(e.pointerId);
 	composerResize.classList.add('dragging');
 	const move = (m: PointerEvent) => {
@@ -1309,6 +1367,7 @@ function composerTabPanel(tab: ComposerTab): HTMLElement | undefined {
 		case 'github': return composerGithubPanel;
 		case 'files': return filesPanel;
 		case 'terminal': return composerTerminalPanel;
+		case 'mcp': return composerMcpPanel;
 		default: return undefined;
 	}
 }
@@ -1360,19 +1419,22 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 	composer.classList.toggle('skills-mode', tab === 'skills');
 	if (tab !== 'chat' && inputExpanded) { setInputExpanded(false); }
 	renderComposerMaximize();
-	composer.classList.toggle('list-mode', tab === 'activity' || tab === 'history' || tab === 'bash' || tab === 'github' || tab === 'files' || tab === 'terminal');
+	composer.classList.toggle('list-mode', tab === 'activity' || tab === 'history' || tab === 'bash' || tab === 'github' || tab === 'files' || tab === 'terminal' || tab === 'mcp');
 	composerOverview.hidden = tab !== 'activity';
 	composerHistoryPanel.hidden = tab !== 'history';
 	composerBashPanel.hidden = tab !== 'bash';
 	composerGithubPanel.hidden = tab !== 'github';
 	filesPanel.hidden = tab !== 'files';
 	composerTerminalPanel.hidden = tab !== 'terminal';
+	composerMcpPanel.hidden = tab !== 'mcp';
 	syncProcessWatch();
 	if (tab === 'bash') { renderComposerBash(); }
 	// Coming to the GitHub tab from another composer tab always asks again (asked
 	// for), past the view's 30 s copy; a request in flight is asked again after it.
 	if (enteringGithub) { refreshGithubIfOpen(); } else if (tab === 'github') { requestGithub(); }
 	if (tab === 'files') { openFilesTab(); }
+	// Coming to the MCP tab asks again past the host's 20 s copy only through its Refresh; the copy is enough here.
+	if (tab === 'mcp') { renderComposerMcp(); }
 	if (tab === 'terminal') { openComposerTerminal(save); }
 	if (tab === 'activity' && state) { renderComposerAgents(state); renderComposerAccess(state); }
 	if (tab === 'history') {
@@ -1402,10 +1464,10 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 for (const [name, b] of Object.entries(composerTabButtons) as [ComposerTab, HTMLButtonElement][]) {
 	// A press keeps focus where it is: on a phone, moving it to the button closes the keyboard and the box reopens it.
 	b.addEventListener('mousedown', e => e.preventDefault());
-	b.addEventListener('click', () => setComposerTab(name));
+	b.addEventListener('click', () => { if (!composerDragClickSuppressed) { setComposerTab(name); } });
 }
 /** Alt+C / S / A / H switch the composer tabs; `code`, since Option+letter types a symbol on a Mac. */
-const composerTabKeys: Record<string, ComposerTab> = { KeyC: 'chat', KeyK: 'skills', KeyS: 'skills', KeyA: 'activity', KeyP: 'history', KeyH: 'history', KeyO: 'history', KeyB: 'bash', KeyG: 'github', KeyF: 'files', KeyT: 'terminal' };
+const composerTabKeys: Record<string, ComposerTab> = { KeyC: 'chat', KeyK: 'skills', KeyS: 'skills', KeyA: 'activity', KeyP: 'history', KeyH: 'history', KeyO: 'history', KeyB: 'bash', KeyG: 'github', KeyF: 'files', KeyT: 'terminal', KeyM: 'mcp' };
 /**
  * Where a key belongs to the shell, not the chat: the stage holds xterm's hosts and, on a touch device, the key bar's
  * proxy textarea (`terminalKeyBar.ts` appends it to the stage, beside the hosts), plus the key bar itself. Not the whole
@@ -1547,6 +1609,199 @@ function renderComposerAccess(s: ChatViewState): void {
 		composerAccessList.append(el('div', { class: 'cl-row static' }, ...clRow(lead('terminal'), t.name, [chip(t.watch ? 'Watch only' : 'Read · type with approval', t.watch ? 'plain' : 'mine')])));
 	}
 }
+/* ---------------------------------------------------------------- MCP tab */
+
+/**
+ * The MCP tab: the servers the tab's agent's CLI loaded — Claude Code's `mcp_status`, Codex's
+ * `mcpServerStatus/list`, ChatGPT apps one by one (`mcpServers.ts`) — grouped by where they come
+ * from, each with Attach. An attached server is named to the agent with every message of the
+ * conversation; the agent already has all of them, so attaching says which to use here and grants
+ * nothing. Asked when the tab opens and for another chat or agent; the host keeps an answer 20 s.
+ */
+let mcpListing: McpListing | undefined;
+/** The conversation tab a question is out for. */
+let mcpAsked: string | undefined;
+let composerMcpShape = '';
+const mcpFilter = searchField('Filter servers', 'Filter MCP servers', () => renderComposerMcp());
+// The refresh button sits at the end of the filter field, built once and updated in place (#365).
+const mcpRefresh = button([icon('refresh')], { class: 'ghost mcp-refresh' });
+mcpRefresh.addEventListener('mousedown', event => event.preventDefault());
+mcpRefresh.addEventListener('click', () => { if (state && mcpAsked !== state.activeTab) { requestMcp(true); } });
+mcpFilter.field.append(mcpRefresh);
+mcpFilter.field.classList.add('mcp-filter');
+const mcpBadge = el('span', { class: 'composer-tab-count mcp' });
+mcpBadge.hidden = true;
+composerTabMcp.append(mcpBadge);
+const mcpStatusText: Record<McpStatus, readonly [string, string]> = {
+	connected: ['Connected', 'mine'], pending: ['Starting', 'free'], unknown: ['Not started yet', 'plain'],
+	needsAuth: ['Sign-in needed', 'other'], failed: ['Failed', 'bad'], disabled: ['Turned off', 'plain'],
+};
+type McpGroup = 'builtin' | 'claudeai' | 'apps' | 'project' | 'user' | 'plugin' | 'other' | 'legacy';
+const mcpGroups: readonly (readonly [McpGroup, string, string])[] = [
+	['builtin', 'Built in', 'HoverDeck’s own server: the browser, editor and chat tools, given to every agent of this chat'],
+	['claudeai', 'Connectors · claude.ai', 'Connected in claude.ai → Settings → Connectors, available to Claude Code when signed in with that account'],
+	['apps', 'Apps · ChatGPT', 'Apps connected in ChatGPT, which Codex reaches through its codex_apps server'],
+	['project', 'This project', 'From the project’s own configuration (.mcp.json, local settings)'],
+	['user', 'Your settings', 'From the agent’s user configuration'],
+	['plugin', 'Plugins', 'Brought by plugins of the agent'],
+	['other', 'Other', 'Servers the agent reports from elsewhere'],
+	['legacy', 'Left by AI Browser', 'Entries AI Browser’s Connect wrote into this project or your settings. HoverDeck does not use them; remove them with “HoverDeck: Remove AI Browser Entries” in the Command Palette'],
+];
+function mcpGroupOf(server: McpServerSummary): McpGroup {
+	if (server.builtIn) { return 'builtin'; }
+	if (server.legacy) { return 'legacy'; }
+	switch (server.source) {
+		case 'claudeai': return 'claudeai';
+		case 'codexApp': return 'apps';
+		case 'project': case 'local': return 'project';
+		case 'user': case 'config': return 'user';
+		case 'plugin': return 'plugin';
+		default: return 'other';
+	}
+}
+function requestMcp(refresh = false): void {
+	if (!state || gate('listMcp').s !== 'on') { return; }
+	mcpAsked = state.activeTab;
+	post({ type: 'listMcp', tabId: state.activeTab, ...(refresh ? { refresh: true } : {}) });
+	renderComposerMcp();
+}
+function mcpAnswered(listing: McpListing): void {
+	if (listing.tabId === mcpAsked) { mcpAsked = undefined; }
+	if (!state || listing.tabId !== state.activeTab) { return; }
+	mcpListing = listing;
+	renderComposerMcp();
+}
+/** The agent the tab's attached servers are named to: the host's word (`mcpAgent`), which the selection can miss (an agent not detected). */
+function mcpToldAgent(s: ChatViewState): string | undefined {
+	return s.mcpAgent ?? s.selection.agent;
+}
+function renderMcpBadge(s: ChatViewState): void {
+	const pins = (s.mcpPins ?? []).filter(p => p.agent === mcpToldAgent(s)).length;
+	mcpBadge.textContent = pins ? String(pins) : '';
+	mcpBadge.hidden = !pins;
+	mcpBadge.title = `${pins} MCP server${pins === 1 ? '' : 's'} attached to this chat`;
+}
+/** How a server that needs a sign-in gets one; the CLI's own place, since its tokens are its own. */
+function mcpSignIn(server: McpServerSummary): { readonly text: string; readonly url?: string } {
+	if (server.source === 'claudeai') { return { text: 'Sign in on claude.ai: Settings → Connectors', url: 'https://claude.ai/settings/connectors' }; }
+	if (server.source === 'codexApp') { return { text: 'Sign in to the app in ChatGPT', url: 'https://chatgpt.com/' }; }
+	if (mcpListing?.agent === 'codex') { return { text: `Run \`codex mcp login ${server.name}\` in a terminal` }; }
+	return { text: 'Open /mcp in Claude Code in a terminal and sign in there' };
+}
+function renderComposerMcp(): void {
+	const s = state;
+	if (!s) { return; }
+	renderMcpBadge(s);
+	if (composerTab !== 'mcp') { return; }
+	// Another chat in front, or this one's agent changed before its first message: ask again.
+	if (mcpListing && (mcpListing.tabId !== s.activeTab || (mcpListing.agent && mcpToldAgent(s) && mcpListing.agent !== mcpToldAgent(s)))) { mcpListing = undefined; }
+	if (!mcpListing && mcpAsked !== s.activeTab) { requestMcp(); return; }
+	const pins = s.mcpPins ?? [];
+	const query = mcpFilter.input.value.trim().toLowerCase();
+	const pending = mcpAsked === s.activeTab;
+	const shape = JSON.stringify([s.activeTab, pending, mcpListing ?? null, pins.map(p => [p.id, p.agent]), query]);
+	if (shape === composerMcpShape) { return; }
+	composerMcpShape = shape;
+	const focused = document.activeElement === mcpFilter.input;
+	mcpRefresh.replaceChildren(pending ? codiconSpinner() : icon('refresh'));
+	mcpRefresh.title = pending ? 'Asking the agent…' : 'Ask the agent again';
+	mcpRefresh.setAttribute('aria-label', mcpRefresh.title);
+	mcpRefresh.setAttribute('aria-busy', String(pending));
+	const agentName = mcpListing?.agent ? s.agents.find(a => a.id === mcpListing?.agent)?.name ?? mcpListing.agent : undefined;
+	mcpFilter.input.placeholder = agentName ? `Filter ${agentName}’s MCP servers` : 'Filter MCP servers';
+	mcpFilter.input.setAttribute('aria-label', mcpFilter.input.placeholder);
+	mcpFilter.field.title = 'The MCP servers (connectors) this chat’s agent has. Click one to attach it: it is named to the agent with every message of this chat. The agent already has all of them.';
+	const top = el('div', { class: 'mcp-top' }, mcpFilter.field);
+	composerMcpList.replaceChildren(top);
+	if (!mcpListing) {
+		composerMcpList.append(el('div', { class: 'cl-empty' }, codiconSpinner('cl-empty-icon'), el('span', { text: 'Asking the agent for its MCP servers…' })));
+		return;
+	}
+	if (mcpListing.error) { composerMcpList.append(clEmpty('warning', mcpListing.error)); return; }
+	if (mcpListing.unsupported) { composerMcpList.append(clEmpty('plug', mcpListing.unsupported)); }
+	const servers = mcpListing.servers ?? [];
+	if (!mcpListing.unsupported && !servers.some(sv => !sv.builtIn)) { composerMcpList.append(clEmpty('plug', 'The agent has no MCP servers of its own. Add one to its settings, or connect a service on claude.ai or in ChatGPT.')); }
+	const shown = query ? servers.filter(sv => `${sv.title} ${sv.name} ${sv.host ?? ''}`.toLowerCase().includes(query)) : servers;
+	if (!shown.length) { composerMcpList.append(clEmpty('search', 'No server matches.')); }
+	const agent = mcpListing.agent;
+	for (const [group, title, hint] of mcpGroups) {
+		const pills = shown.filter(sv => mcpGroupOf(sv) === group);
+		if (!pills.length) { continue; }
+		const head = clHead(title, pills.length, hint);
+		head.classList.add('mcp-group-head');
+		composerMcpList.append(head, el('div', { class: 'mcp-pills' }, ...pills.map(sv => mcpPill(sv, agent, pins, s.activeTab))));
+	}
+	if (focused) { mcpFilter.input.focus(); }
+}
+/**
+ * One server as a badge: a click attaches it to the chat, another detaches it. One that needs a
+ * sign-in opens where to sign in instead; a failed or turned-off one only explains itself. The
+ * tooltip is drawn by the view (`hoverTip`): a native `title` is not reliable in a webview.
+ */
+function mcpPill(sv: McpServerSummary, agent: string | undefined, pins: readonly McpPin[], tabId: string): HTMLElement {
+	const attached = pins.some(p => p.id === sv.id && p.agent === agent);
+	const usable = sv.status !== 'needsAuth' && sv.status !== 'failed' && sv.status !== 'disabled';
+	const [statusText] = mcpStatusText[sv.status];
+	const signIn = sv.status === 'needsAuth' ? mcpSignIn(sv) : undefined;
+	const lead = attached ? icon('check') : icon(sv.builtIn ? 'globe' : sv.source === 'codexApp' ? 'extensions' : 'plug');
+	const pill = button([
+		lead,
+		el('span', { class: 'mcp-pill-title', text: sv.title }),
+		...(sv.toolCount ? [el('span', { class: 'mcp-pill-count', text: String(sv.toolCount) })] : []),
+		...(sv.status !== 'connected' && sv.status !== 'unknown' ? [el('span', { class: 'mcp-pill-dot' })] : []),
+	], { class: `mcp-pill status-${sv.status}${attached ? ' attached' : ''}${sv.builtIn ? ' builtin' : ''}${sv.legacy ? ' legacy' : ''}` });
+	const tools = sv.tools.slice(0, 20).map(t => t.name).join(', ');
+	const action = sv.builtIn ? 'Always given to this chat’s agent'
+		: sv.legacy ? 'Not HoverDeck’s: an entry AI Browser’s Connect left. Remove it with “HoverDeck: Remove AI Browser Entries”'
+		: attached ? 'Attached · click to detach'
+		: usable ? 'Click to attach: name it to the agent with every message of this chat'
+		: signIn ? `${signIn.text}${signIn.url ? ' · click to open' : ''}`
+		: `Cannot be attached: ${statusText.toLowerCase()}`;
+	pill.dataset.tip = [
+		`${sv.title}${sv.title !== sv.name ? ` (${sv.toolPrefix ? `${sv.name} · ${sv.toolPrefix}*` : sv.name})` : ''} — ${statusText}${sv.toolCount ? ` · ${sv.toolCount} tool${sv.toolCount === 1 ? '' : 's'}` : ''}${sv.host ? ` · ${sv.host}` : ''}`,
+		sv.error ?? '',
+		tools ? `Tools: ${tools}${sv.toolCount > 20 ? ', …' : ''}` : '',
+		action,
+	].filter(Boolean).join('\n');
+	pill.setAttribute('aria-label', `${sv.title}, ${statusText}${attached ? ', attached' : ''}`);
+	if (!sv.builtIn && !sv.legacy) { pill.setAttribute('aria-pressed', String(attached)); }
+	hoverTip.attach(pill);
+	const clickable = !sv.builtIn && !sv.legacy && (attached || usable || Boolean(signIn?.url));
+	pill.classList.toggle('inert', !clickable);
+	pill.addEventListener('click', () => {
+		if (!clickable) { return; }
+		if (!attached && !usable && signIn?.url) { post({ type: 'openLink', url: signIn.url, external: true }); return; }
+		post({ type: 'pinMcp', tabId, id: sv.id, pinned: !attached });
+	});
+	if (!sv.builtIn && !sv.legacy && (attached || usable)) { gateButton(pill, 'pinMcp'); }
+	return pill;
+}
+/** Hides the tab where listing is refused (Chrome, the website), then redraws it. */
+function syncComposerMcp(s: ChatViewState): void {
+	const available = gate('listMcp').s === 'on';
+	if (available !== composerMcpAvailable) {
+		composerMcpAvailable = available;
+		applyComposerTabVisibility();
+		paintIndicator(false);
+		if (!available && composerTab === 'mcp') { setComposerTab('chat', false); }
+	}
+	renderComposerMcp();
+	void s;
+}
+/** A server attached to this chat, in the row under the message box: × detaches it, a click opens the MCP tab. */
+function mcpPinNode(pin: McpPin, s: ChatViewState): HTMLElement {
+	const other = pin.agent !== mcpToldAgent(s);
+	const remove = button([icon('close')], { class: 'chip-remove', title: 'Detach this MCP server from the chat' });
+	remove.addEventListener('click', () => post({ type: 'pinMcp', tabId: s.activeTab, id: pin.id, pinned: false }));
+	const open = button([icon(pin.source === 'codexApp' ? 'extensions' : 'plug'), el('span', { class: 'chip-label', text: pin.title })],
+		{ class: 'chip-open', title: other ? `Attached for another agent; this chat’s agent is not told of it` : `${pin.name} — named to the agent with every message` });
+	open.addEventListener('click', () => setComposerTab('mcp'));
+	chipCard(open, () => ({ kind: `MCP server · ${other ? 'for another agent' : 'attached to this chat'}`, label: pin.title,
+		detail: `${pin.toolPrefix ? `${pin.name} · ${pin.toolPrefix}*` : pin.name}${pin.tools.length ? `\nTools: ${pin.tools.join(', ')}${pin.toolCount > pin.tools.length ? ', …' : ''}` : ''}`,
+		icon: () => icon('plug'), hint: 'Click to open the MCP tab · × to detach' }));
+	return el('span', { class: `chip chip-mcp${other ? ' muted' : ''}` }, remove, open);
+}
+
 /**
  * The Prompts and Bash tabs show their newest rows only: `composerListStep` at first, and
  * "Show more" at the foot adds another step. Nothing is dropped from the state; the cap bounds
@@ -4892,6 +5147,7 @@ vscode.onMessage(message => {
    return;
   }
   case 'files': filesAnswer(message); return;
+  case 'mcpServers': mcpAnswered(message.listing); return;
   case 'githubStatus': {
    if (message.createError !== undefined || message.created) { githubPrCreatingIn.delete(message.folder); }
    if (message.merged !== undefined || message.mergeError) {
@@ -9981,6 +10237,7 @@ function renderAttachments(s: ChatViewState): void {
 		s.suggestions.map(c => [c.id, c.kind, c.label]),
 		fileIconsSignature,
 		detachedComposerTerminal(s)?.id, detachedComposerTerminal(s)?.name,
+		(s.mcpPins ?? []).map(p => [p.id, p.agent, p.title, p.agent === mcpToldAgent(s)]),
 	]);
 	if (shown === attachmentsShown) {
 		return;
@@ -10007,8 +10264,9 @@ function renderAttachments(s: ChatViewState): void {
 	// The conversation's own terminal, detached from it: offered again while the Terminal tab is open.
 	const detached = detachedComposerTerminal(s);
 	if (detached) { suggested.push(composerTerminalSuggestion(detached, s.activeTab)); }
-	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode));
-	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip);
+	const mcp = (s.mcpPins ?? []).map(pin => mcpPinNode(pin, s));
+	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode), ...mcp);
+	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip) && !mcp.length;
 	autosize();
 	toolbarLayoutShape = '';
 	scheduleToolbarLayout();
@@ -16590,6 +16848,7 @@ function renderAgents(s: ChatViewState): void {
 	renderComposerAccess(s);
 	renderComposerHistory();
 	renderComposerBash();
+	syncComposerMcp(s);
 	if (pendingAgentCard && s.chatId === pendingAgentCard.chatId) {
 		const id = pendingAgentCard.id;
 		pendingAgentCard = undefined;
@@ -17365,7 +17624,7 @@ function settingsCard(title: string | undefined, ...rows: HTMLElement[]): HTMLEl
 	return [...(title ? [el('h3', { class: 'settings-card-title', text: title })] : []), el('div', { class: 'security-guards' }, ...rows)];
 }
 
-const composerTabIcons: Record<string, string> = { skills: 'sparkle', activity: 'pulse', history: 'history', bash: 'terminal', files: 'files', github: 'github' };
+const composerTabIcons: Record<string, string> = { skills: 'sparkle', activity: 'pulse', history: 'history', bash: 'terminal', files: 'files', github: 'github', mcp: 'plug' };
 
 function createAppearanceSettings(): HTMLElement {
 	const content = el('div', { class: 'feature-settings-content appearance-settings' });

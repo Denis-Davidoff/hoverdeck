@@ -35,6 +35,7 @@ const vscode = { EventEmitter, l10n: { t: (text: string) => text } };
 const protocol = load<typeof import('../chat/agentProtocol.ts')>('src/chat/agentProtocol.ts');
 const { CodexBackend } = load<typeof import('../chat/codexAgent.ts')>('src/chat/codexAgent.ts', {
 	'./codexShells': load('src/chat/codexShells.ts'),
+	'./mcpServers': load('src/chat/mcpServers.ts'),
 	'./agentProcesses': { agentProcesses: { environment: () => ({}) }, processOwnerVariable: 'AI_BROWSER_PROCESS_OWNER' },
 	vscode, './agentProtocol': protocol, './agentProcess': { JsonLineProcess: { stopped: async () => undefined } }, './autoTitle': { requestTitle: async () => undefined },
 	'./commitMessage': { requestCommitMessage: async () => 'test commit' },

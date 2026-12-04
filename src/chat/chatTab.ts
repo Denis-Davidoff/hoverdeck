@@ -20,6 +20,7 @@ import { pinAnnouncement, pinSignature, type PinInfo } from './terminalPins';
 import type { TerminalApproval } from './agentProtocol';
 import { stepGate, withNextDecision } from './toolbarText';
 import type { TurnWeight } from './usageAlert';
+import type { McpPin } from './mcpServers';
 import type { ResultBlock, ProgressEntry, JsonValue } from './richProtocol';
 import { presentationMarkers } from './visualizationProtocol';
 import type { VisualizationReference, VisualizationSnapshot, ArtifactKind, ArtifactSnapshot, PresentationKind } from './visualizationProtocol';
@@ -163,6 +164,8 @@ export interface TabHost {
 	pinnedTerminals?(tab: ChatTab): readonly PinInfo[];
 	/** Current browser bindings, refreshed at send time rather than consumed with the draft. */
 	pinnedBrowserContext?(tab: ChatTab): string | undefined;
+	/** The MCP servers attached to this tab, as the text that goes with each message; see `mcpServers.ts`. */
+	pinnedMcpContext?(tab: ChatTab): string | undefined;
 	browserConversationChanged?(previousChatId: string, tab: ChatTab, keepPins: boolean): void;
 	/** The tab let go of its pins: a chat from the history took the conversation's place. */
 	dropPins?(tab: ChatTab): void;
@@ -554,6 +557,13 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	public readonly id = generateUuid();
 	/** Pinned by the user (`pinTab`): kept with the open tabs, not with the chat, so the history knows nothing of it. */
 	public pinned = false;
+	/**
+	 * The MCP servers the user attached to this conversation tab (the MCP composer tab). Like the
+	 * terminal and browser pins they belong to the tab: Clear and "Close this chat, start …" keep them,
+	 * a chat opened from the history drops them. In memory only. Attaching grants nothing — the agent
+	 * already has every server its CLI loaded — it names them in each message (`pinnedMcpContext`).
+	 */
+	public mcpPins: McpPin[] = [];
 	private _chat: StoredChat;
 	private _session: AgentSession | undefined;
 	private _sessionEvents: vscode.Disposable | undefined;
@@ -1209,7 +1219,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		// A new conversation knows nothing of what the old one was told; and unless asked to keep them
 		// (Clear, "Close this chat, start …"), a chat opened from the history has none of the pins.
 		this._pinAnnounced = undefined;
-		if (!keepPins) { this._host.dropPins?.(this); }
+		if (!keepPins) { this._host.dropPins?.(this); this.mcpPins = []; }
 		this._closed = false;
 		this._discarded = false;
 		chat.ultracode ??= this._host.ultracodeDefault?.() ?? false;
@@ -1514,7 +1524,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		const signatureSent = this._pinAnnounced;
 		const waitingRecord = waitingId ? this._waiting.find(w => w.id === waitingId) : undefined;
 		if (waitingRecord) { waitingRecord.pin = { note: pinNote, signature: signatureSent }; }
-		const prompt = [sent, pinNote, this._host.pinnedBrowserContext?.(this), this._host.linkedChatContext?.(this._chat.id), attachmentContext(context), visualizationInstruction].filter(Boolean).join('\n\n');
+		const prompt = [sent, pinNote, this._host.pinnedBrowserContext?.(this), this._host.pinnedMcpContext?.(this), this._host.linkedChatContext?.(this._chat.id), attachmentContext(context), visualizationInstruction].filter(Boolean).join('\n\n');
 		const images = attachments.map(a => a.image).filter((i): i is TurnImage => !!i);
 		pending.resend = { input: { text: prompt, images, ...(agent === 'claude' ? { ultracode } : {}) }, model, effort };
 
