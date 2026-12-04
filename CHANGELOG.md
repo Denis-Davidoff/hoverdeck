@@ -1,5 +1,9 @@
 # Changelog
 
+**1.1.1** — A new MCP tab (Alt+M) lists the agent's own MCP servers and connectors; click a badge to attach one to the chat. The composer tabs can be reordered by dragging (all but Chat).
+
+**Chrome plugin 1.1.1** — A new MCP tab (Alt+M) lists the agent's own MCP servers and connectors; click a badge to attach one to the chat. The composer tabs can be reordered by dragging (all but Chat).
+
 **1.1.0** — Keep the display on while the computer is held awake (a switch in the Keep awake window). The message box grows to half the chat's height, with an expand button to stretch it further and Full height for the composer panels. A file or folder badge can be revealed in Finder or File Explorer. Send later is offered whenever messages still wait in the queue.
 
 **Chrome plugin 1.1.0** — Keep the display on while the computer is held awake (a switch in the Keep awake window). The message box grows to half the chat's height, with an expand button to stretch it further and Full height for the composer panels. A file or folder badge can be revealed in Finder or File Explorer. Send later is offered whenever messages still wait in the queue.
