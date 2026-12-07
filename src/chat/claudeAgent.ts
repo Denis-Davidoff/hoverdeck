@@ -334,9 +334,10 @@ export class ClaudeBackend implements AgentBackend {
 	 * The MCP servers this CLI loaded, with their statuses and tools (`mcp_status`). Asked of the
 	 * live session of `chatId` when it has a process — that one also lists the server the chat
 	 * injected — and of a short-lived process in `cwd` otherwise, whose remote servers start out
-	 * `pending`: it is asked again until none is, at most `mcpSettleMs`. Never `mcp_toggle`: it
-	 * writes `disabledMcpServers` into `~/.claude.json` for the project (measured on 2.1.330), so
-	 * a switch here would reach the user's own sessions in a terminal.
+	 * `pending`: it is asked again until none is, at most `mcpSettleMs`. Listing never sends
+	 * `mcp_toggle`: it writes `disabledMcpServers` into `~/.claude.json` for the project (measured
+	 * on 2.1.330), so it reaches the user's own sessions in a terminal — only the tab's Turn Off,
+	 * confirmed by the user, does (`mcpControl`).
 	 */
 	public async mcpServers(cwd: string, ownSettings: boolean, chatId?: string): Promise<McpServerSummary[]> {
 		const live = chatId ? [...this._sessions].find(s => s.chatId === chatId && s.control) : undefined;
@@ -361,6 +362,29 @@ export class ClaudeBackend implements AgentBackend {
 			}
 			return servers;
 		}, cwd, ownSettings);
+	}
+
+	/**
+	 * The MCP tab's own actions. `reconnect` needs the chat's live process: a short-lived one starts
+	 * every server fresh, so without one the tab is listed again. `disable` / `enable` is
+	 * `mcp_toggle`, which writes `disabledMcpServers` for the project into `~/.claude.json`
+	 * (measured, 2.1.330): it reaches the user's terminal sessions as well, so the view asks first,
+	 * and nothing here sends it but that choice.
+	 */
+	public async mcpControl(action: 'reconnect' | 'disable' | 'enable', name: string, cwd: string, ownSettings: boolean, chatId?: string): Promise<'done' | 'relist'> {
+		const live = chatId ? [...this._sessions].find(s => s.chatId === chatId && s.control) : undefined;
+		if (action === 'reconnect') {
+			if (!live?.control) { return 'relist'; }
+			await live.control.request('mcp_reconnect', { serverName: name });
+			return 'done';
+		}
+		const toggle = (control: ControlChannel) => control.request('mcp_toggle', { serverName: name, enabled: action === 'enable' });
+		if (live?.control) {
+			await toggle(live.control);
+		} else {
+			await this._withProbe(async control => { await control.request('initialize'); await toggle(control); }, cwd, ownSettings);
+		}
+		return 'done';
 	}
 
 	/**

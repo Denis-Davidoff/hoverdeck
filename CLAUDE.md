@@ -7217,8 +7217,75 @@ reads the CLIs' answers and writes what the agent is told; the host is `_listMcp
   `ai-browser` on 127.0.0.1:43113, where nothing listens, so it reads "Failed" — rightly;
   `hoverdeck.removeAiBrowserEntries` removes it. (The tool-name readers in `agentProtocol.ts`
   still accept both names; that rule is about classifying calls, not about this list.)
-- **Never `mcp_toggle`.** It writes `disabledMcpServers` into `~/.claude.json` for the project
-  (measured), so a switch here would turn a server off in the user's own terminal sessions too.
+- **`mcp_toggle` only on the user's word.** It writes `disabledMcpServers` into `~/.claude.json`
+  for the project (measured), so it turns the server off in the user's own terminal sessions too.
+  Attaching never sends it; the server menu's **Turn Off for This Project…** does, after asking.
+- **Each badge has a menu** (asked for): right-click, the context-menu key or Shift+F10
+  (`openMcpMenu`). What a server allows is one leaf rule, `mcpServerActions` in `mcpServers.ts`,
+  read by the view to list the rows and by the host (`_mcpAction`) to refuse anything else:
+  - **Attach / Detach**, **Copy Name**, **Copy Error**; **Show Tools (N)** opens the listed tools as
+    a read-only text tab (`mcpToolsText`); **Manage on claude.ai / in ChatGPT** for connectors and apps.
+  - **Go to Definition** opens the file at the entry. The host finds it after each listing
+    (`_withDefinitions` → `findMcpDefinition` in `mcpConfigFiles.ts`) and marks the server
+    `definedIn` (a label, never a path the view could act on) and `definedInProject`. Found by name
+    in the files the CLI reads — the list stays the CLI's: Claude Code's `.mcp.json` from the folder
+    up (`project`), `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json`) under
+    `projects["<real path>"]` (`local`, keyed by the real path, measured) and its top level (`user`);
+    Codex's project `.codex/config.toml` from the folder up, then the global one. JSON keys are
+    located by `jsonKeyLine` (leaf, under test), TOML headers by `codexEntries`. A server found
+    nowhere (a connector, a plugin, managed settings) gets neither Go to Definition nor Delete.
+    **Cheap, or every listing stalls the extension host**: a review measured ~1 s per listing when
+    `~/.claude.json` (184 KB) was scanned per server and per parent folder. Connectors, plugins,
+    managed and injected servers are not looked for at all; each file is read and `JSON.parse`d once
+    per listing, and `jsonKeyLine` runs only where the parse says the key is there (30 lookups: 4 ms).
+    The scope the CLI reported is searched first, then the others, so a server also defined in a
+    second scope is found after one entry goes. **A Codex name is compared as `codexEntries` spells
+    it** (`codexTableName`: quoted unless a bare key): Codex lists `[mcp_servers."foo.bar"]` as
+    `foo.bar`, which unquoted is `foo`'s sub-table, and Delete took that sub-table. **Codex files are
+    named from the folder as given, not its real path**: the lock is named after the file's URI, and
+    Connect and the repair name it after the workspace folder as opened (#16, #106).
+  - **Reconnect**: Claude Code's `mcp_reconnect` on this chat's live process (its error is the
+    server's own, e.g. `ECONNREFUSED`; measured); with no live process the list is asked again,
+    since a probe starts every server fresh. Codex: **Reload MCP Servers**, `config/mcpServer/reload`
+    (no per-server request in 0.164; measured, answers `{}`).
+  - **Sign In… / Sign In Again…** runs `<cli> mcp login <name>` in a VS Code terminal (the CLI keeps
+    its own tokens); the listing is forgotten when that terminal closes. **Sign Out…** runs
+    `<cli> mcp logout <name>`. Both refused in a held-back folder (#443). **Every name goes after
+    `--`** (and `-s <scope>` before it): a server named `-h` made `claude mcp remove -h` print help,
+    exit 0 and read as removed, and a quoted Codex key `"-cfoo=bar"` was a config override.
+  - **Turn Off for This Project… / Turn On** (Claude Code only): `mcp_toggle` on the live process,
+    else on a probe started with the folder's held-back flags; the server then reads `disabled`.
+  - **Delete…**: Claude Code through `claude mcp remove <name> -s <scope>`, run in the folder that
+    scope is read in (the project's for `project` / `local`, home for `user`) — `~/.claude.json` is
+    Claude Code's own file, not ours to write (measured: it edits `.mcp.json` and
+    `~/.claude.json` and nothing else). Codex through our own TOML surgery (`removeCodexServer`:
+    `removeCodexTables` under the file's lock, sub-tables with it, comments kept), because
+    `codex mcp remove` rewrites the global file without its comments and never reaches a project
+    `.codex/config.toml` (measured, 0.164). A link inside the project is refused (#209). The pin
+    goes with it; a running agent keeps the server until it starts again, and the confirmation says so.
+    **The view sends the file it asked about** (`definedIn` on the message), and the host refuses
+    when the entry is found elsewhere now: the confirmation named one file and the host searched
+    again at the click. Names and files reach the status bar through `plainInLabel` (#258).
+    **A running Claude Code keeps listing it too** (`mcp_status` reports what it loaded at start), so
+    the tab remembers what it deleted per listing key (`_mcpRemoved`) and leaves such a server out
+    while no file defines it; an entry added back is shown again. After a menu action the tab asks
+    again rather than joining a question already on its way (`_listMcp(…, fresh)`), and an answer
+    older than the newest question is dropped: a listing started before a Delete brought it back.
+  - **Delete, Sign Out and Turn Off ask first** (`confirmMcpAction`), in the view's own popover with
+    Cancel as the default, never a modal (#10); Delete names the file and warns when it belongs to
+    the project (it may be committed). The built-in server offers **MCP Settings…** (Chat Settings →
+    MCP); AI Browser's leftovers **Remove AI Browser Entries…** (the palette command) **and Delete…**.
+    The cleanup takes only entries carrying *this editor's* token, and an entry AI Browser wrote from
+    another editor carries that editor's: measured, VS Code's and VSCodium's HoverDeck hold different
+    tokens for one folder, so a cleanup run in VSCodium on VS Code's entries said "none found" and the
+    tab listed them again. Delete takes the one entry the user picked, whatever its token; after a
+    cleanup that leaves the entry, the status bar says to use it. The cleanup hides only the
+    leftovers whose entry it really took out (looked for again after it ran), and with the MCP
+    server stopped it is refused in the status bar rather than through the server's own toast (#10).
+  - Editor only (`mcpAction` in `commands.ts`). Checked in headless Chrome (`mcpTabSmoke.ts`: the
+    rows for a user server, a connector and the built-in one, Go to Definition, Delete asking) and
+    the locator and Codex removal against real files with a stubbed `vscode`. **Not run inside VS
+    Code yet.**
 - **Attaching grants nothing, and says so.** The agent already has every server its CLI loaded;
   an attached one is a pin of the conversation **tab** (`ChatTab.mcpPins`, the terminal and browser
   pins' rules: Clear keeps them, a chat from the history drops them, in memory only, at most 20)

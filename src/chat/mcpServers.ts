@@ -52,6 +52,13 @@ export interface McpServerSummary {
 	readonly legacy?: true;
 	/** Codex apps: the prefix of this app's tools inside `codex_apps` (`github.`). */
 	readonly toolPrefix?: string;
+	/**
+	 * Where the host found the server's entry (`.mcp.json`, `~/.claude.json`, `~/.codex/config.toml`):
+	 * a label to show, never a path to act on. The host finds the entry again for each action.
+	 */
+	readonly definedIn?: string;
+	/** That file belongs to the project (`.mcp.json`, a project `.codex/config.toml`), so it may be shared with a team. */
+	readonly definedInProject?: true;
 }
 
 /** What the MCP tab is answered for one conversation tab. */
@@ -273,6 +280,170 @@ export function codexMcpServers(response: unknown): McpServerSummary[] {
 export function codexNextCursor(response: unknown): string | undefined {
 	const cursor = (response as { nextCursor?: unknown } | null)?.nextCursor;
 	return typeof cursor === 'string' && cursor ? cursor : undefined;
+}
+
+/**
+ * What the MCP tab's menu can do with a server, beyond attaching it:
+ * - `reveal`: open the config file at the server's entry (Go to Definition);
+ * - `tools`: its tools as a read-only text tab;
+ * - `remove`: take its entry out — Claude Code through `claude mcp remove -s <scope>`, Codex by
+ *   our own TOML surgery (`codex mcp remove` rewrites the global file and drops its comments,
+ *   and does not reach a project `.codex/config.toml`; measured on 0.164);
+ * - `reconnect`: Claude Code's `mcp_reconnect` on the chat's live process (a probe starts fresh
+ *   anyway, so without one the list is asked again), Codex's `config/mcpServer/reload`;
+ * - `login` / `logout`: the CLI's own `mcp login` in a terminal, `mcp logout` asked first;
+ * - `disable` / `enable`: Claude Code's `mcp_toggle`, which keeps `disabledMcpServers` in
+ *   `~/.claude.json` for the project, so it reaches the user's terminal sessions too (measured,
+ *   2.1.330) — asked first, and only ever on the user's own choice;
+ * - `manage`: the service's own page (claude.ai connectors, ChatGPT apps);
+ * - `cleanup`: AI Browser's leftovers, through "Remove AI Browser Entries".
+ */
+export type McpServerAction = 'reveal' | 'tools' | 'remove' | 'reconnect' | 'login' | 'logout' | 'disable' | 'enable' | 'manage' | 'cleanup';
+
+export const mcpServerActionNames: readonly McpServerAction[] = ['reveal', 'tools', 'remove', 'reconnect', 'login', 'logout', 'disable', 'enable', 'manage', 'cleanup'];
+
+/** The actions that change something outside this chat, which the menu asks about first. */
+export const mcpConfirmedActions: readonly McpServerAction[] = ['remove', 'logout', 'disable'];
+
+/** Where `remove` can take a Claude Code server out: the scopes `claude mcp remove -s` takes. */
+const claudeRemovable: readonly McpSource[] = ['project', 'user', 'local'];
+
+/**
+ * The actions open to one server of one agent's listing. Written for the view and the host alike:
+ * the menu shows these, and the host refuses anything else whatever the view sends.
+ */
+export function mcpServerActions(server: McpServerSummary, agent: string | undefined): McpServerAction[] {
+	if (server.builtIn) { return []; }
+	// A leftover gets Delete as well as the cleanup: the cleanup takes only entries carrying this
+	// editor's token, and an entry AI Browser wrote from another editor (VS Code beside VSCodium)
+	// carries that editor's, so it stayed. Deleting the one entry the user picked needs no token.
+	if (server.legacy) { return server.definedIn ? ['reveal', 'remove', 'cleanup'] : ['cleanup']; }
+	const out: McpServerAction[] = [];
+	if (server.definedIn) { out.push('reveal'); }
+	if (server.toolCount > 0) { out.push('tools'); }
+	if (server.source === 'claudeai' || server.source === 'codexApp') { out.push('manage'); }
+	const remote = Boolean(server.host) || server.source === 'claudeai';
+	if (agent === 'claude') {
+		if (server.status !== 'disabled') { out.push('reconnect'); }
+		if (remote && server.status !== 'disabled') { out.push('login'); }
+		if (server.host && server.source !== 'claudeai' && server.status === 'connected') { out.push('logout'); }
+		out.push(server.status === 'disabled' ? 'enable' : 'disable');
+		if (server.definedIn && claudeRemovable.includes(server.source)) { out.push('remove'); }
+	} else if (agent === 'codex') {
+		out.push('reconnect');
+		if (server.source === 'config' && server.host) {
+			out.push('login');
+			if (server.status === 'connected') { out.push('logout'); }
+		}
+		if (server.definedIn && server.source === 'config') { out.push('remove'); }
+	}
+	return out;
+}
+
+/**
+ * How `codexEntries` names a Codex server's root table: bare where TOML lets it be, quoted
+ * otherwise — `canonicalPath(raw, true)` in `codexToml.ts`. Codex lists `"foo.bar"` as `foo.bar`,
+ * which as written is `foo`'s sub-table: compared unquoted, Delete took that sub-table and left
+ * the server.
+ */
+export function codexTableName(name: string): string {
+	return /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
+}
+
+/** The page a service's own connectors are managed on, for `manage`. */
+export function mcpManageUrl(server: McpServerSummary): string | undefined {
+	return server.source === 'claudeai' ? 'https://claude.ai/settings/connectors'
+		: server.source === 'codexApp' ? 'https://chatgpt.com/#settings/Connectors'
+		: undefined;
+}
+
+/** The server's tools as the text `tools` opens: one per line, read-only ones marked. */
+export function mcpToolsText(server: McpServerSummary): string {
+	const head = `${server.title}${server.title !== server.name ? ` (${server.name})` : ''} — ${server.toolCount} tool${server.toolCount === 1 ? '' : 's'}`;
+	const lines = server.tools.map(t => `${server.toolPrefix ?? ''}${t.name}${t.readOnly ? '    (read-only)' : ''}`);
+	const more = server.toolCount > server.tools.length ? [`… and ${server.toolCount - server.tools.length} more`] : [];
+	return [head, '', ...lines, ...more, ''].join('\n');
+}
+
+/**
+ * The line (0-based) of the key at `path` in a JSON document, or undefined. Read with a scanner
+ * of its own rather than `JSON.parse`: the parse gives values, not where they are. Strings are
+ * read with their escapes, so a key is compared as JSON means it; a document it cannot follow
+ * answers undefined. `~/.claude.json` can be megabytes; this is one pass.
+ */
+export function jsonKeyLine(text: string, path: readonly string[]): number | undefined {
+	if (!path.length) { return undefined; }
+	// The stack of containers: for an object, the key whose value is being read (or undefined).
+	const stack: { object: boolean; key?: string; expectKey: boolean }[] = [];
+	let line = 0;
+	let i = 0;
+	const readString = (): string | undefined => {
+		let out = '';
+		i++;
+		while (i < text.length) {
+			const ch = text[i];
+			if (ch === '"') { i++; return out; }
+			if (ch === '\n') { return undefined; }
+			if (ch === '\\') {
+				const next = text[i + 1];
+				if (next === 'u') {
+					const code = Number.parseInt(text.slice(i + 2, i + 6), 16);
+					if (Number.isNaN(code)) { return undefined; }
+					out += String.fromCharCode(code);
+					i += 6;
+					continue;
+				}
+				const map: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
+				if (next === undefined || !(next in map)) { return undefined; }
+				out += map[next];
+				i += 2;
+				continue;
+			}
+			out += ch;
+			i++;
+		}
+		return undefined;
+	};
+	const matches = (): boolean => {
+		const keys = stack.filter(f => f.object).map(f => f.key);
+		// Only objects carry keys; an array along the way means the path does not lead there.
+		if (stack.some(f => !f.object)) { return false; }
+		return keys.length === path.length && keys.every((k, n) => k === path[n]);
+	};
+	while (i < text.length) {
+		const ch = text[i];
+		if (ch === '\n') { line++; i++; continue; }
+		if (ch === ' ' || ch === '\t' || ch === '\r' || ch === ',') {
+			if (ch === ',') { const top = stack.at(-1); if (top?.object) { top.expectKey = true; top.key = undefined; } }
+			i++;
+			continue;
+		}
+		if (ch === '{' || ch === '[') {
+			stack.push({ object: ch === '{', expectKey: ch === '{' });
+			i++;
+			continue;
+		}
+		if (ch === '}' || ch === ']') {
+			stack.pop();
+			i++;
+			continue;
+		}
+		if (ch === ':') { const top = stack.at(-1); if (top) { top.expectKey = false; } i++; continue; }
+		if (ch === '"') {
+			const top = stack.at(-1);
+			const at = line;
+			const value = readString();
+			if (value === undefined) { return undefined; }
+			if (top?.object && top.expectKey) {
+				top.key = value;
+				if (matches()) { return at; }
+			}
+			continue;
+		}
+		// A number, true, false or null: skip to the next delimiter.
+		i++;
+	}
+	return undefined;
 }
 
 /** The pin a server makes for a conversation. */

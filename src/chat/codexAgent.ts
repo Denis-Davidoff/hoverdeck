@@ -235,6 +235,17 @@ export class CodexBackend implements AgentBackend {
 		});
 	}
 
+	/**
+	 * The MCP tab's reconnect: `config/mcpServer/reload` reads the MCP configuration again and
+	 * connects every server anew (codex-cli 0.164 has no request for one server). Codex has no
+	 * switch to turn a server off for a project, so `disable` and `enable` are not offered.
+	 */
+	public async mcpControl(action: 'reconnect' | 'disable' | 'enable'): Promise<'done' | 'relist'> {
+		if (action !== 'reconnect') { throw new Error('Codex cannot turn an MCP server off or on from here.'); }
+		await this._held(async () => { await this.ready(); await this.request('config/mcpServer/reload', undefined); });
+		return 'done';
+	}
+
 	/** `liveOnly`: never start the app-server for it; the chat's own checks after a turn ask this way. */
 	public async usage(liveOnly = false): Promise<AgentUsage> {
 		if (liveOnly && (!this._process || this._process.exited)) {

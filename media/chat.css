@@ -9873,3 +9873,7 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 .composer-mcp .mcp-pill.attached:hover { background: color-mix(in srgb, var(--vscode-button-background) 32%, transparent); }
 .chip.chip-mcp .chip-open .codicon { color: var(--vscode-charts-green); }
 .chip.chip-mcp.muted { opacity: .55; }
+
+/* The MCP tab's confirmations: the action that changes something outside the chat reads as one. */
+.form-actions .danger-action { color: var(--vscode-errorForeground); }
+.form-actions .danger-action:hover { background: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent); }

@@ -1483,6 +1483,8 @@ export type ViewToHost =
 	| { readonly type: 'listMcp'; readonly tabId: string; readonly refresh?: boolean }
 	/** Attaches (or detaches) one listed server to the conversation tab; `id` is `McpServerSummary.id`. */
 	| { readonly type: 'pinMcp'; readonly tabId: string; readonly id: string; readonly pinned: boolean }
+	/** One of the MCP tab menu's actions on a listed server (`mcpServerActions`); the host checks it is open to that server. */
+	| { readonly type: 'mcpAction'; readonly tabId: string; readonly id: string; readonly action: import('./mcpServers').McpServerAction; /** Delete: the file the user was asked about; refused if the entry is found elsewhere now. */ readonly definedIn?: string }
 	/** A toolbar skill added (no such id yet) or edited. */
 	| { readonly type: 'saveToolbarSkill'; readonly skill: ToolbarSkill }
 	| { readonly type: 'deleteToolbarSkill'; readonly id: string }

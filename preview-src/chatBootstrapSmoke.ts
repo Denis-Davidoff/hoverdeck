@@ -71,4 +71,5 @@ window.addEventListener('message', event => {
 		}, 150);
 	}, 200);
 });
-setTimeout(() => fail('Full chat bootstrap timed out.'), 10000);
+// 20 s, not 10: the MCP tab's menu and the composer tab drag checks made the whole run outgrow 10 s on a warm machine.
+setTimeout(() => fail('Full chat bootstrap timed out.'), 20000);

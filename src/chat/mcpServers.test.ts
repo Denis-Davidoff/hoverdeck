@@ -5,7 +5,8 @@
 
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { builtInMcpServer, claudeMcpServers, legacyMcpServer, withOwnMcpServer, codexMcpServers, codexNextCursor, mcpPinContext, mcpPinOf, mcpText, sortMcpServers } from './mcpServers.ts';
+import { codexEntries } from '../mcp/codexToml.ts';
+import { builtInMcpServer, claudeMcpServers, codexTableName, jsonKeyLine, mcpManageUrl, mcpServerActions, mcpToolsText, legacyMcpServer, withOwnMcpServer, codexMcpServers, codexNextCursor, mcpPinContext, mcpPinOf, mcpText, sortMcpServers } from './mcpServers.ts';
 
 // Shapes recorded from Claude Code 2.1.330's `mcp_status` (token replaced).
 const claudeAnswer = {
@@ -138,5 +139,112 @@ suite('mcpServers', () => {
 	test('sorted: ours first, usable next, AI Browser leftovers last', () => {
 		const sorted = sortMcpServers(claudeMcpServers(claudeAnswer)).map(s => s.title);
 		assert.deepStrictEqual(sorted, ['HoverDeck', 'Slack', 'github', 'Linear', 'Meetings', 'ai-browser']);
+	});
+});
+
+suite('the MCP tab menu', () => {
+	const server = (over: Record<string, unknown>) => ({ id: 'x', name: 'x', title: 'x', source: 'project', status: 'connected', tools: [], toolCount: 0, ...over }) as Parameters<typeof mcpServerActions>[0];
+
+	test('the built-in server offers nothing; a leftover its cleanup, and Delete where its file is known', () => {
+		assert.deepStrictEqual(mcpServerActions(server({ builtIn: true, definedIn: '.mcp.json' }), 'claude'), []);
+		assert.deepStrictEqual(mcpServerActions(server({ legacy: true }), 'claude'), ['cleanup']);
+		assert.deepStrictEqual(mcpServerActions(server({ legacy: true, definedIn: '.mcp.json' }), 'claude'), ['reveal', 'remove', 'cleanup']);
+		assert.deepStrictEqual(mcpServerActions(server({ legacy: true, definedIn: '~/.codex/config.toml' }), 'codex'), ['reveal', 'remove', 'cleanup']);
+	});
+
+	test('Claude Code: delete only where its entry was found, in a scope `claude mcp remove` takes', () => {
+		assert.ok(mcpServerActions(server({ definedIn: '.mcp.json' }), 'claude').includes('remove'));
+		assert.ok(!mcpServerActions(server({}), 'claude').includes('remove'));
+		assert.ok(!mcpServerActions(server({ source: 'plugin', definedIn: 'x' }), 'claude').includes('remove'));
+		assert.ok(!mcpServerActions(server({ source: 'claudeai', definedIn: 'x' }), 'claude').includes('remove'));
+	});
+
+	test('Claude Code: turn off and on, sign in and out by status and kind', () => {
+		const on = mcpServerActions(server({ host: 'mcp.example.com' }), 'claude');
+		assert.ok(on.includes('disable') && on.includes('login') && on.includes('logout') && on.includes('reconnect') && !on.includes('enable'));
+		const off = mcpServerActions(server({ status: 'disabled', host: 'mcp.example.com' }), 'claude');
+		assert.deepStrictEqual(off.filter(a => ['enable', 'disable', 'reconnect', 'login'].includes(a)), ['enable']);
+		const connector = mcpServerActions(server({ source: 'claudeai', status: 'needsAuth' }), 'claude');
+		assert.ok(connector.includes('login') && connector.includes('manage') && !connector.includes('logout'));
+		const stdio = mcpServerActions(server({ source: 'user' }), 'claude');
+		assert.ok(!stdio.includes('login') && !stdio.includes('logout'));
+	});
+
+	test('Codex: config servers can be deleted and signed in to; apps are managed in ChatGPT', () => {
+		const config = mcpServerActions(server({ source: 'config', host: 'mcp.linear.app', definedIn: '~/.codex/config.toml' }), 'codex');
+		assert.deepStrictEqual(config, ['reveal', 'reconnect', 'login', 'logout', 'remove']);
+		const app = mcpServerActions(server({ source: 'codexApp', toolCount: 2 }), 'codex');
+		assert.deepStrictEqual(app, ['tools', 'manage', 'reconnect']);
+		assert.ok(!mcpServerActions(server({}), 'codex').includes('disable'));
+	});
+
+	test('agents that report no servers of their own get only what needs no CLI', () => {
+		assert.deepStrictEqual(mcpServerActions(server({ definedIn: 'x', toolCount: 1 }), 'gemini'), ['reveal', 'tools']);
+	});
+
+	test('manage pages and the tools text', () => {
+		assert.strictEqual(mcpManageUrl(server({ source: 'claudeai' })), 'https://claude.ai/settings/connectors');
+		assert.strictEqual(mcpManageUrl(server({ source: 'user' })), undefined);
+		const text = mcpToolsText(server({ title: 'GitHub', name: 'codex_apps', toolPrefix: 'github.', tools: [{ name: 'list_prs', readOnly: true }, { name: 'label_pr' }], toolCount: 3 }));
+		assert.match(text, /^GitHub \(codex_apps\) — 3 tools/);
+		assert.match(text, /github\.list_prs {4}\(read-only\)/);
+		assert.match(text, /github\.label_pr\n/);
+		assert.match(text, /… and 1 more/);
+	});
+});
+
+suite('jsonKeyLine', () => {
+	const doc = [
+		'{',
+		'  "numStartups": 3,',
+		'  "mcpServers": {',
+		'    "u\\"q": { "type": "http" },',
+		'    "github": { "url": "https://x" }',
+		'  },',
+		'  "projects": {',
+		'    "/Users/me/app": {',
+		'      "history": [{ "mcpServers": { "github": 1 } }],',
+		'      "mcpServers": {',
+		'        "github": { "command": "npx" }',
+		'      }',
+		'    }',
+		'  }',
+		'}',
+	].join('\n');
+
+	test('finds a key by its whole path, not by its name alone', () => {
+		assert.strictEqual(jsonKeyLine(doc, ['mcpServers', 'github']), 4);
+		assert.strictEqual(jsonKeyLine(doc, ['projects', '/Users/me/app', 'mcpServers', 'github']), 10);
+		assert.strictEqual(jsonKeyLine(doc, ['mcpServers', 'u"q']), 3);
+	});
+
+	test('a key inside an array is not on the path, and an absent one is undefined', () => {
+		assert.strictEqual(jsonKeyLine(doc, ['projects', '/Users/me/app', 'history']), 8);
+		assert.strictEqual(jsonKeyLine(doc, ['mcpServers', 'linear']), undefined);
+		assert.strictEqual(jsonKeyLine(doc, []), undefined);
+	});
+
+	test('a value is never read as a key, and a broken string ends the search', () => {
+		assert.strictEqual(jsonKeyLine('{ "a": "mcpServers", "b": { "mcpServers": 1 } }', ['mcpServers']), undefined);
+		assert.strictEqual(jsonKeyLine('{ "a": "unterminated\n "mcpServers": {} }', ['mcpServers']), undefined);
+		assert.strictEqual(jsonKeyLine('{ "\\u0067h": 1 }', ['gh']), 0);
+	});
+});
+
+suite('codexTableName', () => {
+	test('spells a listed name the way codexEntries names its root table', () => {
+		const text = [
+			'[mcp_servers."foo.bar"]', 'url = "a"', '',
+			'[mcp_servers.foo]', 'url = "b"', '',
+			'[mcp_servers.foo.bar]', 'x = 1', '',
+			'[mcp_servers."a b"]', 'url = "c"', '',
+		].join('\n');
+		const names = codexEntries(text).map(e => e.name);
+		// Codex lists the quoted server as `foo.bar`: it is that table, never foo's sub-table.
+		assert.strictEqual(codexTableName('foo.bar'), '"foo.bar"');
+		assert.ok(names.includes(codexTableName('foo.bar')));
+		assert.ok(names.includes(codexTableName('foo')));
+		assert.ok(names.includes(codexTableName('a b')));
+		assert.ok(!names.filter(n => n.startsWith(`${codexTableName('foo.bar')}.`)).length);
 	});
 });

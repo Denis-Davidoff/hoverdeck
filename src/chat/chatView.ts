@@ -54,7 +54,8 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { AgentRegistry, agentNames, isAgentId, type BrowserServer } from './agents';
-import { mcpPinContext, mcpPinOf, sortMcpServers, withOwnMcpServer, type McpListing, type McpServerSummary } from './mcpServers';
+import { mcpManageUrl, mcpPinContext, mcpPinOf, mcpServerActionNames, mcpServerActions, mcpToolsText, sortMcpServers, withOwnMcpServer, type McpListing, type McpServerAction, type McpServerSummary } from './mcpServers';
+import { findMcpDefinition, removeCodexServer, revealMcpDefinition, runMcpCli, type McpDefinitionCache } from './mcpConfigFiles';
 import { sweepBrowserConfigs, writeTerminalBrowserConfig } from './claudeAgent';
 
 /** The environment variable a resumed `codex` reads the browser server's authorization from. */
@@ -963,7 +964,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private readonly _subscriptions: vscode.Disposable[] = [];
 	/** The MCP tab's answers, by agent, folder and chat; see `_listMcp`. */
 	private readonly _mcpListings = new Map<string, { readonly at: number; readonly servers: McpServerSummary[] }>();
-	private readonly _mcpAsking = new Map<string, Promise<McpServerSummary[]>>();
+	private readonly _mcpAsking = new Map<string, { readonly seq: number; readonly servers: Promise<McpServerSummary[]> }>();
+	/** The newest question started per listing key: an older answer never replaces a newer one. */
+	private readonly _mcpAsked = new Map<string, number>();
+	private _mcpSeq = 0;
+	/** Sign-in terminals the MCP tab is waiting on, ended with the view. */
+	private readonly _mcpLoginWatches = new Set<vscode.Disposable>();
+	/**
+	 * Servers the MCP tab deleted, per listing key. A running Claude Code keeps reporting a server
+	 * it loaded at start after its entry is gone, so the listing would show it again at once; one
+	 * of these is left out while no file defines it, and shown again once one does.
+	 */
+	private readonly _mcpRemoved = new Map<string, Set<string>>();
 	private _nativeBrowser: BrowserApiState | undefined;
 	private readonly _projectId: string;
 
@@ -1991,6 +2003,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'pinMcp':
 				if (typeof message.tabId === 'string' && typeof message.id === 'string') { this._pinMcp(message.tabId, message.id, message.pinned === true); }
+				return;
+			case 'mcpAction':
+				if (typeof message.tabId === 'string' && typeof message.id === 'string' && mcpServerActionNames.includes(message.action)) { await this._mcpAction(message.tabId, message.id, message.action, typeof message.definedIn === 'string' ? message.definedIn : undefined); }
 				return;
 			case 'listCommands':
 				if (!this._blocked() && isAgentId(message.agent) && !this._registry.detecting) {
@@ -3919,7 +3934,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * app-server, so an answer is kept `mcpListingMs` per agent, folder and chat, and one question
 	 * runs at a time per key; the tab's Refresh asks again. Straight to a ready view, never queued.
 	 */
-	private async _listMcp(tabId: string, refresh: boolean): Promise<void> {
+	private async _listMcp(tabId: string, refresh: boolean, fresh = false): Promise<void> {
 		const tab = this._tabs.find(t => t.id === tabId);
 		if (!tab) { return; }
 		const answer = (rest: Omit<McpListing, 'tabId' | 'at'>) => this._postTerminal({ type: 'mcpServers', listing: { tabId, at: Date.now(), ...rest } });
@@ -3939,15 +3954,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const key = this._mcpKey(agent, tab);
 		const kept = this._mcpListings.get(key);
 		if (kept && !refresh && Date.now() - kept.at < mcpListingMs) { answer({ agent, servers: kept.servers }); return; }
-		let asking = this._mcpAsking.get(key);
+		// `fresh`: after a menu action, a question already on its way was asked before the change
+		// and would bring a deleted server back; a new one is asked instead of joining it.
+		let asking = fresh ? undefined : this._mcpAsking.get(key);
 		if (!asking) {
 			const cwd = tab.cwd;
-			asking = backend.mcpServers(cwd, !this._untrusted(cwd), tab.chat.id).then(servers => sortMcpServers(withOwnMcpServer(servers, Boolean(this._browserServer()))));
-			this._mcpAsking.set(key, asking);
-			void asking.finally(() => this._mcpAsking.delete(key)).catch(() => undefined);
+			const seq = ++this._mcpSeq;
+			const servers = backend.mcpServers(cwd, !this._untrusted(cwd), tab.chat.id)
+				.then(listed => this._withDefinitions(agent, cwd, listed))
+				.then(listed => this._withoutRemoved(key, listed))
+				.then(listed => sortMcpServers(withOwnMcpServer(listed, Boolean(this._browserServer()))));
+			const mine = { seq, servers };
+			asking = mine;
+			this._mcpAsking.set(key, mine);
+			this._mcpAsked.set(key, seq);
+			void servers.finally(() => { if (this._mcpAsking.get(key) === mine) { this._mcpAsking.delete(key); } }).catch(() => undefined);
 		}
 		try {
-			const servers = await asking;
+			const servers = await asking.servers;
+			// A newer question was started meanwhile: its answer is the one to show.
+			if ((this._mcpAsked.get(key) ?? 0) > asking.seq) { return; }
 			const now = Date.now();
 			for (const [k, v] of this._mcpListings) { if (now - v.at > mcpListingMs * 15) { this._mcpListings.delete(k); } }
 			this._mcpListings.set(key, { at: now, servers });
@@ -3957,6 +3983,163 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			answer({ agent, servers });
 		} catch (err) {
 			answer({ agent, error: err instanceof Error ? err.message : String(err) });
+		}
+	}
+
+	/**
+	 * Marks each listed server with the file its entry was found in (`definedIn`), which is what
+	 * offers Go to Definition and Delete. Found by name in the files the CLI reads; a server found
+	 * nowhere is listed as before. A read that fails leaves the server unmarked, never the listing.
+	 */
+	/** A listing without the servers the tab deleted that no file defines any more (`_mcpRemoved`). */
+	private _withoutRemoved(key: string, servers: McpServerSummary[]): McpServerSummary[] {
+		const gone = this._mcpRemoved.get(key);
+		return gone ? servers.filter(s => s.definedIn || !gone.has(s.id)) : servers;
+	}
+
+	private async _withDefinitions(agent: AgentId, cwd: string, servers: McpServerSummary[]): Promise<McpServerSummary[]> {
+		const cache: McpDefinitionCache = new Map();
+		return Promise.all(servers.map(async server => {
+			const found = await findMcpDefinition(agent, server, cwd, cache).catch(() => undefined);
+			return found ? { ...server, definedIn: found.label, ...(found.project ? { definedInProject: true as const } : {}) } : server;
+		}));
+	}
+
+	/**
+	 * One of the MCP tab menu's actions on a server the tab was last answered with, and only one
+	 * `mcpServerActions` opens to it. The view asks before Delete, Sign out and Turn off. Anything
+	 * that runs the CLI in the folder (sign in or out, deleting a project's entry) is refused where
+	 * the folder's settings are held back (#443), and the whole menu where the chat cannot run.
+	 * The entry is found again here rather than taken from the listing: the file may have moved on.
+	 */
+	private async _mcpAction(tabId: string, id: string, action: McpServerAction, confirmedIn?: string): Promise<void> {
+		const tab = this._tabs.find(t => t.id === tabId);
+		if (!tab || this._blocked()) { return; }
+		const agent = this._tabAgent(tab);
+		const key = agent ? this._mcpKey(agent, tab) : undefined;
+		const server = key ? this._mcpListings.get(key)?.servers.find(s => s.id === id) : undefined;
+		if (!agent || !key || !server || !mcpServerActions(server, agent).includes(action)) {
+			refuse(vscode.l10n.t("That MCP server is not listed for this chat any more. Refresh the MCP tab."));
+			return;
+		}
+		const cwd = tab.cwd;
+		const held = this._untrusted(cwd);
+		const binary = this._registry.agents.find(a => a.id === agent)?.binary;
+		// Server names come from the CLI, often from a repository's own `.mcp.json`: the status bar
+		// draws `$(name)` as an icon (#258), so every name and file shown there is made plain.
+		const title = plainInLabel(server.title);
+		const relist = async () => { this._mcpListings.delete(key); await this._listMcp(tabId, true, true); };
+		const removed = (ids: readonly string[]) => {
+			if (!ids.length) { return; }
+			const gone = this._mcpRemoved.get(key) ?? new Set<string>();
+			for (const each of ids) { gone.add(each); }
+			this._mcpRemoved.set(key, gone);
+		};
+		const heldBack = () => refuse(vscode.l10n.t("This folder's own settings are held back until you trust it (the folder button), so {0} is not run here.", agentNames[agent]));
+		try {
+			switch (action) {
+				case 'tools':
+					await this._openText(`${server.title} tools`, mcpToolsText(server));
+					return;
+				case 'manage': {
+					const url = mcpManageUrl(server);
+					if (url) { await vscode.env.openExternal(vscode.Uri.parse(url)); }
+					return;
+				}
+				case 'cleanup': {
+					// The command goes through the MCP server's lifecycle, which explains a stopped
+					// server in a notification (#10): said here, in the status bar, instead.
+					if (!this._browserServer()) { refuse(vscode.l10n.t("HoverDeck's MCP server is not running, so AI Browser's entries cannot be matched. Turn it on in the settings and try again.")); return; }
+					const placed = this._mcpListings.get(key)?.servers.filter(s => s.legacy && s.definedIn) ?? [];
+					await vscode.commands.executeCommand('hoverdeck.removeAiBrowserEntries');
+					// Only what the cleanup really took out is hidden: an entry no file defines any
+					// more. A running Claude Code goes on listing it until it starts again.
+					const cache: McpDefinitionCache = new Map();
+					const gone = await Promise.all(placed.map(async s => await findMcpDefinition(agent, s, cwd, cache).catch(() => s) ? undefined : s.id));
+					removed(gone.filter((each): each is string => each !== undefined));
+					await relist();
+					// The cleanup takes only entries carrying this window's token. One written from
+					// another editor (VS Code beside VSCodium), or for another folder, stays.
+					const still = this._mcpListings.get(key)?.servers.find(s => s.id === server.id && s.definedIn);
+					if (still) {
+						refuse(vscode.l10n.t("{0} is still in {1}: Remove AI Browser Entries takes only the entries this window wrote. Use Delete… on it.", plainInLabel(still.title), plainInLabel(still.definedIn ?? '')));
+					}
+					return;
+				}
+				case 'reveal': {
+					const found = await findMcpDefinition(agent, server, cwd);
+					if (!found) { refuse(vscode.l10n.t("{0} is no longer in the file it was found in. Refresh the MCP tab.", title)); return; }
+					await revealMcpDefinition(found);
+					return;
+				}
+				case 'reconnect': case 'disable': case 'enable': {
+					const backend = this._registry.backend(agent);
+					if (!backend?.mcpControl) { refuse(vscode.l10n.t("{0} cannot do that from here.", agentNames[agent])); return; }
+					try {
+						const done = await backend.mcpControl(action, server.name, cwd, !held, tab.chat.id);
+						confirm(action === 'reconnect'
+							? done === 'relist' ? vscode.l10n.t("Asking {0} again for {1}.", agentNames[agent], title) : vscode.l10n.t("{0} reconnected.", title)
+							: action === 'disable' ? vscode.l10n.t("{0} is turned off for this project.", title) : vscode.l10n.t("{0} is turned on again.", title));
+					} finally {
+						await relist();
+					}
+					return;
+				}
+				case 'login': {
+					if (held) { heldBack(); return; }
+					if (!binary) { refuse(vscode.l10n.t("{0} is not installed.", agentNames[agent])); return; }
+					// `--`: a name is a name, never an option (`-h`, or `-c…` to Codex).
+					const terminal = vscode.window.createTerminal({
+						name: vscode.l10n.t("Sign in · {0}", title), cwd, shellPath: binary, shellArgs: ['mcp', 'login', '--', server.name],
+						env: { PATH: [path.dirname(binary), process.env.PATH].filter(Boolean).join(path.delimiter), CLAUDECODE: null, CLAUDE_CODE_ENTRYPOINT: null },
+						iconPath: new vscode.ThemeIcon('account'),
+					});
+					terminal.show();
+					// The listing changes once the sign-in is done; asked again when the terminal closes.
+					// The watch goes with the terminal, or with the view, whichever is first.
+					const closed = vscode.window.onDidCloseTerminal(t => {
+						if (t !== terminal) { return; }
+						closed.dispose();
+						this._mcpLoginWatches.delete(closed);
+						this._mcpListings.delete(key);
+					});
+					this._mcpLoginWatches.add(closed);
+					return;
+				}
+				case 'logout': {
+					if (held) { heldBack(); return; }
+					if (!binary) { refuse(vscode.l10n.t("{0} is not installed.", agentNames[agent])); return; }
+					await runMcpCli(binary, ['mcp', 'logout', '--', server.name], cwd);
+					confirm(vscode.l10n.t("Signed out of {0}.", title));
+					await relist();
+					return;
+				}
+				case 'remove': {
+					const found = await findMcpDefinition(agent, server, cwd);
+					if (!found) { refuse(vscode.l10n.t("{0} is no longer in the file it was found in. Refresh the MCP tab.", title)); return; }
+					// The user was asked about one file: an entry found elsewhere now is not the one they agreed to.
+					if (confirmedIn !== undefined && found.label !== confirmedIn) {
+						refuse(vscode.l10n.t("{0} is now found in {1}, not in the file you were asked about. Refresh the MCP tab.", title, plainInLabel(found.label)));
+						return;
+					}
+					if (found.agent === 'claude') {
+						if (!found.scope || !found.cwd || !binary) { refuse(vscode.l10n.t("{0} cannot remove that entry from here.", agentNames[agent])); return; }
+						if (held && found.scope !== 'user') { heldBack(); return; }
+						await runMcpCli(binary, ['mcp', 'remove', '-s', found.scope, '--', server.name], found.cwd);
+					} else {
+						await removeCodexServer(found, server.name);
+					}
+					const left = tab.mcpPins.filter(pin => pin.id !== server.id);
+					if (left.length !== tab.mcpPins.length) { tab.mcpPins = left; this._post(); }
+					// Hidden only while no file defines it (`_withoutRemoved`): a second entry elsewhere keeps it listed.
+					removed([server.id]);
+					await relist();
+					confirm(vscode.l10n.t("Removed {0} from {1}. An agent already running keeps it until it starts again.", title, plainInLabel(found.label)));
+					return;
+				}
+			}
+		} catch (err) {
+			refuse(vscode.l10n.t("{0}: {1}", title, plainInLabel(err instanceof Error ? err.message : String(err), 300)));
 		}
 	}
 
@@ -3973,7 +4156,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const server = agent ? this._mcpListings.get(this._mcpKey(agent, tab))?.servers.find(s => s.id === id) : undefined;
 		if (!agent || !server || server.builtIn || server.legacy) { refuse(vscode.l10n.t("That MCP server is not listed for this chat any more. Refresh the MCP tab.")); return; }
 		if (server.status === 'needsAuth' || server.status === 'failed' || server.status === 'disabled') {
-			refuse(vscode.l10n.t("{0} cannot be used now ({1}). Fix it in {2} first.", server.title, server.status === 'needsAuth' ? vscode.l10n.t("not signed in") : server.status, agentNames[agent]));
+			refuse(vscode.l10n.t("{0} cannot be used now ({1}). Fix it in {2} first.", plainInLabel(server.title), server.status === 'needsAuth' ? vscode.l10n.t("not signed in") : server.status, agentNames[agent]));
 			return;
 		}
 		if (tab.mcpPins.some(pin => pin.id === id && pin.agent === agent)) { return; }
@@ -9885,6 +10068,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	public dispose(): void {
 		if (this._disposed) { return; }
 		this._loginsWatch?.dispose();
+		for (const watch of this._mcpLoginWatches) { watch.dispose(); }
+		this._mcpLoginWatches.clear();
 		this._favoritesWatch?.dispose();
 		this._stateSurfaces.dispose();
 		if (this._tabs.length) { this._saveTabs(); }

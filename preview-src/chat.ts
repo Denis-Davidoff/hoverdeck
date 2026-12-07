@@ -18,7 +18,8 @@ import { selectionTree, treeHasMarkup, treeHtml, treeMarkdown } from './selectio
 import { historyPeriodRange, type HistoryPeriod } from './historyPeriod';
 import { messageFileDiff, messageFileLabel, messageFiles } from '../src/chat/messageFiles';
 import { messageContent, type MessageContent, type MessageContentKind } from '../src/chat/messageContent';
-import type { McpListing, McpPin, McpServerSummary, McpStatus } from '../src/chat/mcpServers';
+import type { McpListing, McpPin, McpServerAction, McpServerSummary, McpStatus } from '../src/chat/mcpServers';
+import { mcpConfirmedActions, mcpServerActions } from '../src/chat/mcpServers';
 import { fileGridNeighbor, type FileArrow } from './fileNavigation';
 import { composerLinks, composerListChecker, composerListEdit, composerListItem, type ComposerEdit } from './composerFormatting';
 import { codeBlock as mdCodeBlock, link as mdLink, placeholderNames, splitPlaceholders, toggleInline, toggleLines, wrapSelection, type TextEdit } from './markdownEdit';
@@ -1761,7 +1762,9 @@ function mcpPill(sv: McpServerSummary, agent: string | undefined, pins: readonly
 		`${sv.title}${sv.title !== sv.name ? ` (${sv.toolPrefix ? `${sv.name} · ${sv.toolPrefix}*` : sv.name})` : ''} — ${statusText}${sv.toolCount ? ` · ${sv.toolCount} tool${sv.toolCount === 1 ? '' : 's'}` : ''}${sv.host ? ` · ${sv.host}` : ''}`,
 		sv.error ?? '',
 		tools ? `Tools: ${tools}${sv.toolCount > 20 ? ', …' : ''}` : '',
+		sv.definedIn ? `Defined in ${sv.definedIn}` : '',
 		action,
+		'Right-click for more',
 	].filter(Boolean).join('\n');
 	pill.setAttribute('aria-label', `${sv.title}, ${statusText}${attached ? ', attached' : ''}`);
 	if (!sv.builtIn && !sv.legacy) { pill.setAttribute('aria-pressed', String(attached)); }
@@ -1774,7 +1777,110 @@ function mcpPill(sv: McpServerSummary, agent: string | undefined, pins: readonly
 		post({ type: 'pinMcp', tabId, id: sv.id, pinned: !attached });
 	});
 	if (!sv.builtIn && !sv.legacy && (attached || usable)) { gateButton(pill, 'pinMcp'); }
+	// The server's own menu: right-click, the context-menu key or Shift+F10.
+	const menuAt = (x: number, y: number, keys: boolean) => openMcpMenu(sv, agent, { attached, usable, tabId }, x, y, keys);
+	// The context-menu key can also send a `contextmenu` event after its keydown: that second
+	// opening is dropped, or the menu reopens at the pointer and the keyboard focus goes with it.
+	let keyedAt = 0;
+	pill.addEventListener('contextmenu', event => {
+		event.preventDefault();
+		event.stopPropagation();
+		if (Date.now() - keyedAt < 500) { return; }
+		menuAt(event.clientX, event.clientY, false);
+	});
+	pill.addEventListener('keydown', event => {
+		if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) { return; }
+		// Stopped as well as prevented: the webview hands every key on to the workbench.
+		event.preventDefault();
+		event.stopPropagation();
+		keyedAt = Date.now();
+		const r = pill.getBoundingClientRect();
+		menuAt(r.left, r.bottom, true);
+	});
 	return pill;
+}
+/**
+ * A server's menu in the MCP tab (asked for): attach or detach, Go to Definition, its tools, copy
+ * its name or error, where its service is managed, reconnect, sign in and out, turn it off and on
+ * for the project, and delete. Only what `mcpServerActions` opens to that server is listed, the
+ * host checks the same rule, and the three that change something outside this chat — Delete,
+ * Sign Out, Turn Off — are asked first, in the view (`confirmMcpAction`).
+ */
+function openMcpMenu(sv: McpServerSummary, agent: string | undefined, at: { attached: boolean; usable: boolean; tabId: string }, x: number, y: number, keys: boolean): void {
+	const actions = mcpServerActions(sv, agent);
+	const has = (action: McpServerAction) => actions.includes(action);
+	const agentName = agent ? state?.agents.find(a => a.id === agent)?.name ?? agent : 'The agent';
+	const act = (action: McpServerAction) => mcpConfirmedActions.includes(action)
+		? confirmMcpAction(sv, action, agentName, at.tabId)
+		: post({ type: 'mcpAction', tabId: at.tabId, id: sv.id, action });
+	const row = (action: McpServerAction, icon: string, label: string, description?: string): MenuItem[] =>
+		has(action) ? [{ icon, label, ...(description ? { description } : {}), command: 'mcpAction', run: () => act(action) }] : [];
+	const items = menuGroups([
+		{ heading: 'This chat', items: !sv.builtIn && !sv.legacy && (at.attached || at.usable) ? [{
+			icon: at.attached ? 'close' : 'add', label: at.attached ? 'Detach from This Chat' : 'Attach to This Chat', command: 'pinMcp',
+			run: () => post({ type: 'pinMcp', tabId: at.tabId, id: sv.id, pinned: !at.attached }),
+		}] : [] },
+		{ heading: 'Server', items: [
+			...row('reveal', 'go-to-file', 'Go to Definition', sv.definedIn),
+			...row('tools', 'tools', `Show Tools (${sv.toolCount})`),
+			{ icon: 'copy', label: 'Copy Name', description: sv.toolPrefix ? `${sv.name} · ${sv.toolPrefix}*` : sv.name, run: () => post({ type: 'copy', text: sv.toolPrefix ? `${sv.name} ${sv.toolPrefix}*` : sv.name }) },
+			...(sv.error ? [{ icon: 'warning', label: 'Copy Error', run: () => post({ type: 'copy', text: sv.error ?? '' }) }] : []),
+			...row('manage', 'link-external', sv.source === 'claudeai' ? 'Manage on claude.ai' : 'Manage in ChatGPT'),
+		] },
+		{ heading: 'Connection', items: [
+			...row('reconnect', 'debug-restart', agent === 'codex' ? 'Reload MCP Servers' : 'Reconnect', agent === 'codex' ? 'Codex connects every server again' : undefined),
+			...row('login', 'account', sv.status === 'needsAuth' ? 'Sign In…' : 'Sign In Again…', 'In a terminal'),
+			...row('logout', 'sign-out', 'Sign Out…'),
+			...row('enable', 'pass', 'Turn On for This Project'),
+			...row('disable', 'circle-slash', 'Turn Off for This Project…'),
+		] },
+		{ heading: 'Manage', items: [
+			...row('remove', 'trash', 'Delete…', sv.definedIn ? `From ${sv.definedIn}` : undefined),
+			...row('cleanup', 'trash', 'Remove AI Browser Entries…', 'From this project and your settings'),
+			...(sv.builtIn ? [{ icon: 'settings-gear', label: 'MCP Settings…', description: 'Which groups of tools HoverDeck offers', run: () => openFeatureSettings('mcp') }] : []),
+		] },
+	]);
+	if (!pointerAnchor.isConnected) { app.append(pointerAnchor); }
+	pointerAnchor.style.left = `${x}px`;
+	pointerAnchor.style.top = `${y}px`;
+	pointerAnchor.classList.remove('active');
+	openMenu(pointerAnchor, items, sv.title);
+	if (keys) { focusMenu(); }
+}
+/**
+ * Asks before an MCP action that reaches beyond this chat, in the view's own popover — never a
+ * modal, which would pause a browser tab beside the chat. Cancel is the default (Enter, Escape, a
+ * click elsewhere), as for compacting.
+ */
+function confirmMcpAction(sv: McpServerSummary, action: McpServerAction, agentName: string, tabId: string): void {
+	const [title, text, yesLabel] = action === 'remove'
+		? [`Delete ${sv.title}?`, `Its entry is taken out of ${sv.definedIn ?? 'the agent’s settings'}, so ${agentName} stops loading it here and in your terminal sessions.${sv.definedInProject ? ' That file belongs to the project and may be committed: whoever uses the project loses the server too.' : ''} An agent already running keeps it until it starts again.`, 'Delete']
+		: action === 'logout'
+		? [`Sign out of ${sv.title}?`, `${agentName} forgets its sign-in for this server, everywhere it runs. Sign in again from this menu.`, 'Sign Out']
+		: [`Turn off ${sv.title} for this project?`, `${agentName} stops loading it in this folder — in this chat and in your terminal sessions too. Turn it on again from this menu.`, 'Turn Off'];
+	const yes = button([el('span', { text: yesLabel })], { class: 'ghost danger-action' });
+	const no = button([el('span', { text: 'Cancel' })], { class: 'primary', title: 'Leave it as it is (Enter)' });
+	no.addEventListener('click', () => closePopups());
+	yes.addEventListener('click', () => {
+		closePopups();
+		// Delete names the file it was asked about; the host refuses if the entry is elsewhere now.
+		post({ type: 'mcpAction', tabId, id: sv.id, action, ...(action === 'remove' && sv.definedIn ? { definedIn: sv.definedIn } : {}) });
+	});
+	paramsPopup.replaceChildren(
+		el('div', { class: 'menu-heading', text: title }),
+		el('div', { class: 'run-question', text }),
+		el('div', { class: 'form-actions' }, yes, no));
+	paramsPopup.onkeydown = event => {
+		if (event.key === 'Enter' && !event.isComposing && document.activeElement === no) {
+			event.preventDefault();
+			closePopups();
+		}
+	};
+	pointerAnchor.classList.remove('active');
+	openAbove(paramsPopup, pointerAnchor, 'left');
+	// Opened from a menu row, whose closing moves the focus after this runs: Cancel takes it a tick later.
+	no.focus();
+	setTimeout(() => { if (paramsPopup.contains(no)) { no.focus(); } }, 0);
 }
 /** Hides the tab where listing is refused (Chrome, the website), then redraws it. */
 function syncComposerMcp(s: ChatViewState): void {
@@ -18500,7 +18606,7 @@ function createSoundSettings(): HTMLElement {
 	return content;
 }
 
-function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'favorites'): void {
+function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'favorites' | 'mcp'): void {
 	if (!state) { return; }
 	closePopups(featureSettingsPanel);
 	if (featureSettingsTimer) { clearTimeout(featureSettingsTimer); saveFeatureSettings(); }
@@ -18796,6 +18902,7 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 	if (initial === 'security' && !securityTab.hidden) { selectTab('security'); securityTab.focus(); }
 	if (initial === 'logins' && !loginsTab.hidden) { selectTab('logins'); loginsTab.focus(); }
 	if (initial === 'favorites' && !favoritesTab.hidden) { selectTab('favorites'); favoritesTab.focus(); }
+	if (initial === 'mcp' && !mcpTab.hidden) { selectTab('mcp'); mcpTab.focus(); }
 }
 /** Every choice in the AI features and Video recording tabs saves itself: selects at once, typed text after a pause. */
 let featureSettingsTimer: ReturnType<typeof setTimeout> | undefined;

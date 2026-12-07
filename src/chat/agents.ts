@@ -113,6 +113,13 @@ export interface AgentBackend extends vscode.Disposable {
 	 */
 	mcpServers?(cwd: string, ownSettings: boolean, chatId?: string): Promise<McpServerSummary[]>;
 	/**
+	 * One of the MCP tab menu's actions that goes through the CLI's own channel: `reconnect`
+	 * (Claude Code's `mcp_reconnect` on the live process of `chatId`; Codex reloads every server),
+	 * `disable` / `enable` (Claude Code's `mcp_toggle`, kept for the project in `~/.claude.json`).
+	 * Answers `relist` when there was nothing live to act on and a fresh listing does the same.
+	 */
+	mcpControl?(action: 'reconnect' | 'disable' | 'enable', name: string, cwd: string, ownSettings: boolean, chatId?: string): Promise<'done' | 'relist'>;
+	/**
 	 * The plan's limits, read whole. `liveOnly`: only from a process already
 	 * running, never one started for it — the chat's own checks after a turn.
 	 * Every read that succeeds is also reported to the registry's

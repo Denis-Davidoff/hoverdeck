@@ -27,9 +27,9 @@ export async function checkMcpTab(frame: HTMLIFrameElement, initial: ChatViewSta
 		tabId: base.activeTab, agent: 'claude', at: Date.now(), servers: [
 			{ id: 'claude.ai Slack', name: 'claude.ai Slack', title: 'Slack', source: 'claudeai', status: 'connected', tools: [{ name: 'slack_search_public', readOnly: true }], toolCount: 19 },
 			{ id: 'claude.ai Linear', name: 'claude.ai Linear', title: 'Linear', source: 'claudeai', status: 'needsAuth', tools: [], toolCount: 0 },
-			{ id: 'github', name: 'github', title: 'github', source: 'user', status: 'connected', tools: [], toolCount: 3, host: 'api.githubcopilot.com' },
+			{ id: 'github', name: 'github', title: 'github', source: 'user', status: 'connected', tools: [{ name: 'list_prs' }], toolCount: 3, host: 'api.githubcopilot.com', definedIn: '~/.claude.json (your settings)' },
 			{ id: 'hoverdeck', name: 'hoverdeck', title: 'HoverDeck', source: 'dynamic', status: 'connected', tools: [], toolCount: 60, builtIn: true },
-			{ id: 'ai-browser', name: 'ai-browser', title: 'ai-browser', source: 'project', status: 'failed', tools: [], toolCount: 0, legacy: true },
+			{ id: 'ai-browser', name: 'ai-browser', title: 'ai-browser', source: 'project', status: 'failed', tools: [], toolCount: 0, legacy: true, definedIn: '.mcp.json', definedInProject: true },
 		],
 	};
 	win.postMessage({ type: 'mcpServers', listing }, location.origin);
@@ -43,6 +43,50 @@ export async function checkMcpTab(frame: HTMLIFrameElement, initial: ChatViewSta
 	check(!panel.querySelector('.mcp-row') && pill('Slack') && !pill('Slack').classList.contains('inert'), 'Slack is not a clickable badge');
 	check(pill('Linear').classList.contains('inert') === false && pill('Linear').dataset.tip?.includes('claude.ai'), 'a sign-in badge does not lead to its sign-in');
 	check(pill('HoverDeck').classList.contains('inert') && pill('ai-browser').classList.contains('inert'), 'the built-in or a leftover badge is clickable');
+	// The server's own menu: right-click lists what that server allows; Delete asks first.
+	const W = win as Window & typeof globalThis;
+	const menuItems = () => [...doc.querySelectorAll<HTMLButtonElement>('.menu.open .menu-item')];
+	const menuRows = () => menuItems().map(b => b.querySelector('.menu-label')?.textContent ?? '');
+	const row = (label: string) => menuItems().find(b => b.querySelector('.menu-label')?.textContent === label)!;
+	const rightClick = (target: HTMLElement) => { const r = target.getBoundingClientRect(); target.dispatchEvent(new W.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.bottom })); };
+	const escape = () => doc.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+	rightClick(pill('github'));
+	await wait();
+	for (const label of ['Attach to This Chat', 'Go to Definition', 'Show Tools (3)', 'Copy Name', 'Reconnect', 'Sign In Again…', 'Sign Out…', 'Turn Off for This Project…', 'Delete…']) {
+		check(menuRows().includes(label), `the menu lacks "${label}": ${menuRows().join(' | ')}`);
+	}
+	const beforeReveal = received.length;
+	row('Go to Definition').click();
+	await wait();
+	const reveal = received.slice(beforeReveal).find(m => m.type === 'mcpAction');
+	check(reveal && reveal.type === 'mcpAction' && reveal.action === 'reveal' && reveal.id === 'github', 'Go to Definition did not post reveal');
+	rightClick(pill('github'));
+	await wait();
+	const beforeDelete = received.length;
+	row('Delete…').click();
+	await wait();
+	check(!received.slice(beforeDelete).some(m => m.type === 'mcpAction'), 'Delete ran without asking');
+	const popover = doc.querySelector<HTMLElement>('.params-popup.open');
+	check(popover?.textContent?.includes('Delete github?') && popover.querySelector('button.primary')?.textContent === 'Cancel', 'Delete did not ask, with Cancel as the default');
+	[...popover!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Delete')!.click();
+	await wait();
+	const removed = received.slice(beforeDelete).find(m => m.type === 'mcpAction');
+	check(removed && removed.type === 'mcpAction' && removed.action === 'remove', 'confirming Delete did not post remove');
+	// The built-in server: no Delete, only its settings; a claude.ai connector: managed on claude.ai, never deleted.
+	rightClick(pill('HoverDeck'));
+	await wait();
+	check(menuRows().includes('MCP Settings…') && !menuRows().includes('Delete…'), `the built-in server's menu: ${menuRows().join(' | ')}`);
+	escape();
+	rightClick(pill('Slack'));
+	await wait();
+	check(menuRows().includes('Manage on claude.ai') && !menuRows().includes('Delete…') && !menuRows().includes('Go to Definition'), `a connector's menu: ${menuRows().join(' | ')}`);
+	escape();
+	// A leftover written from another editor carries that editor's token, so the cleanup misses it: Delete is offered too.
+	rightClick(pill('ai-browser'));
+	await wait();
+	check(['Go to Definition', 'Delete…', 'Remove AI Browser Entries…'].every(l => menuRows().includes(l)) && !menuRows().includes('Attach to This Chat'), `a leftover's menu: ${menuRows().join(' | ')}`);
+	escape();
+	await wait();
 	const signed = received.length;
 	pill('HoverDeck').click();
 	pill('ai-browser').click();
