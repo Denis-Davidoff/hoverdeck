@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.2
+
+Right-click a server in the MCP tab for Go to Definition, Show Tools, Reconnect, Sign In / Sign Out, Turn Off for This Project and Delete; actions that change anything ask first. An ai-browser entry left by AI Browser can be deleted from its menu.
+
 ## 1.1.1
 
 A new MCP tab (Alt+M) lists the agent's own MCP servers and connectors; click a badge to attach one to the chat. The composer tabs can be reordered by dragging (all but Chat).
