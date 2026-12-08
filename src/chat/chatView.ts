@@ -54,6 +54,7 @@ import * as path from 'path';
 import * as cp from 'child_process';
 import * as vscode from 'vscode';
 import { AgentRegistry, agentNames, isAgentId, type BrowserServer } from './agents';
+import { mcpCalls, mcpLogSignature, newestCalls } from './mcpCallLog';
 import { mcpManageUrl, mcpPinContext, mcpPinOf, mcpServerActionNames, mcpServerActions, mcpToolsText, sortMcpServers, withOwnMcpServer, type McpListing, type McpServerAction, type McpServerSummary } from './mcpServers';
 import { findMcpDefinition, removeCodexServer, revealMcpDefinition, runMcpCli, type McpDefinitionCache } from './mcpConfigFiles';
 import { sweepBrowserConfigs, writeTerminalBrowserConfig } from './claudeAgent';
@@ -2002,6 +2003,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			case 'listMcp':
 				if (typeof message.tabId === 'string') { await this._listMcp(message.tabId, message.refresh === true); }
 				return;
+			case 'listMcpLog':
+				if (typeof message.tabId === 'string') { this._listMcpLog(message.tabId, message.all === true, typeof message.known === 'string' && message.known.length <= 64 ? message.known : undefined); }
+				return;
 			case 'pinMcp':
 				if (typeof message.tabId === 'string' && typeof message.id === 'string') { this._pinMcp(message.tabId, message.id, message.pinned === true); }
 				return;
@@ -3927,6 +3931,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
 	private _mcpKey(agent: AgentId, tab: ChatTab): string {
 		return [agent, tab.cwd, tab.chat.id].join('\0');
+	}
+
+	/**
+	 * The MCP tab's call log: read from the conversations' own tool rows (`mcpCallLog.ts`), the whole
+	 * chat the tab holds rather than the window the view was sent, so the last 100 calls are there
+	 * however far back they go. Nothing is stored for it; answered straight to a ready view.
+	 */
+	private _listMcpLog(tabId: string, all: boolean, known?: string): void {
+		const asked = this._tabs.find(t => t.id === tabId);
+		if (!asked) { return; }
+		const tabs = all ? this._tabs : [asked];
+		const { calls, total } = newestCalls(tabs.map(t => mcpCalls(t.chat.entries, { tabId: t.id, chatId: t.chat.id, ...(t.title ? { chatTitle: t.title } : {}) })));
+		const signature = mcpLogSignature(calls, total);
+		const head = { tabId, chatId: asked.chat.id, scope: all ? 'all' as const : 'chat' as const, total, at: Date.now(), signature };
+		// The view already shows exactly this: a few bytes instead of the calls again (the "All chats" poll).
+		this._postTerminal({ type: 'mcpLog', log: signature === known ? { ...head, calls: [], unchanged: true } : { ...head, calls } });
 	}
 
 	/**

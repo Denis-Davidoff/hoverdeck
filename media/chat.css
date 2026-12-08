@@ -9864,6 +9864,59 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 .composer-mcp .mcp-filter .mcp-refresh:hover { background: var(--ctl-hover-bg); color: var(--fg); }
 .composer-mcp .mcp-filter .mcp-refresh .codicon { font-size: 14px; }
 .composer-mcp .cl-head.mcp-group-head { position: static; background: none; }
+/* Servers and Log are one tab: the panel keeps one height whichever is in view, rather than growing
+   and shrinking with what each lists. Its cap, not its content; the drag handle's height (inline)
+   still wins, and on a phone the share of the visible height below. */
+.composer-list.composer-mcp { height: 33vh; }
+@media (pointer: coarse) { .composer-list.composer-mcp { height: calc(var(--chat-vh, 100dvh) * .4); } }
+/* Servers and Log: two plain tabs left of the filter, no wrapper; the one in view is tinted, each
+   with its count. The This chat | All chats scope in the log's head keeps the segmented look
+   (`.mcp-scope`, its thumb moved by `.second`). Built once, updated in place. */
+.composer-mcp .mcp-top { display: flex; align-items: center; gap: 8px; }
+.composer-mcp .mcp-top > .mcp-filter { flex: 1 1 auto; min-width: 0; }
+.composer-mcp .mcp-views { position: relative; flex: none; display: inline-grid; grid-template-columns: 1fr 1fr; height: 26px; padding: 2px; box-sizing: border-box; border-radius: 8px; background: color-mix(in srgb, var(--vscode-foreground) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--vscode-foreground) 8%, transparent); }
+.composer-mcp .mcp-views-thumb { position: absolute; top: 2px; bottom: 2px; left: 2px; width: calc(50% - 2px); border-radius: 6px; background: var(--vscode-input-background, var(--surface)); box-shadow: 0 1px 2px rgba(0, 0, 0, .25), inset 0 0 0 1px color-mix(in srgb, var(--vscode-foreground) 12%, transparent); transition: transform .22s cubic-bezier(.2, .8, .2, 1); pointer-events: none; }
+.composer-mcp .mcp-views.second .mcp-views-thumb { transform: translateX(100%); }
+.composer-mcp .mcp-view-seg { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 0; padding: 0 9px; border: 0; border-radius: 6px; background: none; color: var(--fg-3); font: inherit; font-size: 12px; cursor: pointer; transition: color .15s; }
+.composer-mcp .mcp-view-seg:hover { color: var(--fg); }
+.composer-mcp .mcp-view-seg.on { color: var(--vscode-foreground); font-weight: 500; }
+.composer-mcp .mcp-view-seg:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.composer-mcp .mcp-view-seg .codicon { font-size: 13px; }
+.composer-mcp .mcp-view-seg.on .codicon { color: var(--accent); }
+.composer-mcp .mcp-view-count { min-width: 14px; padding: 0 4px; border-radius: 999px; background: color-mix(in srgb, var(--vscode-foreground) 10%, transparent); color: var(--fg-2); font-size: 10px; font-weight: 500; line-height: 15px; text-align: center; font-variant-numeric: tabular-nums; }
+.composer-mcp .mcp-view-seg.on .mcp-view-count { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--vscode-foreground); }
+.composer-mcp .mcp-top > .mcp-view-seg { flex: none; height: 26px; padding: 0 8px; transition: color .15s, background-color .15s; }
+.composer-mcp .mcp-top > .mcp-view-seg:hover { background: var(--ctl-hover-bg); }
+.composer-mcp .mcp-top > .mcp-view-seg.on { background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent); }
+.composer-mcp .mcp-top > .mcp-view-seg + .mcp-view-seg { margin-left: -6px; }
+/* The log's scope switch: the same control, smaller, in the head. */
+.composer-mcp .mcp-scope { height: 22px; border-radius: 7px; }
+.composer-mcp .mcp-scope .mcp-views-thumb { border-radius: 5px; }
+.composer-mcp .mcp-scope .mcp-view-seg { padding: 0 8px; font-size: 11px; font-weight: normal; text-transform: none; letter-spacing: normal; }
+.composer-mcp .mcp-scope .mcp-view-seg.on { font-weight: 500; }
+/* A call of this chat still running: a blue dot on the Log half. */
+.composer-mcp .mcp-view-seg.busy::after { content: ''; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--vscode-charts-blue); animation: mcp-view-busy 1.2s ease-in-out infinite; }
+@keyframes mcp-view-busy { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .composer-mcp .mcp-views-thumb { transition: none; } .composer-mcp .mcp-view-seg.busy::after { animation: none; } }
+/* A narrow composer keeps the icons and counts and drops the words. */
+@media (max-width: 360px) { .composer-mcp .mcp-top > .mcp-view-seg .mcp-view-label { display: none; } .composer-mcp .mcp-top > .mcp-view-seg { padding: 0 7px; } }
+/* The log: one row per call, opened to show its arguments and result. */
+.composer-mcp .mcp-call .cl-title { font-weight: normal; }
+.composer-mcp .mcp-call .cl-chevron-slot { display: inline-flex; flex: none; color: var(--fg-3); }
+.composer-mcp .mcp-call-tool { font-weight: 500; font-family: var(--vscode-editor-font-family); font-size: .95em; }
+.composer-mcp .mcp-call-args { color: var(--fg-3); }
+.composer-mcp .mcp-call-server { color: var(--fg-2); }
+.composer-mcp .cl-icon.mcp-call-done { color: var(--vscode-charts-green); }
+.composer-mcp .cl-icon.mcp-call-failed { color: var(--vscode-charts-red); background: color-mix(in srgb, var(--vscode-charts-red) 12%, transparent); }
+.composer-mcp .cl-icon.mcp-call-stopped { color: var(--vscode-charts-orange); }
+.composer-mcp .cl-icon.mcp-call-running { color: var(--vscode-charts-blue); }
+.composer-mcp .mcp-call-item.open > .cl-row { background: color-mix(in srgb, var(--vscode-foreground) 5%, transparent); }
+.composer-mcp .mcp-call-detail { display: flex; flex-direction: column; gap: 6px; margin: 2px 8px 8px 42px; min-width: 0; }
+.composer-mcp .mcp-call-label { font-size: 11px; color: var(--fg-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
+.composer-mcp .mcp-call-body { margin: 0; max-height: 220px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--surface) 80%, #000); font-family: var(--vscode-editor-font-family); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.composer-mcp .mcp-call-none { font-size: 11.5px; color: var(--fg-3); }
+.composer-mcp .mcp-call-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.composer-mcp .mcp-log-more { padding: 6px 10px; font-size: 11px; color: var(--fg-3); }
 .composer-mcp .mcp-pills { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 4px 6px; }
 .composer-mcp .mcp-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 24px; padding: 0 9px 0 7px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 14%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--vscode-foreground) 4%, transparent); color: var(--vscode-foreground); font: inherit; font-size: 12px; cursor: pointer; box-sizing: border-box; transition: background .12s, border-color .12s, color .12s; }
 .composer-mcp .mcp-pill:hover { background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent); border-color: color-mix(in srgb, var(--vscode-foreground) 24%, transparent); }

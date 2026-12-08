@@ -1217,6 +1217,8 @@ export type HostToView =
 	| { readonly type: 'fileIcons'; readonly table?: import('./fileIconTable').FileIconTable }
 	/** The MCP tab's answer for one conversation tab: the servers its agent's CLI loaded, or why there are none. */
 	| { readonly type: 'mcpServers'; readonly listing: import('./mcpServers').McpListing }
+	/** The MCP tab's call log, the answer to `listMcpLog` (`mcpCallLog.ts`). */
+	| { readonly type: 'mcpLog'; readonly log: import('./mcpCallLog').McpCallLog }
 	| { readonly type: 'gitIndexResult'; readonly folder: string; readonly error?: string }
 	| { readonly type: 'gitBranchNameResult'; readonly id: number; readonly name?: string; readonly error?: string }
 	| { readonly type: 'gitBranchResult'; readonly folder: string; readonly action: 'switch' | 'create' | 'delete'; readonly error?: string }
@@ -1483,6 +1485,8 @@ export type ViewToHost =
 	| { readonly type: 'listCommands'; readonly agent: AgentId }
 	/** The MCP tab asks for the servers of the tab's agent; `refresh` asks the CLI again past the host's copy. */
 	| { readonly type: 'listMcp'; readonly tabId: string; readonly refresh?: boolean }
+	/** The MCP tab's log: the latest MCP calls of the tab's conversation, or of every open one (`all`); `known` is the signature the view holds. */
+	| { readonly type: 'listMcpLog'; readonly tabId: string; readonly all?: boolean; readonly known?: string }
 	/** Attaches (or detaches) one listed server to the conversation tab; `id` is `McpServerSummary.id`. */
 	| { readonly type: 'pinMcp'; readonly tabId: string; readonly id: string; readonly pinned: boolean }
 	/** One of the MCP tab menu's actions on a listed server (`mcpServerActions`); the host checks it is open to that server. */

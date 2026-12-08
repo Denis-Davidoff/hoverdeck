@@ -32,6 +32,11 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.1.4 — 2026-12-08
+
+- **MCP call log** — the MCP tab has a Log beside Servers: the latest 100 MCP calls of this chat or of every open chat, each opening to its arguments and result, with Copy, Open in editor and Show in chat.
+- **Version on the empty chat** — the installed version is shown beside the product name.
+
 ## 1.1.2 — 2026-12-07
 
 - **MCP server menu** — right-click a server in the MCP tab: Go to Definition, Show Tools, Reconnect, Sign In / Sign Out, Turn Off for This Project, Delete; actions that change anything ask first.

@@ -7327,6 +7327,52 @@ reads the CLIs' answers and writes what the agent is told; the host is `_listMcp
 - Verified: the leaf under `npm test`; the compiled backends against the real CLIs (Claude 31
   servers, Codex GitHub and Figma apps); the tab, Attach, the chip and × in headless Chrome
   (`preview-src/mcpTabSmoke.ts` in the bootstrap smoke). **Not run inside VS Code yet.**
+- **The Log** (asked for): **Servers** and **Log**, two plain tab buttons left of the filter with no
+  wrapper around them (`mcpViews`, asked for: simpler than the segmented switch first built; the
+  one in view is tinted, each with its count — servers listed, calls
+  read — and a pulsing blue dot on Log while an MCP call of this chat runs; built once and updated
+  in place by `syncMcpViewButton` on every render; below 360 px only icons and counts) switches
+  the tab to the latest 100
+  MCP calls, newest first — tool, server, a one-line summary of the arguments, time and duration, a
+  status icon; a row opens to the arguments and the result (pretty JSON), with Copy arguments, Copy
+  result, Open in editor (a plain-text tab, `openText`) and Show in chat (loads earlier turns or
+  selects the other chat first, `pendingMcpReveal`). A small segmented switch in the head (a sliding thumb),
+  **This chat | All chats** (`mcpScope`), picks between this chat and every chat open in the
+  surface. Both controls are re-appended on a rebuild, so a focused button is focused again. Decisions:
+  - **Servers and Log are one tab, so the panel keeps one height** (asked for): `.composer-list.composer-mcp`
+    is its cap, `33vh` (`40%` of the visible height on a phone), not the height of what each view lists.
+    The drag handle above the composer applies to it too — `applyOverviewHeight` lists `composerMcpPanel`,
+    which it had left out, so dragging on the MCP tab moved nothing.
+  - **No store of its own.** The host reads the conversations' own tool rows (`tool: 'mcp'`, named
+    `server · tool` by every agent's reader) with the leaf [src/chat/mcpCallLog.ts](src/chat/mcpCallLog.ts)
+    (under test). Those rows already hold arguments, result, status and times and are saved with
+    the chat (bodies cut at 4 000 for the history), so the log survives a reload; a separate
+    persisted log would be a second copy of arguments that can hold typed text or cookie values.
+    Calls from a CLI in a terminal tab or outside the chat are not in it — they have no row.
+  - **The host reads the whole chat** (`_listMcpLog`, `tab.chat.entries`), not the window the view
+    was sent, so the last 100 are there however far back. Text is cut at 4 000 UTF-16 units per
+    field, never inside a surrogate pair (`cut` says so), which bounds an answer to 800 000;
+    images and files are counted, never sent.
+  - **Asked, not pushed**: `listMcpLog` (editor-only in `commands.ts`) when the log opens, again
+    when an MCP row of the chat in front starts or ends (`mcpLogKey`, at most every 400 ms), and on
+    refresh; the answer goes straight to a ready view (`_postTerminal`). **"All open chats" is read
+    again every 3 s while shown** (`syncMcpLogPoll`): another tab's calls never reach this view's
+    state, and its status stays `working` for a whole turn, so nothing else would ask. **A poll that
+    finds nothing new costs a few bytes**: the view sends the `signature` it holds as `known`
+    (`mcpLogSignature`, FNV-1a over each call's identity, status, end and text lengths), and the host
+    answers `unchanged` with no calls; an `unchanged` the view cannot match asks again for the calls.
+  - **A log belongs to a tab *and* the chat it held** (`McpCallLog.chatId`, `currentMcpLog`): a chat
+    opened into the tab from the history otherwise showed the previous chat's calls until the answer came.
+  - **Rebuilt only when its rows change (#365)**, held while a press or a text selection is in the
+    list (`mcpLogSelecting`, released on `selectionchange`, `pointerup` and `releaseListPresses`),
+    and the focused row or button is found again by `data-call` and `data-role`. **A call opens and
+    closes in place** (`paint` in `mcpCallNode`), so the open set is not part of the list's shape:
+    rebuilding for it threw the keyboard focus to the body. A running call's time ticks with
+    `tickBashElapsed`, which reads both lists.
+  - **Show in chat** for a call of another chat selects its tab only if that tab still holds the
+    chat (`tabs[].chatId`); the pending reveal names the tab and is dropped if the tab is given
+    another chat or after 15 s, or it would scroll some later chat by surprise.
+  - Not run inside VS Code yet; checked in headless Chrome (`mcpTabSmoke.ts`).
 - **Not built**: connectors of HoverDeck's own (remote MCP servers with OAuth 2.1, proxied through
   our server so every agent — Gemini, OpenCode, Pi, OpenRouter included — gets them, tokens kept in
   SecretStorage); servers from VS Code's own `mcp.json` (`vscode.lm.tools`, unmeasured outside

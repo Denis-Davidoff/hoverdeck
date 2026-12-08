@@ -20,6 +20,7 @@ import { messageFileDiff, messageFileLabel, messageFiles } from '../src/chat/mes
 import { messageContent, type MessageContent, type MessageContentKind } from '../src/chat/messageContent';
 import type { McpListing, McpPin, McpServerAction, McpServerSummary, McpStatus } from '../src/chat/mcpServers';
 import { mcpConfirmedActions, mcpServerActions } from '../src/chat/mcpServers';
+import type { McpCallLog, McpCallRecord } from '../src/chat/mcpCallLog';
 import { fileGridNeighbor, type FileArrow } from './fileNavigation';
 import { composerLinks, composerListChecker, composerListEdit, composerListItem, type ComposerEdit } from './composerFormatting';
 import { codeBlock as mdCodeBlock, link as mdLink, placeholderNames, splitPlaceholders, toggleInline, toggleLines, wrapSelection, type TextEdit } from './markdownEdit';
@@ -1064,7 +1065,7 @@ composer.addEventListener('transitionend', event => {
 });
 function applyOverviewHeight(): void {
 	stopComposerHeightAnimation();
-	for (const list of [composerOverview, composerHistoryPanel, composerBashPanel, composerGithubPanel, filesPanel, composerTerminalPanel, skillBar]) {
+	for (const list of [composerOverview, composerHistoryPanel, composerBashPanel, composerGithubPanel, filesPanel, composerTerminalPanel, composerMcpPanel, skillBar]) {
 		if (overviewHeight === undefined) { list.style.removeProperty('height'); list.style.removeProperty('max-height'); continue; }
 		list.style.height = `${Math.min(overviewMax(), Math.max(overviewMin, overviewHeight))}px`;
 		list.style.maxHeight = 'none';
@@ -1623,11 +1624,82 @@ let mcpListing: McpListing | undefined;
 /** The conversation tab a question is out for. */
 let mcpAsked: string | undefined;
 let composerMcpShape = '';
+/**
+ * The MCP tab's log (asked for): the latest MCP calls of this chat, or of every chat open here, with
+ * their arguments and results. The host reads them from the conversations' own tool rows
+ * (`mcpCallLog.ts`), so nothing is stored for it: the rows are saved with the chat, and the log comes
+ * back after a reload with them. Asked again when an MCP row of the chat in front starts or ends
+ * (at most every 400 ms), and by the refresh button; rebuilt only when what it shows changes (#365).
+ */
+let mcpView: 'servers' | 'log' = 'servers';
+let mcpLog: McpCallLog | undefined;
+let mcpLogScope: 'chat' | 'all' = 'chat';
+/** What the last question reflected: the chat in front's MCP rows, and the tabs for "all". */
+let mcpLogAskedFor = '';
+let mcpLogAskedAt = 0;
+let mcpLogTimer: ReturnType<typeof setTimeout> | undefined;
+/** Calls opened to show their arguments and result, by `chatId:id`. */
+const mcpLogOpen = new Set<string>();
+let mcpLogPressed = false;
+let mcpLogStale = false;
+/** A "Show in chat" waiting for its chat to be in front or loaded; dropped if the tab holds another chat by then, or after 15 s. */
+let pendingMcpReveal: { tabId: string; chatId: string; id: string; until: number } | undefined;
+/** While the log shows every open chat it is read again every few seconds: another tab's calls do not reach this view's state. */
+let mcpLogPoll: ReturnType<typeof setInterval> | undefined;
+/** Servers | Log: a segmented switch beside the filter, each half with its count; a thumb slides under the one in view. */
+function mcpViewSegment(view: 'servers' | 'log', iconName: string, label: string, tip: string): { readonly node: HTMLButtonElement; readonly count: HTMLElement } {
+	const count = el('span', { class: 'mcp-view-count' });
+	const node = button([icon(iconName), el('span', { class: 'mcp-view-label', text: label }), count], { class: 'mcp-view-seg' });
+	node.dataset.view = view;
+	node.dataset.tip = tip;
+	node.setAttribute('aria-label', label);
+	node.addEventListener('mousedown', event => event.preventDefault());
+	node.addEventListener('click', () => setMcpView(view));
+	return { node, count };
+}
+const mcpViewServers = mcpViewSegment('servers', 'plug', 'Servers', 'The MCP servers this chat’s agent has');
+const mcpViewLog = mcpViewSegment('log', 'history', 'Log', 'The latest MCP calls, with their arguments and results');
+/** The two halves, the switch's own nodes: placed straight in the filter row, no wrapper around them. */
+const mcpViews = [mcpViewServers.node, mcpViewLog.node] as const;
+/** This chat | All chats: the log's scope, the same kind of switch, smaller, at the right of its head. */
+function mcpScopeSegment(scope: 'chat' | 'all', label: string, tip: string): HTMLButtonElement {
+	const node = button([el('span', { class: 'mcp-view-label', text: label })], { class: 'mcp-view-seg' });
+	node.dataset.tip = tip;
+	node.addEventListener('mousedown', event => event.preventDefault());
+	node.addEventListener('click', () => setMcpLogScope(scope));
+	return node;
+}
+const mcpScopeChat = mcpScopeSegment('chat', 'This chat', 'Only the calls of the chat in front');
+const mcpScopeAll = mcpScopeSegment('all', 'All chats', 'The calls of every chat open here, read again every few seconds');
+const mcpScope = el('div', { class: 'mcp-views mcp-scope' }, el('span', { class: 'mcp-views-thumb' }), mcpScopeChat, mcpScopeAll);
+mcpScope.setAttribute('role', 'group');
+mcpScope.setAttribute('aria-label', 'Which calls');
+function setMcpLogScope(scope: 'chat' | 'all'): void {
+	if (mcpLogScope === scope) { return; }
+	mcpLogScope = scope;
+	mcpLog = undefined;
+	composerMcpShape = '';
+	if (state) { requestMcpLog(state, true); renderComposerMcp(); }
+	syncMcpLogPoll();
+}
+function setMcpView(view: 'servers' | 'log'): void {
+	if (mcpView === view) { return; }
+	mcpView = view;
+	syncMcpLogPoll();
+	mcpFilter.input.value = '';
+	composerMcpShape = '';
+	mcpLogAskedFor = '';
+	renderComposerMcp();
+}
 const mcpFilter = searchField('Filter servers', 'Filter MCP servers', () => renderComposerMcp());
 // The refresh button sits at the end of the filter field, built once and updated in place (#365).
 const mcpRefresh = button([icon('refresh')], { class: 'ghost mcp-refresh' });
 mcpRefresh.addEventListener('mousedown', event => event.preventDefault());
-mcpRefresh.addEventListener('click', () => { if (state && mcpAsked !== state.activeTab) { requestMcp(true); } });
+mcpRefresh.addEventListener('click', () => {
+	if (!state) { return; }
+	if (mcpView === 'log') { requestMcpLog(state, true); return; }
+	if (mcpAsked !== state.activeTab) { requestMcp(true); }
+});
 mcpFilter.field.append(mcpRefresh);
 mcpFilter.field.classList.add('mcp-filter');
 const mcpBadge = el('span', { class: 'composer-tab-count mcp' });
@@ -1693,17 +1765,22 @@ function renderComposerMcp(): void {
 	const s = state;
 	if (!s) { return; }
 	renderMcpBadge(s);
+	revealPendingMcpCall(s);
 	if (composerTab !== 'mcp') { return; }
+	// The switch's counts and dot change without the list: kept in step on every render, in place.
+	syncMcpViewButton();
+	if (mcpView === 'log') { renderMcpLog(s); return; }
 	// Another chat in front, or this one's agent changed before its first message: ask again.
 	if (mcpListing && (mcpListing.tabId !== s.activeTab || (mcpListing.agent && mcpToldAgent(s) && mcpListing.agent !== mcpToldAgent(s)))) { mcpListing = undefined; }
 	if (!mcpListing && mcpAsked !== s.activeTab) { requestMcp(); return; }
 	const pins = s.mcpPins ?? [];
 	const query = mcpFilter.input.value.trim().toLowerCase();
 	const pending = mcpAsked === s.activeTab;
-	const shape = JSON.stringify([s.activeTab, pending, mcpListing ?? null, pins.map(p => [p.id, p.agent]), query]);
+	const shape = JSON.stringify(['servers', s.activeTab, pending, mcpListing ?? null, pins.map(p => [p.id, p.agent]), query]);
 	if (shape === composerMcpShape) { return; }
 	composerMcpShape = shape;
 	const focused = document.activeElement === mcpFilter.input;
+	const segmentFocused = document.activeElement instanceof HTMLElement && (mcpViews as readonly HTMLElement[]).includes(document.activeElement) ? document.activeElement : undefined;
 	mcpRefresh.replaceChildren(pending ? codiconSpinner() : icon('refresh'));
 	mcpRefresh.title = pending ? 'Asking the agent…' : 'Ask the agent again';
 	mcpRefresh.setAttribute('aria-label', mcpRefresh.title);
@@ -1712,8 +1789,10 @@ function renderComposerMcp(): void {
 	mcpFilter.input.placeholder = agentName ? `Filter ${agentName}’s MCP servers` : 'Filter MCP servers';
 	mcpFilter.input.setAttribute('aria-label', mcpFilter.input.placeholder);
 	mcpFilter.field.title = 'The MCP servers (connectors) this chat’s agent has. Click one to attach it: it is named to the agent with every message of this chat. The agent already has all of them.';
-	const top = el('div', { class: 'mcp-top' }, mcpFilter.field);
+	syncMcpViewButton();
+	const top = el('div', { class: 'mcp-top' }, ...mcpViews, mcpFilter.field);
 	composerMcpList.replaceChildren(top);
+	segmentFocused?.focus();
 	if (!mcpListing) {
 		composerMcpList.append(el('div', { class: 'cl-empty' }, codiconSpinner('cl-empty-icon'), el('span', { text: 'Asking the agent for its MCP servers…' })));
 		return;
@@ -1733,6 +1812,215 @@ function renderComposerMcp(): void {
 		composerMcpList.append(head, el('div', { class: 'mcp-pills' }, ...pills.map(sv => mcpPill(sv, agent, pins, s.activeTab))));
 	}
 	if (focused) { mcpFilter.input.focus(); }
+	else if (segmentFocused) { segmentFocused.focus(); }
+}
+composerMcpList.addEventListener('pointerdown', () => { if (mcpView === 'log') { mcpLogPressed = true; } });
+window.addEventListener('pointerup', () => { if (!mcpLogPressed) { return; } mcpLogPressed = false; if (mcpLogStale) { setTimeout(() => { if (mcpLogStale && !mcpLogSelecting()) { mcpLogStale = false; renderComposerMcp(); } }, 0); } }, true);
+window.addEventListener('pointercancel', () => { if (mcpLogPressed) { mcpLogPressed = false; if (mcpLogStale) { mcpLogStale = false; renderComposerMcp(); } } }, true);
+/** A selection in an opened call's arguments or result holds the rebuild until it is let go, as a press does. */
+function mcpLogSelecting(): boolean {
+	const selection = document.getSelection();
+	return Boolean(selection && !selection.isCollapsed && selection.anchorNode && composerMcpList.contains(selection.anchorNode));
+}
+document.addEventListener('selectionchange', () => { if (mcpLogStale && !mcpLogPressed && !mcpLogSelecting()) { mcpLogStale = false; renderComposerMcp(); } });
+function syncMcpLogPoll(): void {
+	const want = composerTab === 'mcp' && mcpView === 'log' && mcpLogScope === 'all' && !document.hidden;
+	// The interval checks again itself: leaving the MCP tab posts nothing that would stop it.
+	if (want && mcpLogPoll === undefined) { mcpLogPoll = setInterval(() => { syncMcpLogPoll(); if (state && mcpLogPoll !== undefined) { requestMcpLog(state, true); } }, 3000); }
+	if (!want && mcpLogPoll !== undefined) { clearInterval(mcpLogPoll); mcpLogPoll = undefined; }
+}
+document.addEventListener('visibilitychange', syncMcpLogPoll);
+function syncMcpViewButton(): void {
+	const log = mcpView === 'log';
+	for (const [segment, on] of [[mcpViewServers, !log], [mcpViewLog, log]] as const) {
+		segment.node.classList.toggle('on', on);
+		segment.node.setAttribute('aria-pressed', String(on));
+	}
+	const servers = mcpListing && state && mcpListing.tabId === state.activeTab ? (mcpListing.servers ?? []).filter(sv => !sv.legacy).length : undefined;
+	mcpViewServers.count.textContent = servers ? String(servers) : '';
+	mcpViewServers.count.hidden = !servers;
+	const calls = currentMcpLog(state)?.total;
+	mcpViewLog.count.textContent = calls ? String(calls > 99 ? '99+' : calls) : '';
+	mcpViewLog.count.hidden = !calls;
+	// A call of this chat still running: the Log half carries a pulsing dot.
+	const running = Boolean(state?.entries?.some(e => e.kind === 'tool' && e.tool === 'mcp' && e.status === 'running'));
+	mcpViewLog.node.classList.toggle('busy', running);
+}
+/** The log on hand, if it is for the tab in front, the chat that tab holds now and the scope chosen. */
+function currentMcpLog(s: ChatViewState | undefined): McpCallLog | undefined {
+	return mcpLog && s && mcpLog.tabId === s.activeTab && mcpLog.chatId === s.chatId && mcpLog.scope === mcpLogScope ? mcpLog : undefined;
+}
+function mcpLogKey(s: ChatViewState): string {
+	const rows = (s.entries ?? []).filter((e): e is ToolEntry => e.kind === 'tool' && e.tool === 'mcp').map(e => [e.id, e.status]);
+	return JSON.stringify([s.activeTab, s.chatId, mcpLogScope, rows, mcpLogScope === 'all' ? s.tabs.map(t => [t.id, t.status]) : null]);
+}
+function requestMcpLog(s: ChatViewState, force = false): void {
+	if (gate('listMcpLog').s !== 'on') { return; }
+	const key = mcpLogKey(s);
+	if (!force && key === mcpLogAskedFor) { return; }
+	const wait = mcpLogAskedAt + 400 - Date.now();
+	if (!force && wait > 0) {
+		mcpLogTimer ??= setTimeout(() => { mcpLogTimer = undefined; if (state && composerTab === 'mcp' && mcpView === 'log') { requestMcpLog(state); } }, wait);
+		return;
+	}
+	mcpLogAskedFor = key;
+	mcpLogAskedAt = Date.now();
+	const known = currentMcpLog(s)?.signature;
+	post({ type: 'listMcpLog', tabId: s.activeTab, ...(mcpLogScope === 'all' ? { all: true } : {}), ...(known ? { known } : {}) });
+}
+function mcpLogAnswered(log: McpCallLog): void {
+	// An answer for a chat the tab no longer holds (one opened into it from the history) is not this log.
+	if (!state || log.tabId !== state.activeTab || log.chatId !== state.chatId || log.scope !== mcpLogScope) { return; }
+	if (log.unchanged) {
+		// "Nothing new": kept only over the very log it was compared with; otherwise ask for the calls.
+		if (currentMcpLog(state)?.signature !== log.signature) { requestMcpLog(state, true); }
+		return;
+	}
+	mcpLog = log;
+	renderComposerMcp();
+}
+/** "Show in chat" for a call of another chat or one before the loaded window: done once the state carries it. */
+function revealPendingMcpCall(s: ChatViewState): void {
+	const pending = pendingMcpReveal;
+	if (!pending) { return; }
+	// The tab was given another chat, or the chat never came to the front: the request is over.
+	if (Date.now() > pending.until || (s.activeTab === pending.tabId && s.chatId !== pending.chatId)) { pendingMcpReveal = undefined; return; }
+	if (s.chatId !== pending.chatId) { return; }
+	if ((s.entries ?? []).some(e => e.kind === 'tool' && e.id === pending.id)) {
+		pendingMcpReveal = undefined;
+		queueMicrotask(() => richActions.reveal({ toolId: pending.id }));
+	} else if (s.entriesOffset) { loadEarlier(); }
+	else { pendingMcpReveal = undefined; }
+}
+function showMcpCallInChat(call: McpCallRecord): void {
+	if (!state) { return; }
+	if (call.chatId === state.chatId && (state.entries ?? []).some(e => e.kind === 'tool' && e.id === call.id)) { richActions.reveal({ toolId: call.id }); return; }
+	if (call.chatId !== state.chatId && !state.tabs.some(t => t.id === call.tabId && t.chatId === call.chatId)) {
+		refuseControl({ s: 'off', reason: 'That chat is no longer open in this tab. Refresh the log.' });
+		return;
+	}
+	pendingMcpReveal = { tabId: call.tabId, chatId: call.chatId, id: call.id, until: Date.now() + 15_000 };
+	if (call.chatId === state.chatId) { loadEarlier(); } else { post({ type: 'selectTab', id: call.tabId }); }
+}
+/** Arguments on one line for the row: `key: value · …` from JSON, else the text with its whitespace folded. */
+function mcpArgsLine(input: string | undefined): string {
+	if (!input?.trim()) { return ''; }
+	try {
+		const value: unknown = JSON.parse(input);
+		if (value && typeof value === 'object' && !Array.isArray(value)) {
+			return Object.entries(value).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v)}`).join(' · ').replace(/\s+/g, ' ').slice(0, 300);
+		}
+	} catch { /* not JSON: shown as it is */ }
+	return input.replace(/\s+/g, ' ').slice(0, 300);
+}
+/** JSON indented, anything else as it came. */
+function mcpPretty(text: string): string {
+	try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
+}
+function mcpCallTime(at: number): string {
+	return new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function renderMcpLog(s: ChatViewState): void {
+	syncMcpLogPoll();
+	requestMcpLog(s);
+	const query = mcpFilter.input.value.trim().toLowerCase();
+	const log = currentMcpLog(s);
+	const shape = JSON.stringify(['log', s.activeTab, s.chatId, mcpLogScope, log?.calls.map(c => [c.id, c.chatId, c.status, c.endedAt, c.input?.length, c.output?.length, c.chatTitle]) ?? null, log?.total, query]);
+	if (shape === composerMcpShape) { return; }
+	if (mcpLogPressed || mcpLogSelecting()) { mcpLogStale = true; return; }
+	composerMcpShape = shape;
+	const focused = document.activeElement === mcpFilter.input;
+	// The control in focus is found again after the rebuild by its call and its role.
+	const active = document.activeElement;
+	const focusItem = active instanceof HTMLElement && composerMcpList.contains(active) ? active.closest<HTMLElement>('.mcp-call-item')?.dataset.call : undefined;
+	const focusRole = active instanceof HTMLElement ? active.dataset.role : undefined;
+	mcpRefresh.replaceChildren(icon('refresh'));
+	mcpRefresh.title = 'Read the log again';
+	mcpRefresh.setAttribute('aria-label', mcpRefresh.title);
+	mcpRefresh.setAttribute('aria-busy', 'false');
+	mcpFilter.input.placeholder = 'Filter calls by server, tool or argument';
+	mcpFilter.input.setAttribute('aria-label', mcpFilter.input.placeholder);
+	mcpFilter.field.title = 'The latest MCP calls of this chat’s agents, read from the conversation itself.';
+	syncMcpViewButton();
+	composerMcpList.replaceChildren(el('div', { class: 'mcp-top' }, ...mcpViews, mcpFilter.field));
+	mcpScope.classList.toggle('second', mcpLogScope === 'all');
+	for (const [node, on] of [[mcpScopeChat, mcpLogScope === 'chat'], [mcpScopeAll, mcpLogScope === 'all']] as const) {
+		node.classList.toggle('on', on);
+		node.setAttribute('aria-pressed', String(on));
+	}
+	const head = clHead('MCP calls', log?.total, `The latest 100 MCP tool calls, newest first, with their arguments and results. Read from the conversation, so they are kept with it.${mcpLogScope === 'all' ? ' Other chats’ calls are read again every few seconds.' : ''}`, mcpScope);
+	head.classList.add('mcp-log-head');
+	composerMcpList.append(head);
+	if (!log) { composerMcpList.append(el('div', { class: 'cl-empty' }, codiconSpinner('cl-empty-icon'), el('span', { text: 'Reading the calls…' }))); return; }
+	if (!log.calls.length) { composerMcpList.append(clEmpty('history', mcpLogScope === 'chat' ? 'No MCP calls in this chat yet.' : 'No MCP calls in the open chats yet.')); return; }
+	const shown = query ? log.calls.filter(c => `${c.server ?? ''} ${c.tool} ${c.input ?? ''} ${c.chatTitle ?? ''}`.toLowerCase().includes(query)) : log.calls;
+	if (!shown.length) { composerMcpList.append(clEmpty('search', 'No call matches.')); }
+	for (const call of shown) { composerMcpList.append(mcpCallNode(call, s)); }
+	if (log.total > log.calls.length) { composerMcpList.append(el('div', { class: 'mcp-log-more', text: `The latest ${log.calls.length} of ${log.total} calls are shown.` })); }
+	if (focused) { mcpFilter.input.focus(); }
+	else if (active instanceof HTMLElement && (mcpScope.contains(active) || (mcpViews as readonly HTMLElement[]).includes(active))) { active.focus(); }
+	else if (focusItem) {
+		const item = [...composerMcpList.querySelectorAll<HTMLElement>('.mcp-call-item')].find(n => n.dataset.call === focusItem);
+		(item?.querySelector<HTMLElement>(`[data-role="${focusRole ?? 'row'}"]`) ?? item?.querySelector<HTMLElement>('[data-role="row"]'))?.focus();
+	}
+}
+function mcpCallNode(call: McpCallRecord, s: ChatViewState): HTMLElement {
+	const key = `${call.chatId}:${call.id}`;
+	const lead = el('span', { class: `cl-lead cl-icon mcp-call-${call.status}` },
+		call.status === 'running' ? codiconSpinner() : icon(call.status === 'done' ? 'pass' : call.status === 'failed' ? 'error' : 'circle-slash'));
+	const meta: Child[] = [
+		...(call.server ? [el('span', { class: 'mcp-call-server', text: call.server })] : []),
+		el('span', { text: mcpCallTime(call.startedAt) }),
+		...(call.endedAt !== undefined ? [el('span', { text: duration(call.endedAt - call.startedAt) })] : call.status === 'running' ? [elapsedSpan(call.startedAt)] : []),
+		...(mcpLogScope === 'all' && call.chatTitle ? [el('span', { class: 'cl-host', text: call.chatId === s.chatId ? `${call.chatTitle} · this chat` : call.chatTitle })] : []),
+	];
+	const args = mcpArgsLine(call.input);
+	const chevron = el('span', { class: 'cl-chevron-slot' });
+	const row = button([lead, el('span', { class: 'cl-text' },
+		el('span', { class: 'cl-title' }, el('span', { class: 'mcp-call-tool', text: call.tool }), ...(args ? [el('span', { class: 'mcp-call-args', text: ` ${args}` })] : [])),
+		el('span', { class: 'cl-meta' }, ...meta)), chevron],
+		{ class: `cl-row mcp-call status-${call.status}`, title: `${call.server ? `${call.server} · ` : ''}${call.tool} — ${new Date(call.startedAt).toLocaleString()}` });
+	row.dataset.role = 'row';
+	const node = el('div', { class: 'mcp-call-item' }, row);
+	node.dataset.call = key;
+	// Opened and closed in place: a rebuild of the list would take the focus off the row (#365).
+	const paint = () => {
+		const open = mcpLogOpen.has(key);
+		node.classList.toggle('open', open);
+		row.setAttribute('aria-expanded', String(open));
+		chevron.replaceChildren(icon(open ? 'chevron-up' : 'chevron-down', 'cl-chevron'));
+		node.querySelector('.mcp-call-detail')?.remove();
+		if (open) { node.append(mcpCallDetail(call, s)); }
+	};
+	row.addEventListener('click', () => {
+		if (mcpLogOpen.has(key)) { mcpLogOpen.delete(key); } else { mcpLogOpen.add(key); }
+		paint();
+	});
+	paint();
+	return node;
+}
+function mcpCallDetail(call: McpCallRecord, s: ChatViewState): HTMLElement {
+	const section = (label: string, text: string | undefined, empty: string) => el('div', { class: 'mcp-call-section' },
+		el('div', { class: 'mcp-call-label', text: label }),
+		text?.trim() ? el('pre', { class: 'mcp-call-body', text: mcpPretty(text) }) : el('div', { class: 'mcp-call-none', text: empty }));
+	const result = call.output ?? (call.blocks ? `[${call.blocks} image or file block${call.blocks === 1 ? '' : 's'}]` : undefined);
+	const action = (role: string, iconName: string, label: string, run: () => void) => {
+		const b = button([icon(iconName), el('span', { text: label })], { class: 'cl-answer' });
+		b.dataset.role = role;
+		b.addEventListener('click', run);
+		return b;
+	};
+	const name = `${call.server ? `${call.server}-` : ''}${call.tool}`;
+	return el('div', { class: 'mcp-call-detail' },
+		section('Arguments', call.input, 'No arguments.'),
+		section(call.status === 'failed' ? 'Error' : 'Result', result, call.status === 'running' ? 'Still running…' : 'No result reported.'),
+		...(call.cut ? [el('div', { class: 'mcp-call-none', text: 'Long text is cut here; the whole call is in the chat.' })] : []),
+		el('div', { class: 'mcp-call-actions' },
+			...(call.input?.trim() ? [action('copyArgs', 'copy', 'Copy arguments', () => post({ type: 'copy', text: mcpPretty(call.input ?? '') }))] : []),
+			...(result?.trim() ? [action('copyResult', 'copy', 'Copy result', () => post({ type: 'copy', text: mcpPretty(result) }))] : []),
+			action('open', 'go-to-file', 'Open in editor', () => post({ type: 'openText', name: `${name}.txt`,
+				text: `${call.server ? `${call.server} · ` : ''}${call.tool}\n${new Date(call.startedAt).toISOString()}${call.endedAt !== undefined ? ` (${duration(call.endedAt - call.startedAt)})` : ''} · ${call.status}\n\nArguments:\n${mcpPretty(call.input ?? '')}\n\n${call.status === 'failed' ? 'Error' : 'Result'}:\n${result ? mcpPretty(result) : ''}\n` })),
+			action('show', 'arrow-up', call.chatId === s.chatId ? 'Show in chat' : 'Open its chat', () => showMcpCallInChat(call))));
 }
 /**
  * One server as a badge: a click attaches it to the chat, another detaches it. One that needs a
@@ -1934,12 +2222,12 @@ function elapsedSpan(since: number): HTMLElement {
 }
 function tickBashElapsed(): void {
 	const now = Date.now();
-	for (const node of composerBashList.querySelectorAll<HTMLElement>('[data-since]')) {
+	for (const node of [...composerBashList.querySelectorAll<HTMLElement>('[data-since]'), ...composerMcpList.querySelectorAll<HTMLElement>('[data-since]')]) {
 		const text = duration(now - Number(node.dataset.since));
 		if (node.textContent !== text) { node.textContent = text; }
 	}
 }
-setInterval(() => { if (composerTab === 'bash') { tickBashElapsed(); } }, 1000);
+setInterval(() => { if (composerTab === 'bash' || (composerTab === 'mcp' && mcpView === 'log')) { tickBashElapsed(); } }, 1000);
 /** A "Show more" row for a list cut at `cap` rows; `grow` raises the cap and rebuilds the tab. */
 function showMoreRow(total: number, cap: number, grow: () => void): HTMLElement {
 	const more = button(clRow(el('span', { class: 'cl-lead cl-icon' }, icon('history')), `Show ${composerListStep} more`,
@@ -2352,6 +2640,7 @@ window.addEventListener('pointercancel', () => { if (bashPressed) { bashPressed 
 function releaseListPresses(): void {
 	if (bashPressed) { bashPressed = false; if (bashStale) { bashStale = false; renderComposerBash(); } }
 	if (githubPressed) { githubPressed = false; if (githubStale) { githubStale = false; renderComposerGithub(); } }
+	if (mcpLogPressed) { mcpLogPressed = false; if (mcpLogStale && !mcpLogSelecting()) { mcpLogStale = false; renderComposerMcp(); } }
 }
 window.addEventListener('blur', releaseListPresses);
 document.addEventListener('visibilitychange', () => { if (document.hidden) { releaseListPresses(); } });
@@ -5254,6 +5543,7 @@ vscode.onMessage(message => {
   }
   case 'files': filesAnswer(message); return;
   case 'mcpServers': mcpAnswered(message.listing); return;
+  case 'mcpLog': mcpLogAnswered(message.log); return;
   case 'githubStatus': {
    if (message.createError !== undefined || message.created) { githubPrCreatingIn.delete(message.folder); }
    if (message.merged !== undefined || message.mergeError) {

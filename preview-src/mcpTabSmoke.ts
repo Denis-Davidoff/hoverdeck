@@ -1,5 +1,6 @@
 import type { ChatViewState, ViewToHost } from '../src/chat/chatProtocol';
 import type { McpListing } from '../src/chat/mcpServers';
+import type { McpCallLog } from '../src/chat/mcpCallLog';
 
 /** The MCP composer tab against the real bundle: asks the host, lists by group, attaches, shows the chip, detaches. */
 export async function checkMcpTab(frame: HTMLIFrameElement, initial: ChatViewState, received: ViewToHost[]): Promise<void> {
@@ -118,6 +119,59 @@ export async function checkMcpTab(frame: HTMLIFrameElement, initial: ChatViewSta
 	check(unpin && unpin.type === 'pinMcp' && !unpin.pinned, '× did not detach');
 	await show(base);
 	check(!doc.querySelector('.chip-mcp'), 'the chip stayed after detaching');
+	// The log: the toggle beside the filter asks the host, a row opens to its arguments and result.
+	const toggle = panel.querySelector<HTMLButtonElement>('.mcp-top .mcp-view-seg[data-view="log"]');
+	const serversHeight = panel.getBoundingClientRect().height;
+	check(toggle?.textContent?.startsWith('Log') && toggle.getAttribute('aria-pressed') === 'false', 'no Log half in the switch beside the filter');
+	const beforeLog = received.length;
+	toggle!.click();
+	await wait();
+	const askLog = received.slice(beforeLog).find(m => m.type === 'listMcpLog');
+	check(askLog && askLog.type === 'listMcpLog' && askLog.tabId === base.activeTab && !askLog.all, 'opening the log did not ask the host');
+	// An answer for a chat the tab held before is not this chat's log.
+	win.postMessage({ type: 'mcpLog', log: { tabId: base.activeTab, chatId: 'another-chat', scope: 'chat', total: 1, at: Date.now(), signature: 'x-1', calls: [
+		{ id: 'old', tabId: base.activeTab, chatId: 'another-chat', tool: 'stale_tool', status: 'done', startedAt: Date.now() - 9000 }] } }, location.origin);
+	await wait();
+	check(!panel.textContent?.includes('stale_tool'), 'a log for the chat the tab held before was shown');
+	check(Math.abs(panel.getBoundingClientRect().height - serversHeight) < 1, `the panel changed height from Servers to Log: ${serversHeight} → ${panel.getBoundingClientRect().height}`);
+	const log: McpCallLog = { tabId: base.activeTab, chatId: base.chatId, scope: 'chat', total: 2, at: Date.now(), signature: 'abc-2', calls: [
+		{ id: 'm2', tabId: base.activeTab, chatId: base.chatId, server: 'github', tool: 'search', input: '{"q":"x"}', status: 'failed', output: 'boom', startedAt: Date.now() - 1000, endedAt: Date.now() - 500 },
+		{ id: 'm1', tabId: base.activeTab, chatId: base.chatId, server: 'hoverdeck', tool: 'browser_click', input: '{\n  "selector": "#go"\n}', output: 'clicked', status: 'done', startedAt: Date.now() - 5000, endedAt: Date.now() - 4900 },
+	] };
+	win.postMessage({ type: 'mcpLog', log }, location.origin);
+	await wait();
+	check(panel.querySelector('.mcp-view-seg[data-view="log"] .mcp-view-count')?.textContent === '2', 'the Log half does not count the calls');
+	check(Math.abs(panel.getBoundingClientRect().height - serversHeight) < 1, 'the panel changed height once the calls came');
+	// A refresh sends back what it holds, and "unchanged" keeps the rows.
+	const refreshAt = received.length;
+	panel.querySelector<HTMLButtonElement>('.mcp-refresh')!.click();
+	await wait();
+	const again = received.slice(refreshAt).find(m => m.type === 'listMcpLog');
+	check(again && again.type === 'listMcpLog' && again.known === 'abc-2', 'a refresh did not send the signature it holds');
+	win.postMessage({ type: 'mcpLog', log: { ...log, calls: [], unchanged: true } }, location.origin);
+	await wait();
+	const calls = [...panel.querySelectorAll<HTMLButtonElement>('.mcp-call')];
+	check(calls.length === 2 && calls[0].textContent?.includes('search') && calls[1].textContent?.includes('selector: #go'), `the log rows: ${calls.map(c => c.textContent).join(' | ')}`);
+	calls[1].focus();
+	calls[1].click();
+	await wait();
+	const body = [...panel.querySelectorAll('.mcp-call-body')].map(b => b.textContent);
+	check(body.includes('{\n  "selector": "#go"\n}') && body.includes('clicked'), `an opened call does not show its arguments and result: ${body.join(' | ')}`);
+	check(calls[1].isConnected && doc.activeElement === calls[1] && calls[1].getAttribute('aria-expanded') === 'true', 'opening a call rebuilt the list or took the focus off its row');
+	// A state post that changes nothing the log shows keeps the opened call and its focus.
+	await show({ ...base });
+	check(calls[1].isConnected && doc.activeElement === calls[1], 'a state post rebuilt the log');
+	calls[1].click();
+	await wait();
+	check(!calls[1].closest('.mcp-call-item')?.querySelector('.mcp-call-detail') && doc.activeElement === calls[1], 'closing a call did not close it in place');
+	const scope = received.length;
+	[...panel.querySelectorAll<HTMLButtonElement>('.mcp-scope .mcp-view-seg')].find(b => b.textContent === 'All chats')!.click();
+	await wait();
+	check(received.slice(scope).some(m => m.type === 'listMcpLog' && m.all === true), 'All open chats did not ask for every chat');
+	panel.querySelector<HTMLButtonElement>('.mcp-top .mcp-view-seg[data-view="servers"]')!.click();
+	await wait();
+	check(Boolean(pill('Slack')), 'Servers did not bring the badges back');
+	check(panel.querySelector('.mcp-view-seg[data-view="servers"]')?.getAttribute('aria-pressed') === 'true', 'the Servers tab is not shown as the one in view');
 	[...doc.querySelectorAll<HTMLButtonElement>('.composer-tab')].find(b => b.textContent?.startsWith('Chat'))?.click();
 	await wait();
 }
