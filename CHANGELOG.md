@@ -1,5 +1,9 @@
 # Changelog
 
+**1.1.4** — The MCP tab has a Log beside Servers: the latest 100 MCP calls of this chat or of every open chat, each opening to its arguments and result, with Copy, Open in editor and Show in chat. The empty chat shows the installed version beside the product name.
+
+**Chrome plugin 1.1.4** — The MCP tab has a Log beside Servers: the latest 100 MCP calls of this chat or of every open chat, each opening to its arguments and result, with Copy, Open in editor and Show in chat. The empty chat shows the installed version beside the product name.
+
 **1.1.3** — Adds browser_focus, which moves keyboard focus to an element for menus and tooltips that open on focus; clicking an item of a menu opened by hovering no longer scrolls the page and closes the menu.
 
 **Chrome plugin 1.1.3** — Adds browser_focus, which moves keyboard focus to an element for menus and tooltips that open on focus; clicking an item of a menu opened by hovering no longer scrolls the page and closes the menu.
