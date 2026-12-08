@@ -770,7 +770,7 @@ function withFrameHint(value: object, frames: readonly { id: string; url: string
 		...value,
 		frames,
 		framesNote: 'This page embeds frames, and their content is not included above. Pass a frame id as frameId to '
-			+ 'browser_text, browser_snapshot, browser_html, browser_click, browser_hover, browser_drag, browser_press, browser_type, browser_fill, browser_scroll or browser_wait_for '
+			+ 'browser_text, browser_snapshot, browser_html, browser_click, browser_hover, browser_focus, browser_drag, browser_press, browser_type, browser_fill, browser_scroll or browser_wait_for '
 			+ 'to work inside one; browser_frames lists every frame, nested ones included.',
 	};
 }
@@ -4234,6 +4234,13 @@ export class BrowserController implements vscode.Disposable {
 		requireFrameId(frameId);
 		return this._withSession(caller, (session, tab) => this._onScrollGate(tab,
 			() => session.actions.pointerAction('hover', selector, frameId, { smooth, humanize }, signal)));
+	}
+
+	public async focus(selector: string, frameId: string | undefined, caller: CallerIdentity, visible?: boolean, signal?: AbortSignal): Promise<unknown> {
+		refuseValueProbe(selector);
+		requireFrameId(frameId);
+		return this._withSession(caller, (session, tab) => this._onScrollGate(tab,
+			() => session.actions.focus(selector, frameId, visible ?? true, signal)));
 	}
 
 	public async press(selector: string, key: string, frameId: string | undefined, caller: CallerIdentity, signal?: AbortSignal): Promise<unknown> {

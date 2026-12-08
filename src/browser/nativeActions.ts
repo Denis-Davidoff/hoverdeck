@@ -16,7 +16,7 @@ export interface PointerOptions {
 	humanize?: boolean;
 }
 export interface Point { x: number; y: number }
-interface PinnedOwner { id: string; scope: ActionScope; child: ActionScope; scriptless?: boolean }
+interface PinnedOwner { id: string; scope: ActionScope; child: ActionScope; scriptless?: boolean; shown?: boolean }
 type Matrix = number[];
 const identity: Matrix = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 
@@ -182,7 +182,31 @@ const actionSnapshotFunction = String.raw`function(...closedRoots) {
 export const actionSnapshotSource = `(${actionSnapshotFunction})()`;
 
 /** Functions run on a pinned remote element: a rerender must not redirect an action. */
-const prepareSource = String.raw`function(mode) {
+/**
+ * Whether an element is wholly inside its document's viewport and is what a
+ * hit test finds there: at its centre, and with `corners` also just inside its
+ * four corners. Interpolated into the sources below; it holds no backtick.
+ */
+const reachableFunction = String.raw`function reachable(el, corners) {
+	const box=el.getBoundingClientRect();
+	if (!(box.width>0 && box.height>0 && box.top>=0 && box.left>=0 && box.bottom<=innerHeight && box.right<=innerWidth)) return false;
+	const cx=(box.left+box.right)/2, cy=(box.top+box.bottom)/2, inset=Math.min(2, box.width/4, box.height/4);
+	const points=corners ? [[cx,cy],[box.left+inset,box.top+inset],[box.right-inset,box.top+inset],[box.left+inset,box.bottom-inset],[box.right-inset,box.bottom-inset]] : [[cx,cy]];
+	for (const [x,y] of points) {
+		let hit=el.getRootNode().elementFromPoint(x,y);
+		while (hit && hit.shadowRoot) { const inner=hit.shadowRoot.elementFromPoint(x,y); if (!inner || inner===hit) break; hit=inner; }
+		let found=false;
+		for (let node=hit; node; node=node.parentNode || node.host) { if (node===el) { found=true; break; } }
+		if (!found) return false;
+	}
+	return true;
+}`;
+
+/** A frame owner wholly on screen and uncovered: its frame's viewport is what the page shows. */
+const ownerShownSource = String.raw`function() { ${reachableFunction} return reachable(this,true); }`;
+
+const prepareSource = String.raw`function(mode, scrollAlways) {
+	${reachableFunction}
 	if (!this.isConnected) throw new Error('The element was detached. Refresh browser_snapshot.');
 	for (let node=this; node; node=node.parentElement || node.getRootNode().host) {
 		if (node.matches(':disabled,[inert],[aria-disabled="true"]')) throw new Error('The element is disabled or inert.');
@@ -190,13 +214,18 @@ const prepareSource = String.raw`function(mode) {
 	const style = getComputedStyle(this);
 	if (style.visibility === 'hidden' || style.visibility === 'collapse' || !this.getClientRects().length)
 		throw new Error('The element is not visible.');
-	this.scrollIntoView({block:'center', inline:'center', behavior:'instant'});
+	// Scroll only an element that is not wholly on screen. Scrolling an element
+	// already on screen moves the page under the pointer, and a menu that
+	// opened on hover closes before its item can be clicked. Inside a frame the
+	// test only sees the frame's own viewport, so the caller forces the scroll
+	// unless every frame owner on the way is itself wholly on screen.
+	if (scrollAlways || !reachable(this,false)) this.scrollIntoView({block:'center', inline:'center', behavior:'instant'});
 	if (mode === 'focus' || mode === 'type') {
 		if (mode === 'type' && !(this.isContentEditable || this.matches('textarea, input:not([type=button]):not([type=submit]):not([type=reset]):not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden]):not([type=range]):not([type=color])')))
 			throw new Error('Select a text input, textarea or contenteditable to type.');
 		if (mode === 'type' && this.readOnly) throw new Error('The field is read-only.');
 		this.focus({preventScroll:true});
-		if (this.getRootNode().activeElement !== this) throw new Error('The element could not receive focus.');
+		if (this.getRootNode().activeElement !== this) throw new Error('The element could not receive focus. Pick a link, button, field or an element with tabindex.');
 	}
 	return this.localName;
 }`;
@@ -423,6 +452,8 @@ export class NativeActions {
 				await this.call(id, owner.parent, prepareSource, ['pointer'], signal);
 				pinned.scriptless = await this.call(id, owner.parent, `function(){return this.hasAttribute('sandbox') && !this.sandbox.contains('allow-scripts');}`, [], signal) === true;
 			}
+			// Judged after every owner is prepared: an inner owner's scroll can move an outer one.
+			for (const owner of owners) { owner.shown = await this.call(owner.id, owner.scope, ownerShownSource, [], signal) === true; }
 			return owners;
 		} catch (error) {
 			await Promise.all(owners.map(owner => this.release(owner.id, owner.scope)));
@@ -532,7 +563,7 @@ export class NativeActions {
 			const owners = await this.owners(frameId, signal);
 			try {
 				return await this.element(selector, frameId, signal, async (id, scope) => {
-					const tag = await this.call(id, scope, prepareSource, ['pointer'], signal);
+					const tag = await this.call(id, scope, prepareSource, ['pointer', owners.some(owner => !owner.shown)], signal);
 					let point = await this.point(id, scope, owners, signal);
 					const main = { sessionId: this.env.mainSessionId };
 					point = await this.hoverTarget(id, scope, owners, point, options, signal);
@@ -571,8 +602,9 @@ export class NativeActions {
 			try {
 				return await this.element(selector, frameId, signal, async (source, scope) =>
 					this.element(targetSelector, frameId, signal, async (target, targetScope) => {
-						await this.call(source, scope, prepareSource, ['pointer'], signal);
-						await this.call(target, targetScope, prepareSource, ['pointer'], signal);
+						const force = owners.some(owner => !owner.shown);
+						await this.call(source, scope, prepareSource, ['pointer', force], signal);
+						await this.call(target, targetScope, prepareSource, ['pointer', force], signal);
 						let from = await this.point(source, scope, owners, signal);
 						const to = await this.point(target, targetScope, owners, signal);
 						const main = { sessionId: this.env.mainSessionId };
@@ -593,6 +625,29 @@ export class NativeActions {
 		});
 	}
 
+	/**
+	 * Moves keyboard focus to one element without typing, for menus and
+	 * tooltips that open on focus (`:focus-within`, `focusin` handlers).
+	 * `visible` then sends a bare Shift press to the element just focused: a key
+	 * press on the focused element makes Chromium match `:focus-visible`, as after
+	 * Tab, where a script focus after mouse input does not. The press comes after
+	 * the focus so that a refused focus sends no key to whatever had it before.
+	 */
+	focus(selector: string, frameId: string | undefined, visible = true, signal?: AbortSignal): Promise<unknown> {
+		if (typeof visible !== 'boolean') { return Promise.reject(new Error('visible must be a boolean.')); }
+		return this.enqueue(signal, signal => this.element(selector, frameId, signal, async (id, scope) => {
+			const tag = await this.call(id, scope, prepareSource, ['focus', !!frameId], signal);
+			if (visible) {
+				const shift = { key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 };
+				signal.throwIfAborted();
+				try { await this.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', modifiers: 8, ...shift }, scope, signal); }
+				finally { await this.send('Input.dispatchKeyEvent', { type: 'keyUp', ...shift }, scope); }
+			}
+			const focusVisible = await this.call(id, scope, `function(){ try { return this.matches(':focus-visible'); } catch { return false; } }`, [], signal) === true;
+			return { action: 'focus', tag, focusVisible };
+		}));
+	}
+
 	keyboardAction(selector: string, frameId: string | undefined, input: { text: string } | { key: string }, signal?: AbortSignal, humanize = false): Promise<unknown> {
 		if (typeof humanize !== 'boolean') { return Promise.reject(new Error('humanize must be a boolean.')); }
 		const key = 'key' in input ? keyDescription(input.key) : undefined;
@@ -602,7 +657,7 @@ export class NativeActions {
 		const characters = 'text' in input && humanize ? Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(input.text), part => part.segment) : [];
 		if (characters.length > 400) { return Promise.reject(new Error('Humanized typing accepts at most 400 characters per call. Split longer text or disable humanize.')); }
 		return this.enqueue(signal, signal => this.element(selector, frameId, signal, async (id, scope) => {
-			const tag = await this.call(id, scope, prepareSource, [key ? 'focus' : 'type'], signal);
+			const tag = await this.call(id, scope, prepareSource, [key ? 'focus' : 'type', !!frameId], signal);
 			if (key) {
 				signal.throwIfAborted();
 				try { await this.send('Input.dispatchKeyEvent', { type: 'keyDown', ...key }, scope, signal); }

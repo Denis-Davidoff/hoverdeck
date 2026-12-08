@@ -1855,7 +1855,7 @@ export const terminalReadTools: ReadonlySet<string> = new Set(['terminal_list', 
  */
 const browserServerTools: ReadonlySet<string> = new Set([
 	'browser_annotations_add', 'browser_annotations_clear', 'browser_annotations_get', 'browser_annotations_list', 'browser_annotations_remove',
-	'browser_click', 'browser_close_tab', 'browser_console', 'browser_drag', 'browser_fill', 'browser_fill_form', 'browser_forms', 'browser_frames', 'browser_get_cookies', 'browser_hover', 'browser_html',
+	'browser_click', 'browser_close_tab', 'browser_console', 'browser_drag', 'browser_fill', 'browser_fill_form', 'browser_focus', 'browser_forms', 'browser_frames', 'browser_get_cookies', 'browser_hover', 'browser_html',
 	'browser_inspect_element', 'browser_navigate', 'browser_press',
 	'browser_recording_pause', 'browser_recording_resume', 'browser_recording_start', 'browser_recording_status', 'browser_recording_stop',
 	'browser_replace_text', 'browser_restore_text', 'browser_screenshot', 'browser_scroll', 'browser_select_tab', 'browser_selected_element',

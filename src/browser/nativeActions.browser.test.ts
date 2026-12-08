@@ -83,6 +83,30 @@ test('native actions in Chromium: trusted events, shadow DOM, frames, coverage a
 		assert.ok(events.some((e: any) => e.type === 'contextmenu'));
 		assert.ok(events.every((e: any) => e.trusted));
 	});
+	await t.test('a hover menu stays open for the click on its item, and focus opens a focus menu with :focus-visible', async () => {
+		await evaluate(`const wrap=document.createElement('div');wrap.id='menus';wrap.innerHTML='<div style="height:600px"></div>'
+			+'<style>#hm ul{display:none;margin:0}#hm:hover ul{display:block}#fm ul{display:none}#fm:focus-within ul{display:block}#fv:focus-visible{outline:3px solid red}</style>'
+			+'<div id="hm" style="width:200px"><span>Products</span><ul><li><a id="hm-item" href="#" onclick="event.preventDefault();window.hmClicked=event.isTrusted">Laptops</a></li></ul></div>'
+			+'<div id="fm"><button id="fm-trigger">Account</button><ul><li><a id="fm-item" href="#">Profile</a></li></ul></div>'
+			+'<div id="fv" tabindex="0">Focusable div</div><div id="plain">Not focusable</div><div style="height:1200px"></div>';
+			document.body.append(wrap);document.querySelector('#hm').scrollIntoView({block:'start'});`);
+		await actions.pointerAction('hover', '#hm', undefined);
+		const scroll = await evaluate('scrollY');
+		await actions.pointerAction('click', '#hm-item', undefined);
+		assert.equal(await evaluate('window.hmClicked'), true, 'the item opened by hover took a trusted click');
+		assert.equal(await evaluate('scrollY'), scroll, 'clicking an item already on screen does not scroll the page');
+		await evaluate(`document.querySelector('#hm').remove()`);
+		const focused = await actions.focus('#fm-trigger', undefined) as any;
+		assert.equal(focused.tag, 'button');
+		assert.equal(await evaluate(`getComputedStyle(document.querySelector('#fm ul')).display`), 'block');
+		// After mouse input a script focus does not match :focus-visible; the Shift press is what does.
+		await actions.pointerAction('click', '#plain', undefined);
+		assert.equal((await actions.focus('#fv', undefined, false) as any).focusVisible, false);
+		await actions.pointerAction('click', '#plain', undefined);
+		assert.equal((await actions.focus('#fv', undefined) as any).focusVisible, true);
+		await assert.rejects(() => actions.focus('#plain', undefined), /could not receive focus/);
+		await evaluate(`document.querySelector('#menus').remove()`);
+	});
 	await t.test('shadow elements can be discovered and acted upon without leaking field values', async () => {
 		const snapshot = await actions.snapshot();
 		assert.ok(!JSON.stringify(snapshot).includes('do-not-report-this'));
@@ -155,6 +179,25 @@ test('native actions in Chromium: trusted events, shadow DOM, frames, coverage a
 		}
 		await evaluate(`document.querySelector('#frame').style.zoom='1.2'`);
 		await actions.pointerAction('click', '#inside', frameId);
+	});
+	await t.test('a target in a frame taller than the window is scrolled into the page, and a hover menu in a frame on screen stays open', async () => {
+		await evaluate(`(()=>{const frame=document.createElement('iframe');frame.id='tall';frame.style='display:block;border:0;width:400px;height:2000px';frame.srcdoc='<div style="height:1700px"></div><button id="deep">Deep</button>';document.body.append(frame);return new Promise(resolve=>frame.onload=resolve)})()`);
+		const tree = await send('Page.getFrameTree', {}, sessionId);
+		const tallId = tree.frameTree.childFrames.find((f: any) => !frameParents.has(f.frame.id))!.frame.id;
+		frameParents.set(tallId, rootId);
+		await evaluate(`window.deep=false;document.querySelector('#deep').onclick=e=>deep=e.isTrusted`, scopes.get(tallId));
+		await actions.pointerAction('click', '#deep', tallId);
+		assert.equal(await evaluate('deep', scopes.get(tallId)), true, 'the click reached a button below the fold of a tall frame');
+		await evaluate(`(()=>{document.querySelector('#tall').remove();const frame=document.createElement('iframe');frame.id='menuframe';frame.style='display:block;border:0;width:400px;height:200px';frame.srcdoc='<style>#m ul{display:none;margin:0}#m:hover ul{display:block}</style><div id="m"><span>Menu</span><ul><li><a id="mi" href="#" onclick="event.preventDefault();window.picked=event.isTrusted">Item</a></li></ul></div>';const above=document.createElement('div');above.id='menuabove';above.style.height='300px';const below=document.createElement('div');below.id='menubelow';below.style.height='3000px';document.body.prepend(above,frame,below);scrollTo(0,0);return new Promise(resolve=>frame.onload=resolve)})()`);
+		const menuTree = await send('Page.getFrameTree', {}, sessionId);
+		const menuId = menuTree.frameTree.childFrames.find((f: any) => !frameParents.has(f.frame.id))!.frame.id;
+		frameParents.set(menuId, rootId);
+		await actions.pointerAction('hover', '#m', menuId);
+		const scroll = await evaluate('scrollY');
+		await actions.pointerAction('click', '#mi', menuId);
+		assert.equal(await evaluate('window.picked', scopes.get(menuId)), true);
+		assert.equal(await evaluate('scrollY'), scroll, 'a frame wholly on screen is not scrolled for an item already on screen');
+		await evaluate(`for (const id of ['menuabove','menuframe','menubelow']) document.getElementById(id).remove()`);
 	});
 	await t.test('pointer-based dragging sends a trusted release at the destination', async () => {
 		await evaluate(`document.querySelector('#frame').remove();const source=document.createElement('div');source.id='drag';source.textContent='Drag';source.style='width:80px;height:40px;background:red;touch-action:none';const target=document.createElement('div');target.id='drop';target.style='margin-left:240px;width:80px;height:40px;background:blue';document.body.append(source,target);window.dragged=false;source.onpointerdown=e=>source.setPointerCapture(e.pointerId);source.onpointerup=e=>{const r=target.getBoundingClientRect();dragged=e.isTrusted && e.clientX>=r.left && e.clientX<=r.right}`);

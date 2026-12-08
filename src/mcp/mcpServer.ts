@@ -964,9 +964,22 @@ export class McpServer implements vscode.Disposable {
 			{
 				name: 'browser_hover', title: 'Hover over an element',
 				description: 'Moves the page pointer over a uniquely matching visible element using native input, opening hover menus and tooltips. '
+					+ 'The pointer stays there until something moves it or scrolls the page under it: another pointer action, browser_scroll, a full-page browser_screenshot, '
+					+ 'or any action on an element that is not wholly on screen. So after hovering call browser_snapshot (it moves nothing) to find the items, then browser_click one: '
+					+ 'an item that is wholly visible and uncovered is clicked without scrolling, and the menu stays open under the click. For a submenu, hover each level in turn. '
 					+ 'Supports CSS selectors with >>> for open/closed author shadow roots and frameId. smooth adds gradual movement; humanize adds a curved route and varied timing.',
 				inputSchema: schema({ selector: string('Unique CSS selector'), frameId: frameIdArgument, smooth: { type: 'boolean' }, humanize: { type: 'boolean' } }, ['selector']),
 				run: (args, caller, signal) => browser.hover(textArgument(args.selector, 'selector') ?? '', textArgument(args.frameId, 'frameId'), caller, args.smooth as boolean | undefined, signal, args.humanize as boolean | undefined),
+			},
+			{
+				name: 'browser_focus', title: 'Focus an element',
+				description: 'Moves keyboard focus to one uniquely matching element without typing or clicking, for menus, dropdowns and tooltips that open on focus '
+					+ '(:focus-within, focusin handlers) and for checking what keyboard navigation would reach. The element must be focusable: a link, button, field '
+					+ 'or an element with tabindex. visible (default true) makes :focus-visible match as after Tab; focusVisible in the result says whether it did. '
+					+ 'Supports >>> and frameId. Use browser_press to send keys to the element afterwards; Escape usually closes what focus opened.',
+				inputSchema: schema({ selector: string('Unique selector of a focusable element'), frameId: frameIdArgument,
+					visible: { type: 'boolean', description: 'Focus as keyboard navigation does, so :focus-visible styles apply; default true.' } }, ['selector']),
+				run: (args, caller, signal) => browser.focus(textArgument(args.selector, 'selector') ?? '', textArgument(args.frameId, 'frameId'), caller, args.visible as boolean | undefined, signal),
 			},
 			{
 				name: 'browser_press', title: 'Press a key',

@@ -179,3 +179,22 @@ test('an OOPIF pointer miss never advances to a mouse press and removes its tran
 	assert.ok(h.calls.some(call => call.method === 'Runtime.callFunctionOn' && call.params.functionDeclaration.includes('this.dispose')));
 	assert.ok(h.calls.some(call => call.method === 'Runtime.releaseObject' && call.params.objectId === 'probe'));
 });
+
+test('focus moves focus without typing; visible presses a bare Shift after the focus, and a refused focus sends no key', async () => {
+	const h = harness();
+	const result = await h.actions.focus('#menu', 'child-frame') as any;
+	assert.equal(result.action, 'focus');
+	const keys = h.calls.filter(c => c.method === 'Input.dispatchKeyEvent');
+	assert.deepEqual(keys.map(c => [c.params.type, c.params.key, c.session]), [['rawKeyDown', 'Shift', 'child'], ['keyUp', 'Shift', 'child']]);
+	assert.ok(!keys.some(c => 'text' in c.params), 'a Shift press carries no text');
+	const focusAt = h.calls.findIndex(c => c.method === 'Runtime.callFunctionOn' && c.params.functionDeclaration.includes('receive focus'));
+	assert.ok(focusAt >= 0 && focusAt < h.calls.indexOf(keys[0]), 'the element is focused before Shift is pressed');
+	assert.equal(h.calls.filter(c => c.method === 'Input.insertText').length, 0);
+	let before = h.calls.length;
+	await h.actions.focus('#menu', undefined, false);
+	assert.equal(h.calls.slice(before).filter(c => c.method.startsWith('Input.')).length, 0);
+	h.state.redirect = true; before = h.calls.length;
+	await assert.rejects(() => h.actions.focus('#menu', undefined), /focus redirected/);
+	assert.equal(h.calls.slice(before).filter(c => c.method.startsWith('Input.')).length, 0, 'a refused focus presses nothing');
+	await assert.rejects(() => h.actions.focus('#menu', undefined, 'yes' as any), /boolean/);
+});

@@ -63,6 +63,7 @@ export const toolHints: Readonly<Record<string, ToolHints>> = {
 	browser_scroll: hints(false, false, false, false),
 	browser_click: act,
 	browser_hover: hints(false, false, true, true),
+	browser_focus: hints(false, false, true, true),
 	browser_press: act,
 	browser_type: act,
 	browser_drag: act,

@@ -123,6 +123,20 @@ This was worked out the long way. **Do not re-derive these ruled-out approaches:
   The `contributes.menus` allowlist has 96 keys and not one maps to a `Browser*` `MenuId`, and
   no API proposal covers it. `editor/title` does work — that is where the element picker's
   button lives.
+- **Nor to the page's right-click menu.** It is a native Electron `Menu` built by hand in the
+  main process (`webContents.on("context-menu")` in `mainImpl.js`, VS Code 1.141): link and
+  image rows, spelling, edit roles, Back/Forward/Reload, then "Add Element to Chat" and "Add
+  Comment…" (both the workbench's own chat), then Inspect. No `MenuId`, no command lookup, no
+  hook — nothing an extension can add a row to. The only route is a menu of our own drawn in
+  the page (a `contextmenu` listener in an isolated world; `preventDefault` there should suppress
+  the native menu, as it does in Chromium — not measured in VS Code), which would replace it, not
+  extend it. **"Add Element to Chat" cannot be intercepted either**: the main process's frame
+  inspector extracts the node itself and fires `onDidSelectElement` over IPC to the browser
+  editor, whose `_attachElementDataToChat` puts it into `chatWidgetService.revealWidget()` /
+  `lastFocusedWidget` — the workbench's own chat — with `attachmentModel.addContext`. No command,
+  no event an extension sees, and our CDP session does not see the inspector's commands. The one
+  door is a chat participant: sent to `@<participant>` from that chat, the element arrives in
+  `request.references` (id `element-…`, value the Markdown context).
 - Nothing can forward keyboard input out of a cross-origin iframe. VS Code's own answer is a
   preload script plus main-process IPC; extensions have neither.
 - A page can hand its keys back by including a snippet we provide, and that does work, but it
@@ -12553,6 +12567,13 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
 608. **Reading a list the moment the process answers** → Claude Code fetches the claude.ai
      connectors after `initialize`, and the first `mcp_status` listed none of them. Ask again until
      the list holds still.
+609. **Scrolling an element that is already on screen** → every native action centred its target,
+     so the click on a hover menu's item moved the page, the trigger left the pointer and the menu
+     closed. Scroll only a target that is not wholly on screen.
+610. **A visibility test answered in the wrong viewport** → inside a frame, `innerHeight` and
+     `elementFromPoint` are the frame's, so a target far down a frame taller than the window read as
+     on screen, nothing scrolled, and the click failed. Judge a frame's target only once every frame
+     owner on the way is itself wholly on screen; otherwise scroll as before.
 
 ## Special cases and non-obvious decisions
 
@@ -12868,6 +12889,27 @@ resolves the caller's allowed tab through `_withSession`. MCP exposes:
 - `browser_click`: unique selector, native mouse events, optional `button`, `clickCount: 2`,
   `smooth` and `humanize`. Unlike the previous `el.click()`, covered/disabled/ambiguous targets fail.
 - `browser_hover`: native pointer movement for hover menus; optional `smooth` and `humanize`.
+- `browser_focus`: move keyboard focus to a unique focusable element without typing, for menus and
+  tooltips that open on focus (`:focus-within`, `focusin`). `visible` (default true) then sends a
+  bare Shift `rawKeyDown`/`keyUp` — no text, no default action — **to the element just focused**: a
+  key press on the focused element makes Chromium match `:focus-visible`, as after Tab, where a
+  script focus after mouse input does not on a non-field (measured, both ways). The press comes
+  after the focus, so a refused focus sends no key to whatever had focus before. The result reports
+  `focusVisible`. A non-focusable element is refused with the "could not receive focus" sentence.
+  No `refuseProtectedField`: nothing is typed.
+- **An action scrolls its target only when the target is not wholly on screen** (`prepareSource`,
+  `reachableFunction`): inside its document's viewport and what `elementFromPoint` finds at its
+  centre means no scroll; anything else — partly off screen, clipped by a scrolling panel, covered —
+  is centred as before. It used to `scrollIntoView({block:'center'})` on every call, so clicking an
+  item of a menu opened with `browser_hover` moved the page, the trigger left the pointer and the
+  menu closed under the click (breaks-silently #609). **Inside a frame that test sees only the
+  frame's own viewport**, so a button 1700 px down a 2000 px tall frame read as on screen while the
+  page showed none of it, and the click failed with "outside its parent viewport" (#610). So
+  `owners()` records, after every owner is prepared (an inner owner's scroll can move an outer one),
+  whether each frame owner is wholly on screen and uncovered at its centre and four inset corners
+  (`ownerShownSource`); a pointer action or drag in a frame forces the old centring scroll unless
+  every owner is. The keyboard paths and `browser_focus` force it for any `frameId`, as before.
+  The tool descriptions say exactly this rule; keep them in step.
 - `browser_press`: focus a unique selector and send a key or shortcut (`Enter`, `Shift+Tab`,
   `Control+a`, `Meta+a`). Platform editing shortcuts include explicit CDP editing commands:
   on macOS, sending the modifier and key alone did not perform Select All in headless Chrome.
