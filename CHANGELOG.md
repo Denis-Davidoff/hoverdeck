@@ -1,5 +1,9 @@
 # Changelog
 
+**1.1.3** — Adds browser_focus, which moves keyboard focus to an element for menus and tooltips that open on focus; clicking an item of a menu opened by hovering no longer scrolls the page and closes the menu.
+
+**Chrome plugin 1.1.3** — Adds browser_focus, which moves keyboard focus to an element for menus and tooltips that open on focus; clicking an item of a menu opened by hovering no longer scrolls the page and closes the menu.
+
 **1.1.2** — Right-click a server in the MCP tab for Go to Definition, Show Tools, Reconnect, Sign In / Sign Out, Turn Off for This Project and Delete; actions that change anything ask first. An ai-browser entry left by AI Browser can be deleted from its menu.
 
 **Chrome plugin 1.1.2** — Right-click a server in the MCP tab for Go to Definition, Show Tools, Reconnect, Sign In / Sign Out, Turn Off for This Project and Delete; actions that change anything ask first. An ai-browser entry left by AI Browser can be deleted from its menu.

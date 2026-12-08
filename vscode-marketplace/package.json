@@ -2,7 +2,7 @@
 	"name": "hoverdeck-promo",
 	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
 	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals. This entry is the listing; the extension installs from Open VSX or as a VSIX.",
-	"version": "1.1.2",
+	"version": "1.1.3",
 	"publisher": "DenysDavydov",
 	"license": "MIT",
 	"icon": "media/icon.png",
