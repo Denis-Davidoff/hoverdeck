@@ -893,6 +893,8 @@ export interface ChatViewState {
 	readonly newsHidden: boolean;
 	/** The product's name as the user reads it: `HoverDeck` or `AI Browser`, by build. Absent from an older host. */
 	readonly product?: string;
+	/** The installed extension's version, shown beside the name on the empty chat. Absent from an older host. */
+	readonly productVersion?: string;
 	/** Whether this build offers the Connect commands for agents outside the chat (AI Browser yes, HoverDeck no). Absent from an older host: yes. */
 	readonly externalAgents?: boolean;
 	/** The open conversations, in tab order; `chatId`, `entries` and the rest are the active one's. */

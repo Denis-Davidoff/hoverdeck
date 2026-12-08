@@ -1577,6 +1577,22 @@ button {
 	margin-bottom: 6px;
 }
 
+.welcome-name {
+	position: relative;
+}
+
+.welcome-version {
+	position: absolute;
+	left: 100%;
+	bottom: 0.2em;
+	margin-left: 6px;
+	white-space: nowrap;
+	font-size: 0.6em;
+	font-weight: 400;
+	color: var(--fg-3);
+	font-variant-numeric: tabular-nums;
+}
+
 .welcome-text {
 	max-width: 300px;
 	margin: 0 auto;

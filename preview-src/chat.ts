@@ -7584,7 +7584,7 @@ function renderThread(s: ChatViewState): void {
 		// what it shows changes: another tab streaming posts the state every
 		// 40 ms, and each rebuild restarted the welcome's fade-in — the
 		// changelog blinked while a different tab was thinking.
-		const shown = JSON.stringify([s.news, s.newsHidden, s.detecting, s.agents.map(a => [a.name, a.available, a.problem])]);
+		const shown = JSON.stringify([s.productVersion, s.news, s.newsHidden, s.detecting, s.agents.map(a => [a.name, a.available, a.problem])]);
 		if (shown !== welcomeShown || !threadInner.querySelector('.welcome')) {
 			welcomeShown = shown;
 			threadInner.replaceChildren(welcome(s));
@@ -8378,7 +8378,9 @@ function welcome(s: ChatViewState): HTMLElement {
 	const available = s.agents.filter(a => a.available);
 	const box = el('div', { class: 'welcome' },
 		Object.assign(el('img', { class: 'welcome-icon' }), { src: welcomeIconUrl, alt: '' }),
-		el('div', { class: 'welcome-title', text: productLabel() }));
+		// The version hangs off the name's right edge, out of the flow, so the name stays centred.
+		el('div', { class: 'welcome-title' }, el('span', { class: 'welcome-name', text: productLabel() },
+			...(s.productVersion ? [el('span', { class: 'welcome-version', text: s.productVersion })] : []))));
 	const lead = el('div', { class: 'welcome-text' });
 	inline(lead, s.news?.intro || 'Work with the pages you have open, right inside VS Code.');
 	box.append(lead);

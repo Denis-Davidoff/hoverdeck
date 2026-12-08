@@ -5239,6 +5239,8 @@ workspace like the chat history, since a prompt is usually about its project. A 
 remembered before the agent check, so one refused for want of an agent is the first thing ↑
 brings back.
 
+**An empty chat's title carries the installed version** in small grey type beside the product name, absolutely placed off the name's right edge so the name stays centred (`ChatViewState.productVersion`, read once from the extension's own `packageJSON`, checked against a version shape; `shared`, so Chrome and the website show the editor's version).
+
 **An empty chat shows NEWS.md.** The root `NEWS.md` holds an introduction — the paragraph before
 the first entry — and entries, each a `## <version> — <date>` heading over a bullet list, newest
 first. The welcome shows the introduction under the title, centred in the panel, then **the

@@ -129,7 +129,7 @@ import { capAt, plainInLabel, plainInNotification, plainInPrompt } from '../core
 import { browserApiState, onDidChangeGrantState, type BrowserApiState, hostIsRemote, isBrowserApiGranted, workspaceIsRemoteFromHost } from '../setup/proposedApi';
 import { pageTitle } from '../translate/translateText';
 import { generateUuid } from '../core/uuid';
-import { contributionId, extensionIds, hasExternalAgents, mcpServerName, productName } from '../core/flavor';
+import { contributionId, extensionIds, hasExternalAgents, mcpServerName, ownExtensionId, productName } from '../core/flavor';
 import { runRowPrefix, ToolbarRuns, type SkillEnd } from './toolbarRun';
 import type { ChatControl } from '../mcp/chatTools';
 import { skillDocument, skillNotFound, skillOfferedTo, skillSummary } from './skillCatalog';
@@ -1616,6 +1616,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			news: this._news,
 			newsHidden: this._newsHidden(),
 			product: productName(),
+			productVersion: productVersion(),
 			externalAgents: hasExternalAgents(),
 		};
 	}
@@ -10393,4 +10394,14 @@ async function attachmentPreviewOf(attachment: { readonly text?: string; readonl
 		return { text: capAt(attachment.text, previewTextLimit) };
 	}
 	return {};
+}
+
+/** The installed extension's version, read once; `undefined` when it cannot be read. */
+let ownVersion: string | null | undefined;
+function productVersion(): string | undefined {
+	if (ownVersion === undefined) {
+		const version = vscode.extensions.getExtension(ownExtensionId())?.packageJSON?.version;
+		ownVersion = typeof version === 'string' && /^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]{1,40})?$/.test(version) ? version : null;
+	}
+	return ownVersion ?? undefined;
 }
