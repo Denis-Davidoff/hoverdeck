@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+The Workspaces panel marks pinned chats in yellow with 📌, lists terminal tabs (under the chat they are pinned to, the rest in a Terminals group) to open or close from there, selects the chat in front at once, a new one included, and its icon counts the chats that are thinking.
+
 ## 1.2.0
 
 Several folders in one conversation: a multi-root window gives the chat all its folders, and the folder button's Also works in adds more; the agent may edit them, and the Git window shows their repositories. A Workspaces panel in the side bar lists the chat's tabs by project, with what each one is doing. A Paste badge under the message box says what the clipboard holds and pastes it. A message can be scheduled for when a plan limit resets or enough of it is free again. Commit stages a merge conflict you fixed in the file but never staged.

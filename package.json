@@ -2,7 +2,7 @@
 	"name": "hoverdeck",
 	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
 	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals — in VS Code, in Chrome and from your phone.",
-	"version": "1.2.0",
+	"version": "1.2.1",
 	"enabledApiProposals": [
 		"externalUriOpener",
 		"browser"
@@ -241,6 +241,7 @@
 		"onCommand:hoverdeck.chat.workspaces.newChatHere",
 		"onCommand:hoverdeck.chat.workspaces.closeTab",
 		"onCommand:hoverdeck.chat.workspaces.closeProject",
+		"onCommand:hoverdeck.chat.workspaces.closeTerminal",
 		"onView:hoverdeck.chatWorkspaces"
 	],
 	"capabilities": {
@@ -789,6 +790,12 @@
 				"title": "%command.chat.workspaces.closeProject.title%",
 				"category": "%category%",
 				"icon": "$(close-all)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.closeTerminal",
+				"title": "%command.chat.workspaces.closeTerminal.title%",
+				"category": "%category%",
+				"icon": "$(close)"
 			}
 		],
 		"icons": {
@@ -1909,6 +1916,10 @@
 				{
 					"command": "hoverdeck.chat.workspaces.closeProject",
 					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTerminal",
+					"when": "false"
 				}
 			],
 			"hoverdeck.chatMenu": [
@@ -2081,6 +2092,16 @@
 				{
 					"command": "hoverdeck.chat.workspaces.closeProject",
 					"when": "view == hoverdeck.chatWorkspaces && viewItem =~ /^hoverdeckProject/",
+					"group": "2_close@1"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTerminal",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckTerminal",
+					"group": "inline"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTerminal",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckTerminal",
 					"group": "2_close@1"
 				}
 			]
