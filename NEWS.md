@@ -33,6 +33,10 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.2.1 — 2026-12-10
+
+- **Workspaces panel shows more** — pinned chats are marked in yellow with 📌, terminal tabs are listed (under the chat they are pinned to, the rest in a Terminals group) and can be opened or closed from there, the chat in front — a new one included — is selected at once, and the panel's icon counts the chats that are thinking.
+
 ## 1.2.0 — 2026-12-10
 
 - **Several folders in one conversation** — a multi-root window gives the chat all its folders, and the folder button's *Also works in* adds more; the agent may edit them, and the Git window shows their repositories.

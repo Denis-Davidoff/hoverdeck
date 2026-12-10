@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import type { ChatTabSummary } from './chatProtocol';
-import type { ChatViewProvider } from './chatView';
+import type { ChatTabSummary, TerminalTabSummary } from './chatProtocol';
+import { ChatViewProvider } from './chatView';
 
 /**
  * The Workspaces panel (asked for): a tree in VS Code's primary side bar of the side bar
@@ -10,16 +10,43 @@ import type { ChatViewProvider } from './chatView';
  * chat in its folder and "Close All Chats" in its context menu, a chat's row an × to close it
  * (asking first while it works, in the chat). With one project the "All workspaces" row is left out.
  * What a chat is doing — thinking, waiting for an answer, agents at work, messages queued or
- * scheduled — is its row's icon and description.
+ * scheduled — is its row's icon and description. A pinned chat's title is drawn in the chart
+ * yellow the strip pins with (a file decoration, the only way to colour a tree label), with 📌.
+ * The strip's terminals are listed too: one pinned to a chat of this surface under that chat,
+ * the others in a "Terminals" group after the projects. A conversation's own composer terminal
+ * is never in the strip, so not here either.
  */
 export const workspacesViewId = 'hoverdeck.chatWorkspaces';
 
 type Node =
 	| { readonly kind: 'root' }
 	| { readonly kind: 'project'; readonly id: string; readonly name: string }
-	| { readonly kind: 'tab'; readonly tab: ChatTabSummary };
+	| { readonly kind: 'tab'; readonly tab: ChatTabSummary }
+	| { readonly kind: 'terminals' }
+	| { readonly kind: 'terminal'; readonly terminal: TerminalTabSummary };
 
 const root: Node = { kind: 'root' };
+const terminalsGroup: Node = { kind: 'terminals' };
+
+/** The URI a chat's row carries so the decoration provider can colour a pinned one. */
+const decorationScheme = 'hoverdeck-workspaces';
+const tabUri = (id: string) => vscode.Uri.from({ scheme: decorationScheme, path: `/tab/${encodeURIComponent(id)}` });
+
+function terminalIcon(t: TerminalTabSummary): vscode.ThemeIcon {
+	if (t.status === 'exited') { return new vscode.ThemeIcon('terminal', new vscode.ThemeColor('disabledForeground')); }
+	if (t.unread) { return new vscode.ThemeIcon(t.agent ? 'hubot' : 'terminal', new vscode.ThemeColor('charts.blue')); }
+	return new vscode.ThemeIcon(t.agent ? 'hubot' : 'terminal');
+}
+
+function terminalParts(t: TerminalTabSummary): string[] {
+	const parts: string[] = [];
+	if (t.status === 'exited') { parts.push(t.exitCode !== undefined ? vscode.l10n.t("Exited ({0})", t.exitCode) : vscode.l10n.t("Exited")); }
+	else if (t.unread) { parts.push(vscode.l10n.t("New output")); }
+	if (t.pinnedBy && t.pinMode === 'watch') { parts.push(vscode.l10n.t("Watch only")); }
+	if (t.agentControl === 'paused') { parts.push(vscode.l10n.t("Agent paused")); }
+	if (t.remote) { parts.push(vscode.l10n.t("Shared")); }
+	return parts;
+}
 
 /** A tab's project as the strip groups it (`projectOf` in `tabProjects.ts`). */
 function projectOf(t: ChatTabSummary): { id: string; name: string } {
@@ -61,6 +88,7 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 	/** Project nodes kept by id, so a refresh keeps their identity (expansion, selection). */
 	private readonly _projects = new Map<string, Node & { kind: 'project' }>();
 	private readonly _tabs = new Map<string, Node & { kind: 'tab' }>();
+	private readonly _terminalNodes = new Map<string, Node & { kind: 'terminal' }>();
 
 	public constructor(private readonly _chat: ChatViewProvider) { }
 
@@ -83,8 +111,35 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		return [...groups.values()];
 	}
 
+	/**
+	 * The node of a chat or terminal, made from the summaries when the tree has not drawn it yet:
+	 * a chat just created is revealed before VS Code asks for its project's children again.
+	 */
 	public tabNode(id: string): Node | undefined {
-		return this._tabs.get(id);
+		const { tabs, terminals } = this._chat.workspaceTabs;
+		const tab = tabs.find(t => t.id === id);
+		if (tab) {
+			const p = projectOf(tab);
+			if (!this._projects.has(p.id)) { this._projects.set(p.id, { kind: 'project', id: p.id, name: p.name }); }
+			const node = { kind: 'tab' as const, tab };
+			this._tabs.set(id, node);
+			return node;
+		}
+		const terminal = terminals.find(t => t.id === id);
+		return terminal ? this._terminalNode(terminal) : undefined;
+	}
+
+	/** Terminals pinned to a chat of this surface go under it; the rest under "Terminals". */
+	private _terminalsOf(tabId: string | undefined): readonly TerminalTabSummary[] {
+		const { tabs, terminals } = this._chat.workspaceTabs;
+		const own = (t: TerminalTabSummary) => !!t.pinnedBy && tabs.some(c => c.id === t.pinnedBy!.tabId);
+		return terminals.filter(t => tabId === undefined ? !own(t) : own(t) && t.pinnedBy!.tabId === tabId);
+	}
+
+	private _terminalNode(terminal: TerminalTabSummary): Node {
+		const next = { kind: 'terminal' as const, terminal };
+		this._terminalNodes.set(terminal.id, next);
+		return next;
 	}
 
 	public getChildren(node?: Node): Node[] {
@@ -96,8 +151,10 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 				const next = existing && existing.name === g.name ? existing : { kind: 'project' as const, id: g.id, name: g.name };
 				this._projects.set(g.id, next);
 				return next;
-			})];
+			}), ...(this._terminalsOf(undefined).length ? [terminalsGroup] : [])];
 		}
+		if (node.kind === 'terminals') { return this._terminalsOf(undefined).map(t => this._terminalNode(t)); }
+		if (node.kind === 'tab') { return this._terminalsOf(node.tab.id).map(t => this._terminalNode(t)); }
 		if (node.kind === 'project') {
 			return this._chat.workspaceTabs.tabs.filter(t => projectOf(t).id === node.id).map(tab => {
 				const next = { kind: 'tab' as const, tab };
@@ -110,6 +167,10 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 
 	public getParent(node: Node): Node | undefined {
 		if (node.kind === 'tab') { return this._projects.get(projectOf(node.tab).id); }
+		if (node.kind === 'terminal') {
+			const owner = node.terminal.pinnedBy?.tabId;
+			return owner && this._tabs.has(owner) && this._terminalsOf(owner).some(t => t.id === node.terminal.id) ? this._tabs.get(owner) : terminalsGroup;
+		}
 		return undefined;
 	}
 
@@ -146,14 +207,39 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 			item.command = { command: 'hoverdeck.chat.workspaces.open', title: '', arguments: [node] };
 			return item;
 		}
+		if (node.kind === 'terminals') {
+			const count = this._terminalsOf(undefined).length;
+			const item = new vscode.TreeItem(vscode.l10n.t("Terminals"), vscode.TreeItemCollapsibleState.Expanded);
+			item.id = 'terminals';
+			item.iconPath = new vscode.ThemeIcon('terminal');
+			item.description = String(count);
+			item.tooltip = vscode.l10n.t("Terminal tabs of the chat not pinned to a conversation");
+			item.contextValue = 'hoverdeckTerminals';
+			return item;
+		}
+		if (node.kind === 'terminal') {
+			const t = node.terminal;
+			const item = new vscode.TreeItem(t.name, vscode.TreeItemCollapsibleState.None);
+			item.id = `terminal:${t.id}`;
+			item.iconPath = terminalIcon(t);
+			const parts = terminalParts(t);
+			item.description = (t.id === this._chat.workspaceTabs.terminalFront ? '● ' : '') + parts.join(' · ');
+			item.tooltip = [t.name, t.cwd, ...parts, t.pinnedBy ? vscode.l10n.t("Pinned to {0}", t.pinnedBy.title) : ''].filter(Boolean).join('\n');
+			item.contextValue = 'hoverdeckTerminal';
+			item.command = { command: 'hoverdeck.chat.workspaces.open', title: '', arguments: [node] };
+			return item;
+		}
 		const t = node.tab;
-		const item = new vscode.TreeItem(t.title, vscode.TreeItemCollapsibleState.None);
+		const hasTerminals = this._terminalsOf(t.id).length > 0;
+		const item = new vscode.TreeItem(t.title, hasTerminals ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
 		item.id = `tab:${t.id}`;
+		// The decoration colours a pinned chat's title; the URI is only its key.
+		item.resourceUri = tabUri(t.id);
 		item.iconPath = statusIcon(t);
 		const parts = statusParts(t);
 		// The spinner says "thinking" on its own (asked for); the word stays in the tooltip.
 		const shown = t.status === 'working' ? parts.slice(1) : parts;
-		item.description = (t.id === this._chat.workspaceTabs.active ? '● ' : '') + (shown.length ? shown.join(' · ') : t.model ?? '');
+		item.description = (t.id === this._chat.workspaceTabs.active ? '● ' : '') + (t.pinned ? '📌 ' : '') + (shown.length ? shown.join(' · ') : t.model ?? '');
 		// Plain text: a title is the user's or a model's words, never Markdown to render.
 		item.tooltip = [t.title, t.model, ...parts, t.pinned ? vscode.l10n.t("Pinned") : ''].filter(Boolean).join('\n');
 		item.contextValue = 'hoverdeckChatTab';
@@ -167,22 +253,45 @@ export function registerWorkspacesTree(chat: ChatViewProvider, revealChat: () =>
 	const tree = new WorkspacesTree(chat);
 	const view = vscode.window.createTreeView(workspacesViewId, { treeDataProvider: tree, showCollapseAll: true });
 	let lastActive: string | undefined;
+	// A pinned chat's title in the chart yellow the strip pins with.
+	const decorationsChanged = new vscode.EventEmitter<vscode.Uri[] | undefined>();
+	const decorations = vscode.window.registerFileDecorationProvider({
+		onDidChangeFileDecorations: decorationsChanged.event,
+		provideFileDecoration: (uri: vscode.Uri) => {
+			if (uri.scheme !== decorationScheme || !uri.path.startsWith('/tab/')) { return undefined; }
+			const id = decodeURIComponent(uri.path.slice('/tab/'.length));
+			const tab = chat.workspaceTabs.tabs.find(t => t.id === id);
+			return tab?.pinned ? { color: new vscode.ThemeColor('charts.yellow'), tooltip: vscode.l10n.t("Pinned") } : undefined;
+		},
+	});
 	const sync = () => {
 		tree.refresh();
-		// The chat in front is the one selected here, as the strip shows it.
-		const active = chat.workspaceTabs.active;
+		decorationsChanged.fire(undefined);
+		// The chat (or terminal) in front is the one selected here, as the strip shows it.
+		const active = chat.workspaceTabs.active ?? chat.workspaceTabs.terminalFront;
 		if (active && active !== lastActive && view.visible) {
 			lastActive = active;
-			setTimeout(() => {
+			// A new chat's row may not be drawn on the first try: try again a moment later.
+			const reveal = (tries: number) => setTimeout(() => {
+				if (chat.workspaceTabs.active !== active && chat.workspaceTabs.terminalFront !== active) { return; }
 				const node = tree.tabNode(active);
-				if (node) { view.reveal(node, { select: true, focus: false }).then(undefined, () => { /* not drawn yet */ }); }
-			}, 50);
+				if (!node) { return; }
+				view.reveal(node, { select: true, focus: false }).then(undefined, () => { if (tries > 0) { reveal(tries - 1); } });
+			}, tries === 2 ? 50 : 250);
+			reveal(2);
 		}
 	};
+	// The badge on the panel's activity bar icon: chats working now, every chat surface summed.
+	const showThinking = () => {
+		const n = ChatViewProvider.thinkingChats;
+		view.badge = n ? { value: n, tooltip: n === 1 ? '1 chat is thinking' : `${n} chats are thinking` } : undefined;
+	};
+	showThinking();
 	const nodeOf = (arg: unknown): Node | undefined => arg && typeof arg === 'object' && 'kind' in arg ? arg as Node : undefined;
 	return vscode.Disposable.from(
-		tree, view,
+		tree, view, decorations, decorationsChanged,
 		chat.onDidChangeWorkspaces(sync),
+		ChatViewProvider.onDidChangeThinking(showThinking),
 		view.onDidChangeVisibility(() => {
 			if (!view.visible) { return; }
 			lastActive = undefined;
@@ -195,7 +304,8 @@ export function registerWorkspacesTree(chat: ChatViewProvider, revealChat: () =>
 			await revealChat();
 			if (node.kind === 'root') { chat.setProjectFilter(undefined); }
 			else if (node.kind === 'project') { chat.setProjectFilter(node.id); }
-			else { lastActive = node.tab.id; chat.selectTabById(node.tab.id); }
+			else if (node.kind === 'tab') { lastActive = node.tab.id; chat.selectTabById(node.tab.id); }
+			else if (node.kind === 'terminal') { lastActive = node.terminal.id; chat.selectTerminalById(node.terminal.id); }
 		}),
 		vscode.commands.registerCommand('hoverdeck.chat.workspaces.newChat', async (arg: unknown) => {
 			const node = nodeOf(arg);
@@ -212,6 +322,11 @@ export function registerWorkspacesTree(chat: ChatViewProvider, revealChat: () =>
 			if (node?.kind !== 'tab') { return; }
 			await revealChat();
 			chat.askCloseTab(node.tab.id);
+		}),
+		vscode.commands.registerCommand('hoverdeck.chat.workspaces.closeTerminal', async (arg: unknown) => {
+			const node = nodeOf(arg);
+			if (node?.kind !== 'terminal') { return; }
+			await chat.closeTerminalById(node.terminal.id);
 		}),
 		vscode.commands.registerCommand('hoverdeck.chat.workspaces.closeProject', async (arg: unknown) => {
 			const node = nodeOf(arg);

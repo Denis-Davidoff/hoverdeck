@@ -8725,6 +8725,21 @@ button (`hoverdeck.chat.showWorkspaces`, `navigation@0`) that opens it. Code:
   drawer's top left. **The title bar's + and the "All workspaces" row's + are
   `hoverdeck.chat.workspaces.newChatHere`, titled "New Chat"**: one command title is every
   surface's, and "New Chat in This Project" there named a project that was not there.
+- **The panel's activity bar icon carries a badge: how many chats are thinking now** (asked for),
+  `status: 'working'` summed over the side bar and every chat panel (`ChatViewProvider.thinkingChats`,
+  recorded per surface in `_noteWorkspaces`, `onDidChangeThinking` static, a disposed surface drops out).
+  It is the tree view's `badge`, which VS Code shows on the container's icon; waiting chats are not counted.
+  Each surface counts at its own post, so a panel whose view is gone counts what it last posted.
+  Not run inside VS Code yet.
+- **A pinned chat's title is drawn in the chart yellow, with 📌 first in its description** (asked for). A tree label
+  can only be coloured by a file decoration, so each chat row carries a `hoverdeck-workspaces:/tab/<id>` `resourceUri`
+  and `registerFileDecorationProvider` answers `charts.yellow` for a pinned one, re-asked on every change.
+- **The strip's terminals are listed** (asked for): one pinned to a chat of this surface under that chat (the chat
+  row then expands), the rest in a "Terminals" group after the projects (`WorkspaceTabs.terminals`, composer
+  terminals left out). A click brings it to the front (`selectTerminalById`); its × (`closeTerminal`) closes it,
+  asking in a modal while it runs — a decision, so a modal and not the strip's inline question.
+- **The chat (or terminal) in front is selected in the panel, a new one included** (asked for): `tabNode` builds
+  the node from the summaries when the tree has not drawn the row yet, and a `reveal` that fails is tried again.
 - **With one project the "All workspaces" row is left out** (asked for): it would show the same
   chats as the folder below it.
 - **Close All Chats in a project's context menu** (`hoverdeck.chat.workspaces.closeProject`, asked

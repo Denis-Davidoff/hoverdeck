@@ -159,5 +159,6 @@
 	"command.chat.workspaces.newChat.title": "New Chat in This Project",
 	"command.chat.workspaces.newChatHere.title": "New Chat",
 	"command.chat.workspaces.closeTab.title": "Close Chat",
-	"command.chat.workspaces.closeProject.title": "Close All Chats"
+	"command.chat.workspaces.closeProject.title": "Close All Chats",
+	"command.chat.workspaces.closeTerminal.title": "Close Terminal"
 }

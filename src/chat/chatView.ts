@@ -517,6 +517,15 @@ function clipboardFolders(probe: { readonly files: readonly string[] }): Promise
 	return answer;
 }
 
+/** What the Workspaces panel draws: the strip's conversations and terminals at the last post. */
+export interface WorkspaceTabs {
+	readonly tabs: readonly ChatTabSummary[];
+	/** The conversation in front, unless a terminal is. */
+	readonly active?: string;
+	readonly terminals: readonly TerminalTabSummary[];
+	readonly terminalFront?: string;
+}
+
 export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	private static _connectionPermissionWrite: Promise<void> = Promise.resolve();
 	private static _chromeConnectionRequest?: { id: string; extensionId: string; finish: (source?: string) => void };
@@ -880,11 +889,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private readonly _dragToken = generateUuid();
 	private _surfaceSignature = '';
 	/** What the Workspaces panel shows (`ChatWorkspacesTree`): the tab summaries last posted, and the strip's filter. */
-	private _workspaceTabs: { readonly tabs: readonly ChatTabSummary[]; readonly active?: string } = { tabs: [] };
+	private _workspaceTabs: WorkspaceTabs = { tabs: [], terminals: [] };
 	private _workspaceSignature = '';
 	private _projectFilter: string | undefined;
 	private readonly _onDidChangeWorkspaces = new vscode.EventEmitter<void>();
 	public readonly onDidChangeWorkspaces = this._onDidChangeWorkspaces.event;
+	/** This surface's tabs whose agent is working, at its last post; summed by `thinkingChats`. */
+	private _thinking = 0;
+	private static readonly _onDidChangeThinking = new vscode.EventEmitter<void>();
+	/** Fires when the number of chats working in every surface may have changed (the activity bar badge). */
+	public static readonly onDidChangeThinking = ChatViewProvider._onDidChangeThinking.event;
 	private readonly _draftRequests = new Map<string, { resolve: (draft: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; tab: ChatTab; chatId: string }>();
 	private _tabDrag?: { id: string; chatId: string; draft: string; at: number };
 	private readonly _sleep: SleepControl;
@@ -6675,12 +6689,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * stream of a reply posts every 40 ms and changes none of it.
 	 */
 	private _noteWorkspaces(state: ChatViewState): void {
+		const thinking = state.tabs.filter(t => t.status === 'working').length;
+		if (thinking !== this._thinking) { this._thinking = thinking; ChatViewProvider._onDidChangeThinking.fire(); }
 		const tabs = state.tabs.map(({ signal: _signal, ...t }) => t);
 		const active = state.terminalFront ? undefined : state.activeTab;
-		const signature = JSON.stringify([tabs, active]);
+		// The strip's terminals (a conversation's own composer terminal is never in the strip).
+		const terminals = (state.terminals ?? []).filter(t => t.composerOf === undefined)
+			.map(({ agentActive: _typing, remoteViewers: _viewers, ...t }) => t);
+		const terminalFront = state.terminalFront;
+		const signature = JSON.stringify([tabs, active, terminals, terminalFront]);
 		if (signature === this._workspaceSignature) { return; }
 		this._workspaceSignature = signature;
-		this._workspaceTabs = { tabs, active };
+		this._workspaceTabs = { tabs, active, terminals, terminalFront };
 		this._onDidChangeWorkspaces.fire();
 	}
 
@@ -6689,7 +6709,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		this._post();
 	}
 
-	public get workspaceTabs(): { readonly tabs: readonly ChatTabSummary[]; readonly active?: string } { return this._workspaceTabs; }
+	public get workspaceTabs(): WorkspaceTabs { return this._workspaceTabs; }
+	/** How many chats are working now, in the side bar and every chat panel together. */
+	public static get thinkingChats(): number {
+		let sum = 0;
+		for (const surface of ChatViewProvider._surfaces.values()) { if (!surface._disposed) { sum += surface._thinking; } }
+		return sum;
+	}
 	public get projectFilter(): string | undefined { return this._projectFilter; }
 
 	/**
@@ -6712,6 +6738,26 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
 	public selectTabById(id: string): void {
 		this._selectTab(id);
+	}
+
+	/** Brings a strip terminal to the front, as a click on its tab does (the Workspaces panel). */
+	public selectTerminalById(id: string): void {
+		if (!this._terminals.find(id) || this._composerOf(id) !== undefined) { return; }
+		this._terminals.select(id);
+		this._syncTerminalOwner();
+		this._post();
+	}
+
+	/** Closes a strip terminal from the Workspaces panel; a running one is asked about first (a decision, so a modal). */
+	public async closeTerminalById(id: string): Promise<void> {
+		const terminal = this._terminals.find(id);
+		if (!terminal || this._composerOf(id) !== undefined) { return; }
+		if (terminal.status === 'running') {
+			const stop = vscode.l10n.t("Stop and Close");
+			const answer = await vscode.window.showWarningMessage(vscode.l10n.t("{0} is still running. Stop it and close the terminal?", terminal.name), { modal: true }, stop);
+			if (answer !== stop) { return; }
+		}
+		this._closeTerminal(id);
 	}
 
 	/** Closes a tab as its × would: the view asks first while it works, holds a queue or is pinned. */
@@ -10406,6 +10452,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		for (const request of this._draftRequests.values()) { clearTimeout(request.timer); request.reject(new Error('The source chat was closed.')); }
 		this._draftRequests.clear();
 		ChatViewProvider._surfaces.delete(this._surfaceId);
+		if (this._thinking) { this._thinking = 0; ChatViewProvider._onDidChangeThinking?.fire(); }
 		for (const surface of ChatViewProvider._surfaces.values()) { surface._post(); }
 		for (const request of this._titleRequests.values()) { request.abort(); }
 		this._titleRequests.clear();
