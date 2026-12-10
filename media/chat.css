@@ -2604,20 +2604,37 @@ button {
 	box-shadow: inset 0 0 0 1px var(--border-strong);
 }
 
-/* Empty box, text on the clipboard: the same outlined disc as Stop. */
-.send.paste {
-	background: var(--soft-2);
-	color: var(--fg);
-	box-shadow: inset 0 0 0 1px var(--border-strong);
+/* The Paste badge, last in the chip row under the message box while the clipboard holds text. */
+/* Drawn like a suggestion (a browser tab not attached): dashed, no fill. */
+.chip.chip-paste {
+	border-style: dashed;
+	border-color: color-mix(in srgb, var(--vscode-foreground) 35%, transparent);
+	background: transparent;
+	color: var(--fg-2);
 }
 
-.send.paste .paste-glyph {
+.chip.chip-paste:hover {
+	color: var(--fg);
+	background: transparent;
+	border-color: color-mix(in srgb, var(--vscode-foreground) 55%, transparent);
+}
+
+
+.chip-paste .chip-open {
+	padding-left: 2px;
+}
+
+.chip-paste .paste-glyph,
+.paste-mark .paste-glyph {
 	display: block;
 	flex: none;
+	width: 13px;
+	height: 13px;
 }
 
-.send.paste:hover:not(:disabled) {
-	background: color-mix(in srgb, var(--fg) 14%, transparent);
+.paste-mark {
+	display: inline-flex;
+	align-items: center;
 }
 
 /* Pressed and waiting for the turn to end: dimmed and pulsing, still clickable. */
@@ -3276,6 +3293,8 @@ button {
 .tab-kind.status-waiting { color: var(--warn); animation: blink 1s linear infinite; }
 .tab-kind.status-unread { color: var(--vscode-charts-blue, var(--accent)); }
 .tab-kind.status-failed { color: var(--vscode-charts-orange, #d18616); }
+.tab-kind.queued, .tab-compact-queued { color: var(--vscode-charts-yellow, #cca700); }
+.tab-kind.scheduled, .tab-compact-scheduled { color: var(--vscode-charts-purple, #b180d7); }
 
 /* Bright with a glow, then a dimmer shade of the status colour with less glow; never gone, so the ring reads over the active tile's tinted background. */
 @keyframes tile-status-pulse {
@@ -4448,48 +4467,271 @@ body.vscode-light .pending-badge,
 .pending-dot.queue { color: var(--vscode-charts-yellow, #cca700); }
 .pending-dot.scheduled { color: var(--vscode-charts-purple, #b180d7); }
 
-/* The time picker, in the parameters popover. */
-.sched-presets {
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 4px;
-	margin: 4px 0 8px;
+/* The time picker, in the parameters popover — drawn like the keep-awake popup: a hero
+   with the choice in large type, the near times as chips, the day times and the limits as
+   grouped cards with tinted icons, a date of one's own folded away. Purple is the colour a
+   scheduled card has, so it is the picker's accent. */
+.params-popup.sched-form {
+	width: 320px;
+	padding: 0;
+	overflow-y: auto;
+	border-radius: 12px;
+	--sched-tone: var(--vscode-charts-purple, #b180d7);
+	--sched-line: color-mix(in srgb, var(--vscode-foreground) 10%, transparent);
+	--sched-fill: color-mix(in srgb, var(--vscode-foreground) 4%, transparent);
+	--sched-fill-hover: color-mix(in srgb, var(--vscode-foreground) 8%, transparent);
 }
-.sched-preset {
+.sched-hero {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 16px 14px 15px;
+	background:
+		radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--sched-tone) 16%, transparent), transparent 62%),
+		var(--vscode-editorWidget-background, var(--surface));
+	border-bottom: 1px solid var(--sched-line);
+}
+.sched-hero.set {
+	background:
+		radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--sched-tone) 26%, transparent), transparent 62%),
+		var(--vscode-editorWidget-background, var(--surface));
+}
+.sched-ring {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 52px;
+	height: 52px;
+	border-radius: 50%;
+	background: conic-gradient(from 210deg, var(--sched-tone), color-mix(in srgb, var(--sched-tone) 25%, transparent), var(--sched-tone));
+}
+.sched-hero:not(.set) .sched-ring { background: color-mix(in srgb, var(--sched-tone) 35%, var(--sched-line)); }
+.sched-ring-core {
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border-radius: 50%;
+	background: color-mix(in srgb, var(--sched-tone) 12%, var(--vscode-editorWidget-background, var(--surface)));
+	color: var(--sched-tone);
+}
+.sched-ring-core .codicon { font-size: 20px; }
+.sched-head-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sched-heading,
+.sched-label {
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: .06em;
+	text-transform: uppercase;
+	color: var(--fg-3);
+}
+.sched-big {
+	margin-top: 1px;
+	font-size: 22px;
+	font-weight: 650;
+	line-height: 1.2;
+	letter-spacing: -.01em;
+	color: var(--vscode-foreground);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.sched-big.numeric { font-size: 24px; font-variant-numeric: tabular-nums; letter-spacing: 0; color: var(--sched-tone); }
+.sched-status { margin-top: 1px; font-size: 12px; color: var(--fg-3); overflow-wrap: anywhere; }
+/* the pill that takes the time away, as keep-awake's "Turn off" */
+.sched-clear {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	flex: none;
+	height: 28px;
+	padding: 0 11px;
+	border: 1px solid var(--sched-line);
+	border-radius: 999px;
+	background: var(--vscode-editorWidget-background, var(--surface));
+	color: var(--vscode-foreground);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color .12s, border-color .12s;
+}
+.sched-clear:hover {
+	background: color-mix(in srgb, var(--bad) 14%, var(--vscode-editorWidget-background, var(--surface)));
+	border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+}
+.sched-clear .codicon { font-size: 12px; color: var(--bad); }
+.sched-clear:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
+.sched-section { padding: 14px 14px 2px; }
+.sched-section .sched-label { margin: 0 0 8px 2px; }
+.sched-section-custom { padding-top: 10px; }
+.sched-option {
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	transition: background-color .12s, border-color .12s, color .12s, transform .08s;
+}
+.sched-option:active { transform: scale(.97); }
+.sched-option:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+
+/* the near times: number large, unit small, the time it goes under them */
+.sched-quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sched-chip {
 	display: flex;
 	flex-direction: column;
-	align-items: flex-start;
+	align-items: center;
+	justify-content: center;
 	gap: 1px;
-	padding: 6px 8px;
-	border: 1px solid var(--soft-2);
-	border-radius: 6px;
-	background: transparent;
-	color: var(--fg);
+	height: 48px;
+	padding: 0 4px;
+	border: 1px solid var(--sched-line);
+	border-radius: 10px;
+	background: var(--sched-fill);
+}
+.sched-chip:hover,
+.sched-chip:focus-visible {
+	border-color: color-mix(in srgb, var(--sched-tone) 60%, transparent);
+	background: color-mix(in srgb, var(--sched-tone) 12%, transparent);
+}
+.sched-chip-amount { display: inline-flex; align-items: baseline; gap: 1px; }
+.sched-chip-n { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.sched-chip-u { font-size: 11px; color: var(--fg-3); }
+.sched-chip-time { font-size: 11px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+
+/* the day times and the limits: one grouped list with hairlines between its rows */
+.sched-list {
+	border: 1px solid var(--sched-line);
+	border-radius: 10px;
+	overflow: hidden;
+	background: var(--sched-fill);
+}
+.sched-card {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 11px;
+	width: 100%;
+	box-sizing: border-box;
+	padding: 10px 12px;
 	text-align: left;
+	border: none;
+	border-radius: 0;
+	background: transparent;
+}
+.sched-card + .sched-card::before {
+	content: '';
+	position: absolute;
+	top: 0;
+	left: 51px;
+	right: 0;
+	border-top: 1px solid var(--sched-line);
+}
+button.sched-card:hover:not(:disabled) { background: var(--sched-fill-hover); }
+button.sched-card:disabled { opacity: .55; cursor: default; }
+.sched-card:active { transform: none; }
+.sched-card.selected { background: color-mix(in srgb, var(--sched-tone) 14%, transparent); }
+.sched-card:focus-visible { outline-offset: -2px; border-radius: 10px; }
+.sched-card-icon {
+	display: grid;
+	place-items: center;
+	flex: none;
+	width: 28px;
+	height: 28px;
+	border-radius: 8px;
+	background: color-mix(in srgb, var(--tone) 18%, transparent);
+	color: var(--tone);
+}
+.sched-card-icon .codicon { font-size: 15px; }
+.sched-card-icon.tone-yellow { --tone: var(--vscode-charts-yellow, #cca700); }
+.sched-card-icon.tone-blue { --tone: var(--vscode-charts-blue, #75beff); }
+.sched-card-icon.tone-orange { --tone: var(--vscode-charts-orange, #d18616); }
+.sched-card-icon.tone-red { --tone: var(--vscode-charts-red, #f14c4c); }
+.sched-card-icon.tone-green { --tone: var(--ok); }
+.sched-option-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; flex: 1; }
+.sched-option-label { font-weight: 600; font-size: 13px; color: var(--vscode-foreground); }
+.sched-option-detail { font-size: 12px; line-height: 1.35; color: var(--fg-3); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sched-aside { flex: none; font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.sched-card.selected .sched-aside { color: var(--sched-tone); font-weight: 600; }
+/* "When [90] % is free": the number typed inside the label */
+.sched-free { cursor: default; }
+.sched-free-line { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.sched-free .sched-free-input { flex: 0 0 auto; width: 3.6em; padding: 2px 4px 2px 6px; font-weight: 600; text-align: center; }
+.sched-set,
+.sched-free-go {
+	flex: none;
+	height: 26px;
+	padding: 0 11px;
+	border: 0;
+	border-radius: 999px;
+	background: var(--vscode-button-background);
+	color: var(--vscode-button-foreground);
+	font: inherit;
+	font-size: 12px;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color .12s, opacity .12s;
+}
+.sched-set:hover:not(:disabled),
+.sched-free-go:hover:not(:disabled) { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
+.sched-set:disabled,
+.sched-free-go:disabled { opacity: .45; cursor: default; }
+.sched-set:focus-visible,
+.sched-free-go:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
+/* a date and time of one's own, folded as keep-awake's "All durations" */
+.sched-more {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 100%;
+	padding: 6px 8px;
+	border: 1px dashed var(--sched-line);
+	border-radius: 8px;
+	background: transparent;
+	color: var(--fg-3);
+	font: inherit;
+	font-size: 12px;
 	cursor: pointer;
 }
-.sched-preset:hover,
-.sched-preset:focus-visible {
-	border-color: var(--vscode-charts-purple, #b180d7);
-	background: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 10%, transparent);
-}
-.sched-time { color: var(--fg-3); font-size: 0.9em; font-variant-numeric: tabular-nums; }
-.sched-custom { display: flex; gap: 6px; align-items: center; }
+.sched-more:hover { color: var(--vscode-foreground); background: var(--sched-fill); border-color: color-mix(in srgb, var(--sched-tone) 45%, transparent); }
+.sched-more .codicon { font-size: 13px; }
+.sched-more .sched-more-chevron { margin-left: auto; font-size: 12px; transition: transform .15s; }
+.sched-more.open { border-style: solid; color: var(--vscode-foreground); }
+.sched-more.open .sched-more-chevron { transform: rotate(180deg); }
+.sched-more:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
+.sched-custom { margin-top: 6px; padding: 10px; border-radius: 10px; background: var(--sched-fill); }
+.sched-custom[hidden] { display: none; }
+.sched-custom-row { display: flex; gap: 6px; align-items: center; }
 .sched-input {
 	flex: 1;
 	min-width: 0;
 	box-sizing: border-box;
 	padding: 4px 6px;
 	border: 1px solid var(--vscode-input-border, var(--soft-2));
-	border-radius: 4px;
+	border-radius: 6px;
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
 	font: inherit;
 	color-scheme: light dark;
 }
-.sched-error { margin-top: 4px; color: var(--vscode-errorForeground); font-size: 0.9em; }
-.sched-clear { margin-top: 8px; display: flex; gap: 5px; align-items: center; }
-.sched-hint { margin-top: 8px; color: var(--fg-3); font-size: 0.85em; }
+.sched-input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.sched-error { margin-top: 6px; color: var(--vscode-errorForeground); font-size: 12px; }
+.sched-error[hidden] { display: none; }
+.sched-note {
+	display: flex;
+	align-items: flex-start;
+	gap: 6px;
+	margin: 12px 16px 14px;
+	font-size: 12px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+.sched-note .codicon { font-size: 14px; margin-top: 1px; }
+.sched-limit-none { margin: 0 2px; }
 
 @media (prefers-reduced-motion: reduce) {
 	.prompt.pending-send.steer .pending-note .codicon,
@@ -6664,6 +6906,19 @@ textarea.form-input {
 	opacity: .7;
 }
 
+/* A conversation tab with messages waiting: amber while queued for the turn's end, violet once one is scheduled. */
+.tab-queue {
+	flex: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 2px;
+	font-size: 0.85em;
+	font-variant-numeric: tabular-nums;
+	color: var(--vscode-charts-yellow, #cca700);
+}
+.tab-queue.scheduled { color: var(--vscode-charts-purple, #b180d7); }
+.tab-queue .codicon { font-size: 12px; }
+
 /* A conversation tab: the terminal icon and the number of terminals pinned to it. */
 .tab-terminals {
 	flex: none;
@@ -6733,6 +6988,19 @@ textarea.form-input {
 	.chat-drawer-collapsed .tab-terminal-remote,
 	.chat-drawer-collapsed .tab-mark.terminal-unread,
 	.chat-drawer-collapsed .tab-mark.terminal-typing { display: none; }
+	.chat-drawer-collapsed .tab-label > .tab-queue {
+		position: absolute;
+		right: 0;
+		top: 0;
+		z-index: 1;
+		gap: 0;
+		padding: 0 2px;
+		border-radius: 4px;
+		background: var(--elevated, var(--bg));
+		font-size: 9px;
+		line-height: 12px;
+	}
+	.chat-drawer-collapsed .tab-label > .tab-queue .codicon { font-size: 9px; }
 	.chat-drawer-collapsed .tab-label > .tab-terminals {
 		position: absolute;
 		left: 2px;
@@ -8343,6 +8611,7 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 
 /* Narrow strip: tabs of another project are out of the row; the headings belong to the drawer. */
 .tab.project-hidden { display: none !important; }
+.project-head[hidden] { display: none !important; }
 .tab-row > .project-head { display: none; }
 
 /* The tab list: a heading over each project. */

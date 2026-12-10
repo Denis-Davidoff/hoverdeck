@@ -3,7 +3,7 @@ import { surfaceControls } from './core/commands';
 import { remoteFileControls } from './core/remoteFiles';
 import { validSleepChoice, type SleepChoice } from '../power/sleepProtocol';
 import { chromeChatProtocolVersion, chromeChatCapabilities, readChromeChatCapabilities, type ChromeChatCapabilities } from './chromeChatCompatibility';
-import type { ChatEntry, ChatViewMode, ChatViewState, QueueAction, Selection, ViewToHost } from './chatProtocol';
+import type { ChatEntry, ChatViewMode, ChatViewState, QueueAction, Selection, SendUntil, ViewToHost } from './chatProtocol';
 import type { FeatureAiSettings } from './featureAi';
 import { validToolbarSkill } from './toolbarText';
 import { readFeatureAiSettings } from './featureAi';
@@ -182,6 +182,23 @@ export function validSendTime(at: unknown): at is number {
 	return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at < Date.now() + 366 * 24 * 60 * 60 * 1000;
 }
 
+/**
+ * A scheduled message's reason as a surface may send it; `undefined` for anything else.
+ * Only what the card says: a reason that cannot be read is dropped, never the message with it.
+ */
+export function readSendUntil(value: unknown): SendUntil | undefined {
+	if (!value || typeof value !== 'object') { return undefined; }
+	const v = value as { reset?: unknown; free?: unknown };
+	if (typeof v.reset === 'string' && v.free === undefined) {
+		const reset = v.reset.trim();
+		return reset && reset.length <= 200 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(reset) ? { reset } : undefined;
+	}
+	if (v.reset === undefined && typeof v.free === 'number' && Number.isInteger(v.free) && v.free >= 1 && v.free <= 100) {
+		return { free: v.free };
+	}
+	return undefined;
+}
+
 export function readChromeChatCommand(value: unknown): ChromeChatCommand | undefined {
 	if (!value || typeof value !== 'object') { return undefined; }
 	const raw = value as Record<string, unknown>;
@@ -257,12 +274,22 @@ export function readChromeChatCommand(value: unknown): ChromeChatCommand | undef
 		case 'send':
 			if (typeof m.text !== 'string' || (!m.text.trim() && !attachments?.length) || m.text.length > 100_000 || m.text.includes('\0')) { return undefined; }
 			if (m.at !== undefined && !validSendTime(m.at)) { return undefined; }
-			message = { type: 'send', text: m.text, ...(m.mode === 'queue' ? { mode: 'queue' as const } : {}), ...(m.at !== undefined ? { at: m.at as number } : {}) }; break;
+			{
+				const until = m.at !== undefined ? readSendUntil(m.until) : undefined;
+				message = { type: 'send', text: m.text, ...(m.mode === 'queue' ? { mode: 'queue' as const } : {}), ...(m.at !== undefined ? { at: m.at as number } : {}),
+					...(until ? { until } : {}) };
+			}
+			break;
 		case 'queueAction':
 			if (typeof m.id !== 'string' || !m.id || m.id.length > 200 || !['move', 'sendNow', 'schedule', 'unschedule'].includes(String(m.action))
 				|| (m.before !== undefined && (typeof m.before !== 'string' || !m.before || m.before.length > 200))
 				|| (m.action === 'schedule' ? !validSendTime(m.at) : m.at !== undefined)) { return undefined; }
-			message = { type: 'queueAction', id: m.id, action: m.action as QueueAction, ...(typeof m.before === 'string' ? { before: m.before } : {}), ...(m.action === 'schedule' ? { at: m.at as number } : {}) }; break;
+			{
+				const until = m.action === 'schedule' ? readSendUntil(m.until) : undefined;
+				message = { type: 'queueAction', id: m.id, action: m.action as QueueAction, ...(typeof m.before === 'string' ? { before: m.before } : {}), ...(m.action === 'schedule' ? { at: m.at as number } : {}),
+					...(until ? { until } : {}) };
+			}
+			break;
 		case 'stop': message = { type: 'stop' }; break;
 		case 'cancelProgress':
 			if (m.chatId !== raw.chatId || typeof m.id !== 'string' || !m.id || m.id.length > 256) { return undefined; }

@@ -19,6 +19,16 @@ import type { VisualizationReference, VisualizationSnapshot } from './visualizat
 
 export type AgentId = 'claude' | 'codex' | 'gemini' | 'opencode' | 'pi' | 'openrouter';
 
+/** What the Paste badge under the message box would paste (`clipboardProbe.ts`'s summary). */
+export interface ComposerClipboardInfo {
+	readonly kind: 'text' | 'link' | 'image' | 'files';
+	/** The badge's words: "Paste image", "Paste 3 files". */
+	readonly label: string;
+	readonly detail?: string;
+	readonly names?: readonly string[];
+	readonly count?: number;
+}
+
 export interface ChatModel {
 	readonly id: string;
 	readonly label: string;
@@ -673,6 +683,10 @@ export interface WorkdirState {
 	/** The working folder is a separate copy of a GitHub repository. */
 	readonly copy?: RepoCopy;
 	readonly references: readonly RepoReference[];
+	/** Folders the conversation also works in, beside `current` — writable, unlike `references`. */
+	readonly extraFolders?: readonly WorkdirFolder[];
+	/** Those are the window's other folders, taken by default rather than chosen. */
+	readonly extraFromWindow?: boolean;
 	/** Repositories opened lately, `owner/name`, newest first. */
 	readonly recentRepos: readonly string[];
 	/** A GitHub operation of the tab in front under way: what it is doing, in a few words. */
@@ -960,12 +974,23 @@ export interface ChatViewState {
 	readonly usageAlert?: UsageAlert;
 }
 
+/**
+ * What a scheduled message waits for besides its time: `reset` names the plan
+ * limit whose reset it was set for ("5-hour limit"), `free` the share of every
+ * limit that must be free (a limit's use only drops at its reset, so that is a
+ * time too). `at` is computed from the limits when it is chosen; this is what
+ * the card says, and what the host checks again when the time comes.
+ */
+export type SendUntil = { readonly reset: string } | { readonly free: number };
+
 export interface PendingSend {
 	readonly id: string;
 	readonly text: string;
 	readonly kind: 'steer' | 'queue';
 	/** A `queue` message scheduled for a time (epoch ms): it goes out then, or when the turn running at that moment ends. */
 	readonly at?: number;
+	/** Why it waits for `at`: a plan limit resetting, or enough of the plan free again. Shown on its card. */
+	readonly until?: SendUntil;
 	/** A `steer` message the agent can still drop (Claude Code); its × asks it to. */
 	readonly withdrawable?: boolean;
 	/** The agent has been asked to drop it and has not answered yet. */
@@ -1144,6 +1169,12 @@ export type HostToView =
 	| { readonly type: 'exchangeBrowser'; readonly message?: string }
 	| { readonly type: 'usage'; readonly usage: readonly AgentUsage[]; readonly stats?: ChatStats; readonly loading: boolean }
 	| { readonly type: 'flashTab'; readonly id: string }
+	/** The Workspaces panel chose a project to show (`id`), or every project (none). */
+	| { readonly type: 'projectFilter'; readonly id?: string }
+	/** The Workspaces panel's × on a chat: close it as its own × would, asking first while it works. */
+	| { readonly type: 'closeTabAsk'; readonly id: string }
+	/** The Workspaces panel's Close All Chats on a project: close these, asking once while any works. */
+	| { readonly type: 'closeTabsAsk'; readonly ids: readonly string[] }
 	/** `dock`: the terminal stays in front with its pinned conversation docked under it — show the messages and focus that box. */
 	| { readonly type: 'focusInput'; readonly dock?: boolean }
 	/**
@@ -1159,8 +1190,11 @@ export type HostToView =
 	| { readonly type: 'terminalSettings'; readonly settings: TerminalSettings }
 	/** The answer to `terminalPasteRequest`: the clipboard's text, to be pasted into that terminal. */
 	| { readonly type: 'terminalPaste'; readonly id: string; readonly text: string }
-	/** The answer to `composerClipboard`: whether the clipboard holds text, and the text itself for `paste`. */
-	| { readonly type: 'composerClipboard'; readonly hasText: boolean; readonly text?: string }
+	/**
+	 * The answer to `composerClipboard`: what the clipboard holds (`clip`, absent when nothing can be pasted),
+	 * the text itself for a `paste` of text, a few lines of it or a scaled image for `preview`.
+	 */
+	| { readonly type: 'composerClipboard'; readonly hasText: boolean; readonly clip?: ComposerClipboardInfo; readonly text?: string; readonly preview?: string; readonly image?: string }
 	/**
 	 * The answer to `attachmentPreview`: what an attachment badge's hover card shows — a picture (a `data:` URL of
 	 * an image the attachment is or names, at most 4 MB) or the start of its text. Neither when there is nothing to show.
@@ -1253,6 +1287,8 @@ export type ViewToHost =
 	| { readonly type: 'watchAgentProcesses'; readonly on: boolean }
 	/** Keyboard focus entered or left this chat's webview: drives `hoverdeck.chatFocused`, the Cmd+W (close chat tab) keybinding's condition. */
 	| { readonly type: 'chatFocus'; readonly focused: boolean }
+	/** The project filter of the tab strip changed (none: every project), for the Workspaces panel. */
+	| { readonly type: 'projectFilterChanged'; readonly id?: string }
 	| { readonly type: 'connectChat'; readonly chatId: string; readonly targetChatId?: string }
 	| { readonly type: 'disconnectChat'; readonly chatId: string; readonly targetChatId: string }
 	| { readonly type: 'connectExchange'; readonly url: string; readonly pointId: string; readonly key?: string; readonly password?: string }
@@ -1266,8 +1302,9 @@ export type ViewToHost =
 	| { readonly type: 'soundSettings'; readonly action: 'set'; readonly enabled?: boolean; readonly activeChat?: boolean; readonly sound?: ChatSound; readonly volume?: number; readonly repeat?: number; readonly notify?: boolean; readonly notifyAway?: boolean; readonly githubRun?: ChatSound | 'none'; readonly githubRunNotify?: boolean; readonly terminal?: ChatSound | 'none'; readonly ownTerminal?: ChatSound | 'none' }
 	/** An agent finished: the host shows it as a system notification (editor only; Chrome and the website use the page's own). */
 	| { readonly type: 'osNotify'; readonly title: string; readonly text: string }
-	/** The empty message box asks whether the clipboard holds text (`peek`), or for that text (`paste`). Editor only. */
-	| { readonly type: 'composerClipboard'; readonly action: 'peek' | 'paste' }
+	/** The Paste badge asks whether the clipboard holds text (`peek`), for its start (`preview`, the hover card), or for it (`paste`). Editor only. */
+	/** `fresh`: the window or the box just got focus, or something was copied, so the OS is asked again. `chatId`: the conversation a paste is for. */
+	| { readonly type: 'composerClipboard'; readonly action: 'peek' | 'preview' | 'paste'; readonly fresh?: boolean; readonly chatId?: string }
 	/** A badge's hover card asks what to preview: `entry` for a sent message's badge, as `openAttachment`. */
 	| { readonly type: 'attachmentPreview'; readonly id: string; readonly entry?: number }
 	/** Chrome and the website: send more of the conversation's earlier turns. Answered by the surface's bridge. */
@@ -1308,7 +1345,7 @@ export type ViewToHost =
 	 * `queue`: hold it until the running turn ends, then send it as a turn of its
 	 * own (⌘/Ctrl+Enter). Otherwise, during a turn, it is added to that turn.
 	 */
-	| { readonly type: 'send'; readonly text: string; readonly tabId?: string; readonly mode?: 'queue'; readonly at?: number }
+	| { readonly type: 'send'; readonly text: string; readonly tabId?: string; readonly mode?: 'queue'; readonly at?: number; readonly until?: SendUntil }
 	/** A queued message taken back before it was sent. */
 	| { readonly type: 'unqueue'; readonly id: string }
 	/**
@@ -1316,7 +1353,7 @@ export type ViewToHost =
 	 * when absent), sent now (into the running turn if there is one), or given a
 	 * send time (`at`) or none ("when the turn ends").
 	 */
-	| { readonly type: 'queueAction'; readonly id: string; readonly action: QueueAction; readonly before?: string; readonly at?: number }
+	| { readonly type: 'queueAction'; readonly id: string; readonly action: QueueAction; readonly before?: string; readonly at?: number; readonly until?: SendUntil }
 	| { readonly type: 'resumeQueue'; readonly tabId: string }
 	/** The "/" menu: the tab in front starts over; its conversation stays in the history. */
 	| { readonly type: 'clearChat' }
@@ -1514,6 +1551,11 @@ export type ViewToHost =
 	| { readonly type: 'setWorkdir'; readonly path?: string }
 	/** The folder button's "Choose folder…": the system's folder dialog. */
 	| { readonly type: 'chooseWorkdir' }
+	/**
+	 * The folders the conversation also works in, beside its working folder: `add` one by its
+	 * path, `choose` some in the system dialog, `remove` one (`ChatTab.extraFolders`).
+	 */
+	| { readonly type: 'extraFolder'; readonly action: 'add' | 'choose' | 'remove'; readonly path?: string }
 	/** The folder button opened: list the tab in front's working folder. */
 	| { readonly type: 'gitCommit'; readonly folder: string; readonly tabId: string; readonly scope?: 'staged' | 'all'; /** Push afterwards, publishing a branch with no upstream. */ readonly push?: boolean; /** The user's own message: no agent is asked. */ readonly message?: string }
 	| { readonly type: 'gitIndexAction'; readonly folder: string; readonly tabId: string; readonly action: 'stage' | 'unstage'; readonly path?: string }

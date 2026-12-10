@@ -26,11 +26,20 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(terminal) **Terminal tabs** — open a shell or an agent's own CLI in a chat tab; pin it to a conversation and its agent reads it and, with your approval, types.
 - $(coffee) **Keep awake** — use the cup at the top to prevent sleep for a set time or until all agents and sub-agents finish.
 - $(eye) **View Mode** — choose Minimal, Compact or Standard in the approval menu to control how much work, tool use and thinking is shown.
+- $(list-tree) **Workspaces** — the panel on the left lists your chats by project; pick a project to show only its chats.
 - $(files) **Chats across tabs and windows** — open chats with the top +; right-click tabs to move them between the sidebar, tabs and windows with drafts and attachments intact.
 - $(git-commit) **Commits and branches** — bottom right: commit with a generated message, switch branches or create one with a generated name.
 - $(device-camera-video) **Record video** — record browser tabs from their toolbar, up to 4K, into the chat.
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
+
+## 1.2.0 — 2026-12-10
+
+- **Several folders in one conversation** — a multi-root window gives the chat all its folders, and the folder button's *Also works in* adds more; the agent may edit them, and the Git window shows their repositories.
+- **Workspaces panel** — a panel in the side bar lists the chat's tabs by project, with what each one is doing; choose a project to show only its chats, or start a new chat there with +.
+- **Paste badge** — under the message box, it says what the clipboard holds (text, a link, an image, files) and pastes it with one click; hover it for a preview.
+- **Send when the limit frees up** — schedule a message for when a plan limit resets, or for when enough of it is free again.
+- **Resolved conflicts are committed** — Commit stages a merge conflict you fixed in the file but never staged; one git left with a single side is still refused, by name.
 
 ## 1.1.4 — 2026-12-08
 

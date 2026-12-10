@@ -6732,6 +6732,7 @@ the folder and GitHub rows only, and nothing is chosen by default, query or not 
   units at most, no NUL; refused otherwise) and commits verbatim. The text outlives the
   window closing and is cleared only once its commit was seen running and ended without an
   error, or when the folder changes.
+  **A merge conflict fixed in the file and never `git add`-ed is staged by Commit** (reported: Commit and Push said "resolve merge conflicts" after the conflict was resolved; git counts a conflict as resolved only once it is staged). `unmergedFiles` in `gitCommit.ts` reads `git status` for unmerged paths: a text conflict both sides changed (`UU`, `AA`) whose working file has no `<<<<<<<` / `>>>>>>>` line left is staged (`-C <top> --literal-pathspecs add`) before the commit; one with markers, a binary file (it holds one side and no marker) and a file deleted or added on one side (`UD`, `DU`, `AU`, …: `git add` or `git rm` is the user's choice) refuse the commit by name, and nothing is staged then. `=======` alone is not a marker: it is also a Markdown heading. **Markers are as long as the file's `conflict-marker-size`** (7 unless set, read in the same `check-attr` call): `.gitattributes` makes them longer or shorter, and a pattern of exactly seven committed a file with ten-character markers, while one of seven or more passed `<<< HEAD` under size 3. **The add runs from the repository's top**: `git status` names files from there while a pathspec is read from the current directory, and from a working folder below the root `a.txt` failed, or staged `sub/a.txt` — an edit the user never staged. **No markers is not "resolved" when git wrote none**: a path whose `merge` attribute is unset (`-merge`, common for lock files), `binary` or a custom driver gets one side in the working file and no marker, so it read as fixed and was committed with the other side gone. `git check-attr -z merge conflict-marker-size` is asked for every candidate; only `unspecified`, `set`, `text` and `union` (the values that write markers) let a file through, the rest refuse as "git kept one version". **`unspecified` is `merge.default` when the user set one** (`git config --get merge.default`): `check-attr` still answers `unspecified` there, and `merge.default=binary` keeps one side. **A binary version in the index counts, not only in the working file**: git merges a file as binary when any of base, ours or theirs has a NUL in its first 8000 bytes, so ours text against theirs binary leaves our text with no marker — staged and committed with theirs gone. `binaryInIndex` reads the stages with `ls-files -u -z` and asks `git diff --numstat` of the blobs (no path, so content alone; `-\t-` is binary) and refuses such a file as binary. A conflicted symlink (`lstat`, not a regular file) is refused the same way. A file `rerere` resolved is still staged: that resolution is one the user recorded.
   Commit generates a message using the chat's selected agent, model and effort, then runs
   `git commit`. The text request runs separately without tools or conversation history. The default
   prompt asks for a subject `type(TASK-ID): summary` — a conventional type, the ticket key only when
@@ -6930,6 +6931,83 @@ Asked for: a working folder whose subfolders hold their own repositories (clones
 - **A push question names its repository** (`pushKey` takes the folder, and the view clears `remoteConfirm`, `publishRemoteChoice` and `pushAfterCommit` on any repository change): a yes given about `main` in one repository otherwise pushed `main` of the next tab picked.
 - **The repository list is looked for again only while the view is seen** (or a remote surface watches), and a pass that missed a repository whose `.git` is still there keeps it: the walk stops at its limits, and a slow pass would quietly move the footer off the pick.
 - **Not built yet**: the Branches window's "All repositories" mode (one table, switch or create a branch in several at once), "Commit in all", the pick kept with the conversation, and the Files tab's branch badge on a repository folder. Designed in the chat's mock-up; not run inside VS Code yet.
+
+#### More than one folder in a conversation
+
+Asked for after VS Code 1.150's multi-folder sessions (`sessions.workspaces.enabled`): a
+conversation works in its working folder **and** in folders added beside it — writable, unlike
+the read-only GitHub references. `StoredChat.extraFolders`; `ChatTab.extraFolders` /
+`projectRoots`; the type is `ProjectRoots` in `agentProtocol.ts` (`projectRoots`, `mainRoot`,
+`extraRoots`, under test in `projectRoots.test.ts`).
+
+- **The window's other folders by default.** A multi-root window used to give the chat only its
+  first local folder (`_windowCwd`); the others were invisible to the agent. While a conversation
+  follows the window's folder and nobody changed its list (`extraFolders` absent), its extra
+  folders are the window's other local folders (`TabHost.windowFolders`). A list, even empty, is
+  the user's choice and is kept; picking another working folder drops the window's default.
+- **Only beside a project.** No extra folder with no project — the home directory, or no folder
+  (#447): Codex would otherwise get `workspace-write` around the home directory. `_extraFolder`
+  refuses a folder that is too wide (`isTooWide`: the home directory, any folder holding it such as
+  `/Users`, a file-system root — by real path, so a link to `/` is `/`), a folder inside the working
+  folder and one that is gone; the `extraFolders` getter applies the same test, so a stored or
+  window folder that wide is never handed to an agent. A folder that disappears later is left out
+  at the next start.
+- **Given to each agent:** Claude Code `--add-dir=` (with the references, deduplicated); Codex the
+  dotted config key `sandbox_workspace_write.writable_roots` on `thread/start` / `resume` / `fork`
+  — measured on codex-cli 0.176: the answer's `sandbox.writableRoots` lists them, and the dotted
+  key keeps the user's own `network_access` — and, for a folder added after the thread started, a
+  turn's `sandboxPolicy` (`_turnSandbox`, sent only when the list changed; that half is read from
+  the 0.176 schema, not measured). **A turn's policy replaces the thread's whole**, so it is built
+  on the `sandbox` the thread answered with (`_noteSandbox`): its `networkAccess`, and its own
+  writable roots minus **every** one we ever added in the session (`_rootsGiven`): the thread's answer is from its start and still lists the folders given then, so subtracting the last list alone put a removed folder back at the next change (A removed, then B added: `[A, B]`; measured against the 0.176 answer). `_rootsSent` is recorded only once `turn/start` answered, or a refused turn lost the change. Sent bare, it took away a user's `network_access`. Gemini, OpenCode and Pi have no such flag: they only count the
+  folders as inside for the approval menu (`setRoots`). Every agent is told the list in one line
+  with the next message whenever it changed (`_foldersNote`, `foldersTold` on the chat). A send that
+  did not reach the agent — it threw, was given up, or a waiting Claude message was withdrawn —
+  puts `foldersTold` back (`_foldersNoteUnsent`, #540's rule), only if no newer list was told since.
+- **The approval menu's "Files in the project" covers every folder of the conversation**:
+  `outsideProject` takes the list, resolves a relative name against the working folder, and a file
+  is inside if it is inside any of them (symlinks followed per #485). Uploads use it too.
+- **Added any time, a running conversation included.** An extra folder moves no session: Codex
+  and the ACP agents take it in place (`AgentSession.setRoots`), Claude Code is let go once quiet
+  and resumed by its `ref` with the new `--add-dir` (`restartSession`), as for references. Its
+  `setRoots` takes the list **for approvals at once** (`_approvalRoot`) and answers `false`, which
+  is what asks for the restart: a folder removed during a turn stopped counting as the project
+  only after it, and Auto approved its edits until then. The process keeps its `--add-dir` and
+  `readDirs` to the restart.
+  OpenRouter is left alone (`_applyRoots`): it has no file tools, and a restart would drop the
+  tool results its rebuilt history cannot carry. **A change of the window's folders reaches running
+  conversations too**: `onDidChangeWorkspaceFolders` calls `ChatTab.windowFoldersChanged`, which
+  applies the new list to a conversation that follows the window (no `folder`, no `extraFolders`)
+  — the roots were otherwise fixed when the session opened. **A toolbar skill's background run
+  gets the tab's read-only directories too** (`ChatTab.readDirs`, passed to `ToolbarRuns.start`),
+  or the variable below was set over a held-back extra folder.
+- **CLAUDE.md of an extra folder is read.** Measured on Claude Code 2.1.330: a folder given with
+  `--add-dir` has its CLAUDE.md ignored unless `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`
+  (answer `NONE` without it, the planted word with it). The variable is set when there are extra
+  folders and **no** read-only directory: it covers every `--add-dir`, and a GitHub reference's or
+  a held-back folder's instructions are someone else's (`ChatTab._readDirs` lists a held-back
+  extra folder among them for that reason). Codex reads AGENTS.md from its working folder only.
+- **Git sees them.** `_tabRepos` adds each extra folder's repositories (named after the folder)
+  to the working folder's, so the Git window shows them as repository tabs and every footer path
+  accepts them; `GitAccess.launch` takes the list, so a Git mutation in any of the folders and an
+  agent working there wait for each other, and `_busyGitFolders` counts them. **`launch` resolves
+  every folder's identity first and then checks them all with no await before `start`**: an await
+  between two checks let a branch switch of a folder already checked register unseen.
+- **Holding a folder back or trusting it reaches the tabs that have it as an extra folder too**
+  (`_tabsWorkingIn`, every surface): a Claude session restarts its own process (a model change)
+  with the `readDirs` it was opened with, so an extra folder cloned into and held back kept
+  `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD` over its untrusted CLAUDE.md until a new session.
+- **Real paths are the file system's spelling** (`realFolder`, `realpathSync.native`): the
+  JavaScript `realpathSync` keeps a case-insensitive volume's path as typed, so `/USERS` passed
+  `isTooWide` while `outsideProject` read the home directory as inside. `isFolder` keeps its answer
+  5 s: `extraFolders` is read on every state post.
+- **UI:** the folder button's window has an *Also works in* group — each folder (a click offers
+  Remove) and *Add a folder…* (the window's and recent folders, then the system dialog, several at
+  once). The footer shows `path · +N`; the tooltip names them. `extraFolder` is editor-only.
+- Kept for a tab nothing was sent from in `openTabs.extraFolders`; New Chat, Clear and "Close
+  this chat, start …" carry the list as they carry the folder.
+- **Not built:** Commit in every repository, a worktree for every folder, named folder sets
+  (`.code-workspace`), Gemini's `--include-directories`. **Not run inside VS Code yet.**
 
 #### A GitHub repository, three ways
 
@@ -8610,6 +8688,67 @@ name are numbered. Nothing changes while only one project is open.
 Verified: the leaves under `npm test`, typecheck, and the bar, the list and the drawer in headless
 Chrome against the built `chat.js`. **Not run inside VS Code yet.**
 
+### The Workspaces panel: the chat's tabs by project, in the primary side bar
+
+Asked for: a panel on the left listing the projects of the chat's tabs, filtering the chat on the
+right. A tree view, `hoverdeck.chatWorkspaces`, in an activity bar container of its own
+(`hoverdeckWorkspaces`, `media/workspaces-activity.svg`); the chat's title bar has a `$(list-tree)`
+button (`hoverdeck.chat.showWorkspaces`, `navigation@0`) that opens it. Code:
+[src/chat/workspacesTree.ts](src/chat/workspacesTree.ts) and the *Workspaces panel* methods of
+`ChatViewProvider`. Decisions:
+
+- **A native `TreeView`, not a second webview**: hover buttons (`view/item/context`, `inline`),
+  selection, keyboard and theming are VS Code's, and nothing is drawn over a browser tab (#10).
+- **It shows the side bar chat's tabs only** (the provider registered in `extension.ts`); chat
+  panels and windows are not listed.
+- **The rows are the strip's own summaries** (`ChatTabSummary`), recorded in `_post`'s timer by
+  `_noteWorkspaces` and fired to the tree only when they change (the `signal` left out) — a
+  streaming reply posts every 40 ms and changes none of it. `requestWorkspaces` posts once when the
+  panel is shown before the chat has posted anything.
+- **All workspaces, then the projects beside it, then their chats** (two levels: an "All
+  workspaces" row first, asked for in place of a "Workspaces" folder holding the projects).
+  Choosing All workspaces clears the filter, a project sets it, a chat
+  brings it forward (`hoverdeck.chat.workspaces.open`). The filter is the strip's own `projectFilter`:
+  the host posts `projectFilter`, the view runs `chooseProject` and reports back with
+  `projectFilterChanged` (editor-only in `commands.ts`, sent only where the control is on) whatever it
+  ends at, so the panel's "Shown" mark is what the strip shows. **The filter now holds in the wide
+  drawer too** (headings of other projects hidden), and the project bar shows there while a filter
+  is on, so it can be undone from the chat.
+- **+ on a project** (`newChatInProject`): a chat beside a tab of that project, taking its folder,
+  copy and references; an empty chat of the project is brought forward instead, and the
+  `maxEmptyTabs` limit refuses in the status bar. **× on a chat** posts `closeTabAsk`: the view
+  closes it through the tab's own × (`closeFromStrip`), so a working, queued or pinned tab asks in
+  its popover. **Asking never changes the tab in front** (`revealForQuestion`): choosing the tab's
+  project selected one of its tabs and cleared its unread mark. In the narrow strip a tab hidden by
+  the filter is off the strip and the question hangs from the +N button; in the wide drawer the
+  filter is lifted (that selects nothing) and a folded group opened, or the question stood at the
+  drawer's top left. **The title bar's + and the "All workspaces" row's + are
+  `hoverdeck.chat.workspaces.newChatHere`, titled "New Chat"**: one command title is every
+  surface's, and "New Chat in This Project" there named a project that was not there.
+- **With one project the "All workspaces" row is left out** (asked for): it would show the same
+  chats as the folder below it.
+- **Close All Chats in a project's context menu** (`hoverdeck.chat.workspaces.closeProject`, asked
+  for) posts `closeTabsAsk` with that project's tabs; the view closes them as the strip's Close all
+  chats does (`closeChats`), asking once under the first of them (`closingMany`) while any works,
+  holds a queue or is pinned — its project put on show first when a filter hides it.
+- **A row says what the chat does**: the icon (`loading~spin` green while thinking, a yellow bell
+  while it waits for an answer, blue check unread, orange error, violet clock / amber hourglass for
+  scheduled / queued messages) and the description ("2 agents · 1 scheduled"; `●` marks
+  the chat in front, which is also revealed and selected while the panel is visible). **No word
+  "Thinking" in the panel** (asked for: the spinner says it); the chat row's tooltip keeps it. The tooltip
+  is a plain string: a title is the user's or a model's words.
+- **A project row shows where it lives after its name** (asked for): `ChatViewProvider.projectPath`
+  — the folder of a tab in it, `~`-shortened, or the GitHub repository of a separate copy. Read in
+  the editor only; `ChatTabSummary.project` stays a hash, since the summary goes to Chrome and the website.
+- **The strip marks queued and scheduled messages too** (asked for, for a tab not in front):
+  `tabQueueBadge` — an amber hourglass with the count while messages wait for the turn's end, a
+  violet clock once one is scheduled (the colours of their cards), in the tab, the tab list and the
+  collapsed rail; `tabShown` carries `queued` and `scheduled`. The chat's own icon (`tabKindMark(status, t)`) turns
+  into that clock or hourglass, in the same colour, while the tab is not working, waiting or
+  failed — those statuses keep their icon, the badge still counts. `tabDrag.test.ts` lifts the two
+  helpers with `fillTab` (#521).
+- **Not run inside VS Code yet.**
+
 ### Asking another agent: a second opinion in a new tab
 
 Asked for: a user who does not trust one agent's answer — a bug, the wrong design, a weak
@@ -8716,7 +8855,12 @@ into the wrong one, or with nobody watching:
 
 **A notice card (`.row.rich-notice`) is padded `7px 12px`**, less above and below than at the sides (asked for): the text's line height adds the rest, so the space reads even. Its time is drawn **outside** the card, under its bottom-right corner (`.rich-notice-time`, absolutely placed against the row, which keeps 22px of margin below for it; asked for). `preview-src/richSmoke.ts` checks both. A copy button at the card's bottom right, on hover (`corner-copy` in `richViews.ts`, asked for), copies the notice's text and reason only — not its time or its action buttons.
 
-**Send becomes Paste while the box is empty and the clipboard holds text** (asked for; `renderPaste` in `chat.ts`, `_composerClipboard` in `chatView.ts`). Same button, same place, a clipboard-and-page SVG of our own (`pasteGlyph`; codicons has no paste mark — `clippy` and `insert` were turned down) on the outlined disc Stop uses (`.send.paste`, asked for: paler than Send); nothing running, no draft chips (pinned terminals do not count), no file paste under way. The view asks the host `composerClipboard` `peek` (only whether there is text) when the box empties, on window and box focus, after a copy or cut, and every 2.5 s while the view has focus — never on every state post; a press asks `paste` and the text goes in at the caret through `pasteAttachmentTokens` (so `[att:…]` markers become chips) or as plain text. The host reads `env.clipboard` and answers straight to a ready view (`_postTerminal`), refusing more than 1 000 000 characters in the status bar. Editor only (`machine` row in `commands.ts`): Chrome and the website keep a plain Send. While Paste shows, the send menu does not open. **Not run inside VS Code yet.**
+**Paste is a badge at the end of the chip row under the message box** (asked for; it used to take Send's place while the box was empty, and Send is plain Send/Stop again). `pasteChip` in `chat.ts`, `_composerClipboard` in `chatView.ts`, the reading in the leaf [src/chat/clipboardProbe.ts](src/chat/clipboardProbe.ts) (under test): a `chip chip-paste` with the clipboard-and-page SVG (`pasteGlyph`; codicons has no paste mark), drawn like a suggestion — dashed border, no fill (asked for) — after the suggestions, linked chats, pinned browser tabs, terminals and MCP pins. **It says what it would paste** (asked for): Paste text, Paste link, Paste image, Paste file / folder / N files / N items, set in place (`pasteChipLabel`). Shown whatever the box holds and whether or not a turn runs — so typing does not make it come and go and move the box; not while a file paste is being attached. Built once and moved to the row's end on each rebuild (#365); its `mousedown` is prevented so the caret stays in the box.
+- **What it is** (`summarizeClipboard`): files copied from disk first — a Finder copy also carries the name as text and the icon as an image —, then an image when there is no text or the text is only its address (a browser's Copy image), then a single http(s) address as a link, then text. Text beside an image (spreadsheet cells and a picture of them) is text. **Formats nothing here can paste (a design tool's own) show no badge**: a button that does nothing is worse than none.
+- **How the clipboard is read without load**: the text through `env.clipboard` (in process, every look); everything else through one short OS helper that only lists the formats and the file paths and asks `NSImage.canInitWithPasteboard` — nothing decoded (macOS JXA, ~45 ms; Windows PowerShell with Windows Forms, `-STA`; Linux `wl-paste --list-types` / xclip `TARGETS`). `ClipboardProber` (one for every chat surface) asks it again only when the text changed, the view asked for a fresh look (window or box focus, a copy or cut: `fresh`, at most every 1 s, 3 s on Windows), or the last answer is 8 s old (30 s on Windows); one question at a time. The view still peeks every 2.5 s while it has focus, which is a text read when nothing changed. Folders among the first eight paths are told by `stat`, **once per OS answer** (`clipboardFolders`, a `WeakMap` on the prober's answer, each `stat` bounded at 1.5 s): asked on every 2.5 s peek, a stalled mount held the badge. On Linux an image is offered only when `image/png` is: that is the one type `readClipboardImage` reads there. A paste of files takes the tab before the OS is asked and checks it still holds the chat after (`pasteClipboardAsLinks(chatId)`), or they landed in whichever tab was in front by then. Text pasted from the badge goes in through `insertIntoInput`, so ⌘Z takes it back (#588).
+- **The hover card** asks `preview` on each opening (a fresh key `clipboard:N`): the first 600 code points of text, the file names (eight, then "… and N more"), or the image scaled to a longer side of 360 px as a PNG `data:` URL with its size beside it (`readClipboardImage(360)`; on Linux the PNG as it is, refused past 4 MB, and the card then says the image has no preview — it said "nothing on the clipboard can be pasted" beside a badge whose click pasted it).
+- **A click** acts on what the clipboard holds then: text and links go in at the caret through `pasteAttachmentTokens` (so `[att:…]` markers become chips) or as plain text, refused past 1 000 000 characters; files are attached by path (`pasteClipboardAsLinks`, as Paste as Link to File); an image is read whole as PNG and attached like an image pasted into the box (`_attachPastedBytes`, shared with `_pasteFile`: saved under the project's `files`, sent as an image block), named `clipboard-<time>.png`. The press carries `chatId`, and the host acts only for the tab in front still holding it.
+- Editor only (`machine` row in `commands.ts`): Chrome and the website have no badge. Measured on macOS against a named pasteboard (an image, two paths); **the Windows and Linux helpers have not run, and the badge has not been run inside VS Code yet.**
 
 **The message box grows with its text up to half the chat's height, then scrolls** (asked for; it stopped at 200 px). `naturalInputMax` in `chat.ts`: the footer at most half the column, never under 120 px; `autosize` measures it before collapsing the box and sets `--input-max` on `.input-area`, which both CSS caps read (the pins' 32 px margin is already taken off, since it is part of the footer). The column's own height changing runs `autosize` again (`expandResize`, which ignores the footer growing with the text).
 
@@ -8768,7 +8912,11 @@ choose Send now or Send later (later by default); and a message can be sent at a
 - **The send menu's Send later is offered whenever ⌘Enter would queue** (`queueBehind`): a turn
   running, a paused queue, or an unscheduled message still waiting. It used to ask `running` alone,
   so between two queued messages (the drain's half second, or a queue held by a turn that ended)
-  the row was disabled while ⌘Enter, which the host decides, queued fine (reported).
+  the row was disabled while ⌘Enter, which the host decides, queued fine (reported). **It is the
+  host's `_queue` test field for field**: the tab in front `busy` (a prompt not yet taken in,
+  background agents still at work — the turn may have ended), any unscheduled pending send (a steer
+  included, not only `queue`), or a paused queue. Asking `running` missed the turn that ended with
+  agents still working, and the row stayed disabled while ⌘Enter queued (reported a second time).
 - **Send now on a queued card** (`queueAction` `sendNow`) moves it into the running turn as a
   steer, or sends it at once when the tab is idle. A background toolbar run waiting in the queue
   can be sent now but not scheduled.
@@ -8784,12 +8932,57 @@ choose Send now or Send later (later by default); and a message can be sent at a
   passed by the time it arrives is due and goes as a queued message does — the same as a
   message whose time passed during a reload. A background toolbar run is refused a time by
   the host too (`scheduleQueued`), since it is not saved with the open tabs.
+- **When the limit frees up** (asked for: "send when the short limit resets, or the long one, or
+  when 90 % is free", simply). A section of the same picker (`limitSection` in `chat.ts`), first
+  when any limit is 80 % used or more, else after the times: a row per plan limit still to reset
+  ("When the 5-hour limit resets · 97% used · 14:41", `limitResets`) and "When [90]% of the
+  limit is free" with the number typed in (kept per device, `hoverdeck.chat.freePercent`;
+  `whenFree`). **Both are times, not conditions polled**: a limit's use only drops at its reset,
+  so "N % free" is the latest reset among the limits used past `100 − N`, and "free now" just
+  queues it for the turn's end. A minute's margin is added (`limitMarginMs`, written twice — in
+  `sendSchedule.ts` and `usageAlert.ts`) so the provider has turned over first. It goes to the
+  host as an ordinary schedule plus `until` (`SendUntil`: `{ reset: label }` or `{ free: N }`,
+  checked by `readSendUntil`, saved with the open tabs), which the card and the Prompts tab show
+  ("When the weekly limit resets · Mon 09:01 · in 3 days"). **When it comes due, a `free` wait is
+  asked again** (`ChatTab._settleLimitWaits` → `TabHost.limitWait` → `limitWaitUntil` over the
+  agent's current limits): a limit that filled up meanwhile moves it to that limit's reset. The
+  agent is the tab's selection (`limitWait(tab, …)` → `_selection(tab).agent`), never `chat.agent`,
+  which in a tab nothing was sent from is still the agent it was created with — the pill may say
+  Codex while the re-check read Claude's limits. A
+  `reset` wait is not asked again — past its time the figures are the next period's, and waiting
+  for their reset would wait a whole period. The limits are the tab in front's agent's
+  (`state.usage.windows`); with none known yet the section says to open `U`. A limit that names
+  no reset time cannot be waited for and the row says so. **A reason that does not read is dropped,
+  never the message**: `readChromeChatCommand` keeps the send or the schedule and leaves `until` out
+  (a limit name is the CLI's — a Codex `limitName` or a model's display name — so its length is
+  bounded at 200 only to keep the card readable); it used to refuse the whole Chrome or website send.
+  The percent box steps from `min="0"` (the browser counts `step` from `min`; from 1 the arrows went
+  91, 96 and never reached 100), and a limit row whose reset passed while the picker stood open
+  disables itself and says so instead of ignoring the click. **Not run inside VS Code yet.**
+- **The picker is drawn like the keep-awake popup** (asked for: "borrow from keep awake"):
+  `paramsPopup` gets the `sched-form` class (`openAbove`'s `form`, cleared by `closePopups` like
+  `repo-form`), 320 px, no padding. A sticky hero (`.sched-hero`: an icon in a ring, "Send later /
+  Choose when", or for a card "Scheduled / 03:26 / in 1 h 30 min" in the scheduled purple, and the
+  **Unschedule** pill — `.sched-clear`, keep-awake's "Turn off" shape); "In a while" as four chips
+  (number, unit, the time under them); "Later" (evening, tomorrow, Monday) and the limits as
+  grouped cards with tinted icons (`schedCard`; a limit's tone by its use, the chosen `until` marked
+  `selected`), the `%` typed inside the free card's label; a date of one's own folded behind
+  **Pick a date and time** (`schedCustomOpen` keeps it between openings, open at once for a card
+  with a plain time). Purple (`--sched-tone`) is the accent because it is the scheduled card's
+  colour. Every time choice keeps the `sched-preset` class the smoke test counts. There is no
+  global `.primary` style, so the two Schedule buttons are styled here (`.sched-set`,
+  `.sched-free-go`) — the old picker's were plain text. Checked in headless Chrome with a dark
+  theme stub; the bootstrap smoke itself fails before the picker on two older checks (composer
+  height with pins, the send menu's row count), on HEAD as well.
 - **How a scheduled message goes**: it is a queue item with `at`. `ChatTab._due` treats it as not
   ready until its time; `_armSchedule` sets one timer at the nearest time (capped at 6 h and
   re-armed, since `setTimeout` takes at most 2^31-1 ms) that only posts, and the provider's drain
   then sends it like any queued message — at its time if the tab is idle, else when the turn then
   running ends. Undue items are passed over, so a scheduled message never blocks a Send later
-  behind it. VS Code has to be open: nothing sends while the extension host is gone.
+  behind it. VS Code has to be open: nothing sends while the extension host is gone, and the
+  computer awake — keep-awake's "until the agents finish" (this tab or all tabs) and automatic
+  mode hold it while a scheduled message waits (`holdsAwake`, see
+  [Keeping the computer awake](#keeping-the-computer-awake)); a timer hold does not.
 - **Scheduled messages survive Stop and a reload.** `_giveBackQueue(tab, keepScheduled)` gives
   back only the unscheduled ones on Stop; the scheduled are saved with the open tabs
   (`openTabs.scheduled`, by chat id) and read back by `scheduledOf`, which checks every field.
@@ -9554,6 +9747,10 @@ The cup in the chat view's title bar — beside New Chat, Chat History and Refre
 keeps the computer from sleeping: for a number of minutes or hours (the lists in
 `sleepProtocol.ts`, anything else refused), or **until the agents and sub-agents finish** — no
 tab busy, waiting on an approval, holding a queue, or running a toolbar skill in the background.
+**A scheduled message counts as a queue** (asked for: `ChatTab.holdsAwake`, which the provider's
+`working` reads): a sleeping computer fires no timer, so with "this tab" or "all tabs" on the hold
+lasts until the last scheduled message has gone out — however far away its time is. A paused
+queue holds nothing, its messages included. Automatic mode reads the same predicate.
 The choice is **per window** and lives in memory: a reload switches it off. The display may still
 sleep; only system sleep is held off.
 
@@ -12622,6 +12819,27 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      `elementFromPoint` are the frame's, so a target far down a frame taller than the window read as
      on screen, nothing scrolled, and the click failed. Judge a frame's target only once every frame
      owner on the way is itself wholly on screen; otherwise scroll as before.
+611. **"No markers left" read as "resolved" where git writes none** → under `-merge`, `binary` or a
+     custom merge driver a conflict leaves one side in the file and no marker, and Commit staged and
+     committed it with the other side gone. Ask `git check-attr merge` before trusting the markers.
+612. **A per-turn policy that replaces the thread's** → Codex's turn `sandboxPolicy` sent with only
+     `writableRoots` reset `networkAccess` to its default. Build it on what the thread answered with.
+613. **A width test that knows the home directory but not what holds it** → `/Users` or a link to `/`
+     passed as an extra folder, and Codex was given the whole home as a writable root. Refuse any
+     ancestor of home and any root, by real path.
+614. **Settings fixed when a session opens, changed by the window later** → a folder added to the
+     workspace never reached a conversation that follows the window's folders. Subscribe and apply.
+615. **A binary merge judged by the working file only** → git falls back to a binary merge when any
+     of base, ours or theirs is binary; ours text against theirs binary leaves our text and no
+     marker, and Commit staged it with theirs gone. Ask the index's stages, and `merge.default`.
+616. **Subtracting only the last change from a snapshot taken at the start** → Codex's thread
+     sandbox still listed a folder given at the start, so a removed folder came back with the next
+     change. Remember everything you ever added, and record a change as sent only once accepted.
+617. **An await between two lock checks** → a mutation of a folder already checked registered
+     while a later folder's identity resolved, and the agent started during a branch switch.
+     Resolve first, then check everything synchronously before starting.
+618. **`realpathSync` as canonical** → it keeps a case-insensitive volume's path as typed; compare
+     paths by `realpathSync.native`, or `/USERS` is not `/Users`.
 
 ## Special cases and non-obvious decisions
 
@@ -13135,6 +13353,12 @@ It does not touch the user's Chrome profile or expose a network debugging port.
   Check Connection says why. Moving the extension to the remote (`workspace` first) would put the
   server beside the assistants, but whether the `browser` proposal and CDP work from a remote
   extension host is unmeasured — decide that on a real remote before changing the order.
+
+- **A commit id is 40 or 64 hex digits** (`isCommitId` in `githubStatus.ts`). SHA-256 repositories
+  (`git init --object-format=sha256`, GitHub public preview since 2026-12-03, VS Code 1.150) have
+  64-digit ids. A `{40}` check rejected them in silence: the merged-PR check and the Actions runs
+  under a pull request did nothing there. Every other Git path here passes ids through `rev-parse`
+  and never parses their length; keep it that way. Checked against a real SHA-256 repository (git 2.54).
 
 The running log of quirks. **Append to this section whenever something turns out to be
 non-obvious** — see [Conventions](#conventions). One entry per item: what it is, and why it is

@@ -86,3 +86,32 @@ test('a nested repository and an agent in a folder containing it wait for each o
 	} finally { release(); }
 	await access.launch('/work', () => true, () => {});
 });
+
+test('an agent working in several folders waits for a mutation in any of them', async () => {
+	const access = new GitAccess(identity);
+	const release = await access.mutate('/other-worktree', () => []);
+	try {
+		await assert.rejects(access.launch(['/repo', '/other-worktree'], () => true, () => assert.fail('agent started during mutation')), /Git is updating/);
+		let started = false;
+		await access.launch(['/repo', '/third'], () => true, () => { started = true; });
+		assert.equal(started, true);
+	} finally { release(); }
+	await assert.rejects(access.mutate('/other-worktree', () => ['/repo', '/other-worktree']), /Wait for agents/);
+});
+
+test('a mutation of the first folder that registers while a later folder\'s identity resolves is seen', async () => {
+	let resolveSecond!: (key: string) => void;
+	const second = new Promise<string>(r => { resolveSecond = r; });
+	const access = new GitAccess(async folder => folder === '/extra' ? second : folder);
+	// An unrelated mutation in flight, so the launch looks the folders up at all.
+	const releaseOther = await access.mutate('/other', () => []);
+	let started = false;
+	const launch = access.launch(['/work', '/extra'], () => true, () => { started = true; });
+	await Promise.resolve();
+	// The working folder's branch switch registers while `/extra` still resolves.
+	const releaseWork = await access.mutate('/work', () => started ? ['/work'] : []);
+	resolveSecond('/extra');
+	await assert.rejects(launch, /Git is updating/);
+	assert.equal(started, false);
+	releaseWork(); releaseOther();
+});

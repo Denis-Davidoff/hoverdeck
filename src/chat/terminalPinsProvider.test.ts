@@ -405,7 +405,7 @@ suite('the pin announcement in a conversation', () => {
 		assert.equal(tab._pinAnnounced, 'newer');
 		unsent.call(tab, undefined, 'newer');
 		assert.equal(tab._pinAnnounced, 'newer');
-		assert.match(tabSource, /if \(!delivered\) \{ this\._pinNoteUnsent\(pinNote, signatureSent\); \}/);
+		assert.match(tabSource, /if \(!delivered\) \{ this\._pinNoteUnsent\(pinNote, signatureSent\);/);
 	});
 
 	test('the terminal\'s name cannot open a paragraph in the prompt', () => {

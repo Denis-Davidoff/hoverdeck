@@ -10,7 +10,7 @@ import { requestTitle } from './autoTitle';
 
 import * as vscode from 'vscode';
 import { JsonLineProcess, withTimeout } from './agentProcess';
-import { codexAgentThreadEvents, codexApproval, codexApprovalAnswer, codexEvents, codexPatchPaths, codexModels, codexSkillItems, codexSkills, codexUsage, type AgentEvent } from './agentProtocol';
+import { codexAgentThreadEvents, codexApproval, codexApprovalAnswer, codexEvents, codexPatchPaths, codexModels, codexSkillItems, codexSkills, codexUsage, extraRoots, mainRoot, type AgentEvent, type ProjectRoots } from './agentProtocol';
 import { CodexShells } from './codexShells';
 import { agentProcesses, processOwnerVariable } from './agentProcesses';
 import type { AgentBackend, AgentSession, BrowserServer, TurnInput } from './agents';
@@ -65,8 +65,19 @@ const idleShutdownMs = 30_000;
  * it writable, `~/.ssh` and the shell's rc files with it; such a thread stays
  * `read-only`, so an approved command that writes fails rather than reaching them.
  */
-function threadSettings(root: string | undefined) {
-	return { sandbox: root ? 'workspace-write' : 'read-only', approvalPolicy: 'untrusted', approvalsReviewer: 'user' } as const;
+function threadSettings(root: ProjectRoots) {
+	return { sandbox: mainRoot(root) ? 'workspace-write' : 'read-only', approvalPolicy: 'untrusted', approvalsReviewer: 'user' } as const;
+}
+
+/**
+ * The conversation's other folders as writable roots of the `workspace-write`
+ * sandbox — a dotted key, so the user's own `network_access` and the rest of the
+ * table stay as configured (measured on codex-cli 0.176: `thread/start` answers
+ * `sandbox.writableRoots` with them). None with no project: read-only stays read-only.
+ */
+function writableRoots(root: ProjectRoots): Record<string, unknown> {
+	const extra = mainRoot(root) ? extraRoots(root) : [];
+	return extra.length ? { 'sandbox_workspace_write.writable_roots': [...extra] } : {};
 }
 
 interface Pending {
@@ -325,7 +336,7 @@ export class CodexBackend implements AgentBackend {
 		return requestTitle(this._binary, this.id, model, context, signal, purpose, await privateTempDirectory('shared', 'runtime'), systemPrompt);
 	}
 
-	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string, _readDirs?: readonly string[], _ownSettings?: boolean, chatId?: string): AgentSession {
+	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string | readonly string[], _readDirs?: readonly string[], _ownSettings?: boolean, chatId?: string): AgentSession {
 		const session = new CodexSession(this, cwd, root, resume, () => this._forget(session), chatId);
 		this._all.add(session);
 		this._cancelIdle();
@@ -588,7 +599,7 @@ class CodexSession implements AgentSession {
 	constructor(
 		private readonly _backend: CodexBackend,
 		private readonly _cwd: string,
-		private readonly _root: string | undefined,
+		private _root: string | readonly string[] | undefined,
 		resume: string | undefined,
 		private readonly _onDispose: () => void,
 		private readonly _chatId?: string,
@@ -623,8 +634,55 @@ class CodexSession implements AgentSession {
 	}
 
 	/** The project folder, undefined with none open: what an edit outside the project is decided by. */
-	public get root(): string | undefined {
+	public get root(): ProjectRoots {
 		return this._root;
+	}
+
+	/** The extra folders the thread was started or last turned with, to tell a change from none. */
+	private _rootsSent: string | undefined;
+	/**
+	 * Every extra folder this session has given Codex, at a thread's start or with a turn. The
+	 * thread's own sandbox (`_threadSandbox`) is the answer from its start and still lists the
+	 * folders given then, so filtering it by the last list alone put a folder removed since
+	 * back among the writable roots at the next change (A removed, then B added: `[A, B]`).
+	 */
+	private readonly _rootsGiven = new Set<string>();
+	/**
+	 * The sandbox Codex answered the thread with (`workspaceWrite` only): a turn's own policy
+	 * replaces the thread's whole, so it carries this one's `networkAccess` and the rest —
+	 * sent without them, a folder added mid-conversation also took the user's network away.
+	 */
+	private _threadSandbox: Record<string, unknown> | undefined;
+
+	public setRoots(root: ProjectRoots): void {
+		this._root = root;
+	}
+
+	/**
+	 * A turn's own sandbox, sent only when the conversation's folders changed after the thread
+	 * started: a folder added mid-conversation becomes writable from the next turn. The
+	 * thread keeps the policy for the turns after it.
+	 */
+	private _turnSandbox(): { readonly params: Record<string, unknown>; readonly sent?: string } {
+		const extra = mainRoot(this._root) ? extraRoots(this._root) : [];
+		const key = JSON.stringify(extra);
+		if (this._rootsSent === undefined || this._rootsSent === key || !mainRoot(this._root)) {
+			return { params: {} };
+		}
+		for (const folder of extra) {
+			this._rootsGiven.add(folder);
+		}
+		const base = this._threadSandbox ?? {};
+		// The thread's own roots minus every one we ever added: a user's `writable_roots` stays.
+		const theirs = Array.isArray(base.writableRoots) ? base.writableRoots.filter((r): r is string => typeof r === 'string' && !this._rootsGiven.has(r)) : [];
+		// `sent` is recorded only once Codex took the turn: a refused `turn/start` changed
+		// nothing, and recording it there lost the change (a removal, above all) for good.
+		return { params: { sandboxPolicy: { ...base, type: 'workspaceWrite', writableRoots: [...theirs, ...extra] } }, sent: key };
+	}
+
+	private _noteSandbox(answer: unknown): void {
+		const sandbox = (answer as { sandbox?: unknown } | undefined)?.sandbox;
+		this._threadSandbox = sandbox && typeof sandbox === 'object' && (sandbox as { type?: unknown }).type === 'workspaceWrite' ? { ...(sandbox as Record<string, unknown>) } : undefined;
 	}
 
 	public send(input: TurnInput, model: string, effort: string | undefined): Promise<boolean> {
@@ -718,7 +776,11 @@ class CodexSession implements AgentSession {
 				}
 				return true;
 			}
-			const started = await this._backend.request('turn/start', { threadId, input: items, model, effort: effort ?? null, summary: 'auto' }) as { turn?: { id?: unknown } };
+			const sandbox = this._turnSandbox();
+			const started = await this._backend.request('turn/start', { threadId, input: items, model, effort: effort ?? null, summary: 'auto', ...sandbox.params }) as { turn?: { id?: unknown } };
+			if (sandbox.sent !== undefined) {
+				this._rootsSent = sandbox.sent;
+			}
 			const turnId = typeof started?.turn?.id === 'string' ? started.turn.id : undefined;
 			if (this._disposed || this._stopRequested) {
 				// The turn began while the request was on its way; it is stopped
@@ -776,9 +838,15 @@ class CodexSession implements AgentSession {
 		if (this._threadId && this._loadedIn === this._backend.generation) {
 			return this._threadId;
 		}
+		// What the thread is started with; a later change goes with a turn (`_turnSandbox`).
+		const startExtra = mainRoot(this._root) ? extraRoots(this._root) : [];
+		const rootsSent = JSON.stringify(startExtra);
+		for (const folder of startExtra) {
+			this._rootsGiven.add(folder);
+		}
 		if (this._threadId) {
 			try {
-				await this._backend.request('thread/resume', { threadId: this._threadId, cwd: this._cwd, ...threadSettings(this._root), config: this._backend.threadConfig(this._chatId) });
+				this._noteSandbox(await this._backend.request('thread/resume', { threadId: this._threadId, cwd: this._cwd, ...threadSettings(this._root), config: { ...this._backend.threadConfig(this._chatId), ...writableRoots(this._root) } }));
 			} catch (error) {
 				// Another Codex — usually `codex resume` in a terminal — holds the
 				// thread, and the app-server refuses a second writer. Fork it: the
@@ -786,26 +854,29 @@ class CodexSession implements AgentSession {
 				if (!/active writer/i.test(String((error as Error)?.message ?? error))) {
 					throw error;
 				}
-				const forked = await this._backend.request('thread/fork', { threadId: this._threadId, cwd: this._cwd, ...threadSettings(this._root), config: this._backend.threadConfig(this._chatId) }) as { thread?: { id?: unknown } };
+				const forked = await this._backend.request('thread/fork', { threadId: this._threadId, cwd: this._cwd, ...threadSettings(this._root), config: { ...this._backend.threadConfig(this._chatId), ...writableRoots(this._root) } }) as { thread?: { id?: unknown } };
 				if (typeof forked?.thread?.id !== 'string') {
 					throw error;
 				}
 				this._threadId = forked.thread.id;
+				this._noteSandbox(forked);
 				this.emit({ type: 'session', id: forked.thread.id });
 				this.emit({ type: 'notice', text: 'This conversation is open in another Codex (a terminal, perhaps), which holds it. It continues here as a copy; the other one is left as it is.' });
 			}
 		} else {
-			const started = await this._backend.request('thread/start', { cwd: this._cwd, model, ...threadSettings(this._root), config: this._backend.threadConfig(this._chatId) }) as { thread?: { id?: unknown } };
+			const started = await this._backend.request('thread/start', { cwd: this._cwd, model, ...threadSettings(this._root), config: { ...this._backend.threadConfig(this._chatId), ...writableRoots(this._root) } }) as { thread?: { id?: unknown } };
 			if (typeof started?.thread?.id !== 'string') {
 				throw new Error('Codex did not start a conversation.');
 			}
 			this._threadId = started.thread.id;
+			this._noteSandbox(started);
 			this.emit({ type: 'session', id: started.thread.id });
 		}
 		if (!this._disposed) {
 			this._backend.bind(this._threadId, this);
 		}
 		this._loadedIn = this._backend.generation;
+		this._rootsSent = rootsSent;
 		return this._threadId;
 	}
 

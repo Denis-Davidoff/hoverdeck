@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import { binarySource, chooseAgentBinary, describeBinary } from './agentBinary';
-import type { AgentEvent } from './agentProtocol';
+import type { AgentEvent, ProjectRoots } from './agentProtocol';
 import type { AgentId, AgentUsage, ChatAgent, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
 import type { McpServerSummary } from './mcpServers';
 import { ClaudeBackend } from './claudeAgent';
@@ -55,6 +55,13 @@ export interface AgentSession extends vscode.Disposable {
 	 * way — disposed, or stopped before any turn began — without throwing.
 	 */
 	send(input: TurnInput, model: string, effort: string | undefined): Promise<boolean>;
+	/**
+	 * The conversation's folders changed (`ProjectRoots`). A session that can take them in
+	 * place does — Codex from its next turn, as the turn's sandbox. One without the method, or
+	 * whose method answers `false` (Claude Code: it takes them for approvals at once, its process
+	 * keeps `--add-dir`), is let go and resumed by its `ref` once quiet (`ChatTab.restartSession`).
+	 */
+	setRoots?(root: ProjectRoots): boolean | void;
 	stop(): void;
 	/**
 	 * Stops one agent this conversation started — by its row id, and the
@@ -130,7 +137,10 @@ export interface AgentBackend extends vscode.Disposable {
 	/**
 	 * `root`: the project folder, undefined when no local folder is open — it
 	 * decides what a question about a file is (see `outsideProject`), and `cwd`
-	 * is then the home directory, which must not count as the project.
+	 * is then the home directory, which must not count as the project. A list
+	 * is the project first, then the folders added beside it (`ProjectRoots`):
+	 * Claude Code gets those with `--add-dir`, Codex as writable roots of its
+	 * sandbox, and every agent counts a file there as inside the project.
 	 * `readDirs`: folders beside the project the agent may read — GitHub
 	 * repositories added for reference. Claude Code is given them with
 	 * `--add-dir`, which spares a question per read; an edit there is still
@@ -140,7 +150,7 @@ export interface AgentBackend extends vscode.Disposable {
 	 * project's, whose hooks are shell commands. Codex loads a project's own
 	 * configuration only for a project it trusts already.
 	 */
-	openSession(cwd: string, resume?: string, priorCostUsd?: number, root?: string, readDirs?: readonly string[], ownSettings?: boolean, chatId?: string): AgentSession;
+	openSession(cwd: string, resume?: string, priorCostUsd?: number, root?: ProjectRoots, readDirs?: readonly string[], ownSettings?: boolean, chatId?: string): AgentSession;
 }
 
 export const agentNames: Record<AgentId, string> = {

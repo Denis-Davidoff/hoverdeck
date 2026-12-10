@@ -101,6 +101,8 @@ export function createAttachmentHover(deps: AttachmentHoverDeps): AttachmentHove
 		head.append(mark, span('att-hover-kind', info.kind));
 		parts.push(head, span('att-hover-label', info.label));
 		if (info.detail && info.detail !== info.label) { parts.push(span('att-hover-detail', info.detail)); }
+		// Beside a picture the host's text is a line about it (its size), not the content.
+		if (image && preview?.text && preview.text !== info.detail) { parts.push(span('att-hover-detail', preview.text.split('\n')[0])); }
 		if (!image && preview?.text) {
 			const lines = preview.text.slice(0, previewTextShown).split('\n');
 			const cut = lines.length > previewLines || preview.text.length > previewTextShown;

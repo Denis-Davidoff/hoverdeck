@@ -12,7 +12,7 @@ import { promises as fs, writeFileSync } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { JsonLineProcess, withTimeout } from './agentProcess';
-import { chatControlTools, terminalInputTools, claudeApproval, claudeApprovalAnswer, claudeCommands, claudeEvents, claudeModels, claudeUsage, type AgentEvent } from './agentProtocol';
+import { chatControlTools, terminalInputTools, claudeApproval, claudeApprovalAnswer, claudeCommands, claudeEvents, claudeModels, claudeUsage, extraRoots, type AgentEvent } from './agentProtocol';
 import type { AgentBackend, AgentSession, BrowserServer, TurnInput } from './agents';
 import type { AgentUsage, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
 import { claudeMcpServers, type McpServerSummary } from './mcpServers';
@@ -416,7 +416,7 @@ export class ClaudeBackend implements AgentBackend {
 		return requestTitle(this._binary, this.id, model, context, signal, purpose, await privateTempDirectory('shared', 'runtime'), systemPrompt);
 	}
 
-	public openSession(cwd: string, resume?: string, priorCostUsd?: number, root?: string, readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
+	public openSession(cwd: string, resume?: string, priorCostUsd?: number, root?: string | readonly string[], readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
 		const browserServer = () => { const server = this._browserServer(); return server ? { ...server, chatId } : undefined; };
 		const session = new ClaudeSession(this._binary, cwd, root, resume, priorCostUsd ?? 0, browserServer, () => this._sessions.delete(session), readDirs ?? [], ownSettings, chatId);
 		this._sessions.add(session);
@@ -512,7 +512,7 @@ class ClaudeSession implements AgentSession {
 	constructor(
 		private readonly _binary: string,
 		private readonly _cwd: string,
-		private readonly _root: string | undefined,
+		private readonly _root: string | readonly string[] | undefined,
 		resume: string | undefined,
 		priorCostUsd: number,
 		private readonly _browserServer: () => BrowserServer | undefined,
@@ -523,6 +523,21 @@ class ClaudeSession implements AgentSession {
 	) {
 		this._sessionId = resume;
 		this._sessionCost = priorCostUsd;
+		this._approvalRoot = _root;
+	}
+
+	/**
+	 * What a question about a file is decided by (`claudeApproval`). The process keeps the
+	 * folders it was started with (`--add-dir`) until the tab lets it go once quiet, but a
+	 * folder the user removed must stop counting as the project at once — on Auto for "Files in
+	 * the project" its edits were approved with no card until then.
+	 */
+	private _approvalRoot: string | readonly string[] | undefined;
+
+	/** Takes the new folders for approvals only; `false`: the process still needs a restart. */
+	public setRoots(root: string | readonly string[] | undefined): boolean {
+		this._approvalRoot = root;
+		return false;
 	}
 
 	public get ref(): string | undefined {
@@ -732,13 +747,20 @@ class ClaudeSession implements AgentSession {
 		}
 		// With `=`: the option is variadic, and a value after a space would take
 		// the arguments that follow it as more folders.
-		for (const dir of this._readDirs) {
+		// The conversation's other folders (writable, `ProjectRoots`), then the
+		// repositories it only reads.
+		for (const dir of new Set([...extraRoots(this._root), ...this._readDirs])) {
 			launch.push(`--add-dir=${dir}`);
 		}
 		if (!this._ownSettings) {
 			launch.push(...projectSettingsOff);
 		}
-		const process = new JsonLineProcess(this._binary, launch, this._cwd, agentProcesses.environment(this._chatId, 'claude'));
+		// The CLAUDE.md of the conversation's other folders, as of its working folder: measured on
+		// 2.1.330, a folder given with `--add-dir` has its CLAUDE.md read only with this variable.
+		// Not with a GitHub repository added for reading among them — the variable covers every
+		// `--add-dir`, and that repository's instructions are someone else's.
+		const folderInstructions: Record<string, string> = extraRoots(this._root).length && !this._readDirs.length ? { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } : {};
+		const process = new JsonLineProcess(this._binary, launch, this._cwd, { ...agentProcesses.environment(this._chatId, 'claude'), ...folderInstructions });
 		if (config) {
 			// Every process, current or not: the file is this process's alone.
 			process.onExit(() => { void fs.unlink(config).catch(() => { /* swept */ }); });
@@ -746,7 +768,7 @@ class ClaudeSession implements AgentSession {
 		this._process = process;
 		this._control = new ControlChannel(
 			process,
-			(id, request) => { if (process === this._process) { this._onEvent.fire({ type: 'approval', request: claudeApproval(id, request, this._root) }); } },
+			(id, request) => { if (process === this._process) { this._onEvent.fire({ type: 'approval', request: claudeApproval(id, request, this._approvalRoot) }); } },
 			id => { if (process === this._process) { this._onEvent.fire({ type: 'approvalDone', id }); } },
 		);
 		this._launched = { model, effort, ultracode };

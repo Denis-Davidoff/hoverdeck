@@ -306,7 +306,7 @@ export class OpencodeBackend implements AgentBackend {
 		};
 	}
 
-	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string, _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
+	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string | readonly string[], _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
 		const browserServer = () => { const server = this._browserServer(); return server ? { ...server, chatId } : undefined; };
 		const session = new OpencodeSession(this._binary, cwd, root, resume, ownSettings, browserServer, () => this._sessions.delete(session), chatId);
 		this._sessions.add(session);
@@ -362,7 +362,7 @@ class OpencodeSession implements AgentSession {
 	constructor(
 		private readonly _binary: string,
 		private readonly _cwd: string,
-		private readonly _root: string | undefined,
+		private _root: string | readonly string[] | undefined,
 		resume: string | undefined,
 		/** The folder may load its own configuration; false: it is held back for this process. */
 		private readonly _ownSettings: boolean,
@@ -379,6 +379,11 @@ class OpencodeSession implements AgentSession {
 
 	public get running(): boolean {
 		return this._running;
+	}
+
+	/** The conversation's folders changed: only what the approval menu counts as inside, so no restart. */
+	public setRoots(root: string | readonly string[] | undefined): void {
+		this._root = root;
 	}
 
 	public send(input: TurnInput, model: string, effort: string | undefined): Promise<boolean> {

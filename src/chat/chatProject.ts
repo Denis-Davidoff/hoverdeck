@@ -15,6 +15,7 @@ export interface SavedChatTabs {
 	active?: unknown;
 	names?: unknown;
 	folders?: unknown;
+	extraFolders?: unknown;
 	repos?: unknown;
 	ultracodes?: unknown;
 	pinned?: unknown;

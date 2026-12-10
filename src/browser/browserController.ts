@@ -29,7 +29,7 @@ import { isLanguageCode, maxSingleSegment, pageTitle, type Replacement } from '.
 import { plainInLabel } from '../core/notifyText';
 import { guardEnabled } from '../core/securitySettings';
 import { formatBytes, isSensitiveFile, maxUploadBytes, uploadPathsArgument, uploadVerdict, type UploadPolicy } from './fileUpload';
-import { outsideProject } from '../chat/agentProtocol';
+import { mainRoot, outsideProject } from '../chat/agentProtocol';
 import * as nodeFs from 'fs';
 import * as nodePath from 'path';
 import * as nodeOs from 'os';
@@ -3512,7 +3512,7 @@ export class BrowserController implements vscode.Disposable {
 	 * modes for files inside and outside it. Set from `extension.ts`; undefined
 	 * for a caller outside the chat.
 	 */
-	public uploadPolicy?: (chatId: string) => (UploadPolicy & { projectRoot?: string }) | undefined;
+	public uploadPolicy?: (chatId: string) => (UploadPolicy & { projectRoot?: string | readonly string[] }) | undefined;
 
 	/** Sites each caller may open without asking, by `callerKey`. In memory: a reload asks again. */
 	private readonly _siteApprovals = new Map<string, { kind: ClientKind; chatId?: string; sites: Set<string>; all: boolean }>();
@@ -3724,7 +3724,7 @@ export class BrowserController implements vscode.Disposable {
 		requireFrameId(frameId);
 		const paths = uploadPathsArgument(pathsInput);
 		const chat = caller.chatId ? this.uploadPolicy?.(caller.chatId) : undefined;
-		const base = chat?.projectRoot ?? vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file')?.uri.fsPath;
+		const base = mainRoot(chat?.projectRoot) ?? vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file')?.uri.fsPath;
 		const files = await Promise.all(paths.map(async raw => {
 			const expanded = raw === '~' || raw.startsWith('~/') ? nodePath.join(nodeOs.homedir(), raw.slice(1)) : raw;
 			if (!nodePath.isAbsolute(expanded) && !base) {

@@ -2,7 +2,7 @@
 	"name": "hoverdeck",
 	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
 	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals — in VS Code, in Chrome and from your phone.",
-	"version": "1.1.4",
+	"version": "1.2.0",
 	"enabledApiProposals": [
 		"externalUriOpener",
 		"browser"
@@ -234,7 +234,14 @@
 		"onCommand:hoverdeck.recording.high",
 		"onCommand:hoverdeck.recording.highDefault",
 		"onCommand:hoverdeck.recording.maximum",
-		"onCommand:hoverdeck.recording.maximumDefault"
+		"onCommand:hoverdeck.recording.maximumDefault",
+		"onCommand:hoverdeck.chat.showWorkspaces",
+		"onCommand:hoverdeck.chat.workspaces.open",
+		"onCommand:hoverdeck.chat.workspaces.newChat",
+		"onCommand:hoverdeck.chat.workspaces.newChatHere",
+		"onCommand:hoverdeck.chat.workspaces.closeTab",
+		"onCommand:hoverdeck.chat.workspaces.closeProject",
+		"onView:hoverdeck.chatWorkspaces"
 	],
 	"capabilities": {
 		"virtualWorkspaces": true,
@@ -747,6 +754,41 @@
 				"title": "%command.recording.maximumDefault.title%",
 				"category": "%category%",
 				"enablement": "!hoverdeck.recordingActive"
+			},
+			{
+				"command": "hoverdeck.chat.showWorkspaces",
+				"title": "%command.chat.showWorkspaces.title%",
+				"category": "%category%",
+				"icon": "$(list-tree)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.open",
+				"title": "%command.chat.workspaces.open.title%",
+				"category": "%category%"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.newChat",
+				"title": "%command.chat.workspaces.newChat.title%",
+				"category": "%category%",
+				"icon": "$(add)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.newChatHere",
+				"title": "%command.chat.workspaces.newChatHere.title%",
+				"category": "%category%",
+				"icon": "$(add)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.closeTab",
+				"title": "%command.chat.workspaces.closeTab.title%",
+				"category": "%category%",
+				"icon": "$(close)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.closeProject",
+				"title": "%command.chat.workspaces.closeProject.title%",
+				"category": "%category%",
+				"icon": "$(close-all)"
 			}
 		],
 		"icons": {
@@ -772,6 +814,13 @@
 					"title": "%viewsContainer.chat.title%",
 					"icon": "media/chat-activity.svg"
 				}
+			],
+			"activitybar": [
+				{
+					"id": "hoverdeckWorkspaces",
+					"title": "%viewsContainer.workspaces.title%",
+					"icon": "media/workspaces-activity.svg"
+				}
 			]
 		},
 		"views": {
@@ -780,6 +829,13 @@
 					"type": "webview",
 					"id": "hoverdeck.chat",
 					"name": "%view.chat.name%",
+					"when": "!hoverdeck.chatUnsupported"
+				}
+			],
+			"hoverdeckWorkspaces": [
+				{
+					"id": "hoverdeck.chatWorkspaces",
+					"name": "%view.workspaces.name%",
 					"when": "!hoverdeck.chatUnsupported"
 				}
 			]
@@ -1829,6 +1885,30 @@
 				{
 					"command": "hoverdeck.recording.maximumDefault",
 					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.showWorkspaces",
+					"when": "!hoverdeck.chatUnsupported"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.open",
+					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.newChat",
+					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.newChatHere",
+					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTab",
+					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeProject",
+					"when": "false"
 				}
 			],
 			"hoverdeck.chatMenu": [
@@ -1928,6 +2008,16 @@
 					"command": "hoverdeck.chat.keepAwakeActive",
 					"when": "view == hoverdeck.chat && hoverdeck.keepAwakeActive",
 					"group": "navigation@4"
+				},
+				{
+					"command": "hoverdeck.chat.showWorkspaces",
+					"when": "view == hoverdeck.chat",
+					"group": "navigation@0"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.newChatHere",
+					"when": "view == hoverdeck.chatWorkspaces",
+					"group": "navigation@1"
 				}
 			],
 			"hoverdeck.recordingMenu": [
@@ -1960,6 +2050,38 @@
 					"command": "hoverdeck.recording.maximumDefault",
 					"group": "1_quality@3",
 					"when": "hoverdeck.recordingQuality == maximum"
+				}
+			],
+			"view/item/context": [
+				{
+					"command": "hoverdeck.chat.workspaces.newChat",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckProject",
+					"group": "inline"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.newChatHere",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckWorkspaces",
+					"group": "inline"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTab",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckChatTab",
+					"group": "inline"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.newChat",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckProject",
+					"group": "1_chat@1"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeTab",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem == hoverdeckChatTab",
+					"group": "1_chat@2"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.closeProject",
+					"when": "view == hoverdeck.chatWorkspaces && viewItem =~ /^hoverdeckProject/",
+					"group": "2_close@1"
 				}
 			]
 		},

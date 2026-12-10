@@ -75,6 +75,7 @@ export const COMMANDS = {
 	stopAgentProcess: editor('Agent process controls are available only in VS Code.'),
 	watchAgentProcesses: editor('The process monitor runs only in VS Code.'),
 	chatFocus: editor('Keybindings belong to VS Code.'),
+	projectFilterChanged: editor('The Workspaces panel is in VS Code.'),
 	composerClipboard: machine('The paste button reads the editor\u2019s own clipboard.'),
 	pastedFileLinks: machine('Paths of pasted files are read from the editor\u2019s own clipboard.'),
 	attachPastedLink: machine('Paths of pasted files are read from the editor\u2019s own clipboard.'),
@@ -147,6 +148,7 @@ export const COMMANDS = {
 	saveToolbarSkill: both('skills'), deleteToolbarSkill: both('skills'), moveToolbarSkill: both('skills'), placeToolbarSkill: both('skills'),
 	listWorkdir: both('workdir'), setWorkdir: { feature: 'workdir', chrome: 'host', exchange: 'mixed' },
 	// The website asks for the path in a dialog of its own and sends `setWorkdir`.
+	extraFolder: editor('Folders on the editor\'s machine are added in VS Code.'),
 	chooseWorkdir: { feature: 'workdir', chrome: 'host', exchange: { local: 'Enter the folder path in the website instead of opening a local folder dialog.' } }, attachPath: both('workdir'),
 	refreshWorkdirGit: both('git'), selectGitRepo: both('git'), gitCommit: both('git'), gitIndexAction: both('git'), openGitDiff: both('git'),
 	fixGitCommit: both('git'), dismissGitCommit: both('git'), gitBranchName: both('git'), gitBranchAction: both('git'),

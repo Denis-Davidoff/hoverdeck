@@ -42,10 +42,14 @@ export class GitAccess {
 		}
 	}
 
-	async launch<T>(folder: string, current: () => boolean, start: () => T | Promise<T>, wait = false): Promise<T> {
+	/** `folder`: where the agent works — its working folder, then any folders added beside it. */
+	async launch<T>(folder: string | readonly string[], current: () => boolean, start: () => T | Promise<T>, wait = false): Promise<T> {
+		const folders = typeof folder === 'string' ? [folder] : folder;
 		while (this._mutations.size) {
-			const key = await this._identity(folder);
-			const finished = this._mutations.get(key)?.done ?? [...this._mutations.values()].find(m => within(folder, m.folder))?.done;
+			// Every identity first, then every check with no await between them and `start`: an
+			// await between two checks let a mutation of a folder already checked register unseen.
+			const keys = await Promise.all(folders.map(each => this._identity(each)));
+			const finished = folders.map((each, i) => this._mutations.get(keys[i])?.done ?? [...this._mutations.values()].find(m => within(each, m.folder))?.done).find(done => done !== undefined);
 			if (!finished) { break; }
 			if (!wait) { throw new Error('Git is updating this repository. Try again when the operation finishes.'); }
 			await finished;

@@ -110,7 +110,7 @@ test('a blocked composer send preserves its text and attachments instead of star
 	const release = await access.mutate('/repo', () => []);
 	const attachments = [{ chip: { label: 'keep attachment' } }];
 	let started = false, restored = '';
-	const tab = { id: 'tab', chat: {}, cwd: '/repo/sub', started: true, attachments, push() {},
+	const tab = { id: 'tab', chat: {}, cwd: '/repo/sub', extraFolders: [], started: true, attachments, push() {},
 		takeDraftAttachments() { const draft = this.attachments; this.attachments = []; return draft; },
 		async send() { started = true; } };
 	const host = {
@@ -130,7 +130,7 @@ test('background toolbar skills use the same Git launch guard as composer sends'
 	const access = new GitAccess(async () => 'same-worktree');
 	const release = await access.mutate('/repo', () => []);
 	let started = false, failure = '';
-	const tab = { id: 'tab', chat: { id: 'chat' }, cwd: '/repo/sub', pendingSends: [] };
+	const tab = { id: 'tab', chat: { id: 'chat' }, cwd: '/repo/sub', extraFolders: [], pendingSends: [], readDirs: () => [] };
 	const host = {
 		_tabs: [tab], _active: tab, _disposed: false, _gitAccess: access, _blocked: () => false,
 		_toolbar: () => [{ id: 'skill', name: 'skill', agents: 'all', params: [], result: 'silent' }],
@@ -152,7 +152,7 @@ test('Stop cancels a Chrome send waiting behind a push, and a later send can sti
 	// Push/publish can hold the Git lock while this conversation's agent runs.
 	const release = await access.mutate('/repo', () => []);
 	let running = true, launches = 0;
-	const tab = { id: 'tab', chat: {}, cwd: '/repo', started: true, _stopGeneration: 0, _pending: [],
+	const tab = { id: 'tab', chat: {}, cwd: '/repo', extraFolders: [], started: true, _stopGeneration: 0, _pending: [],
 		get stopGeneration() { return this._stopGeneration; },
 		_session: { stop() { running = false; } },
 		push() {}, async send() { launches++; return true; } };

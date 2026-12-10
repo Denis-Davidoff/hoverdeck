@@ -180,6 +180,30 @@ export function nextReset(state: LimitState | undefined, now: number): number | 
 	return next;
 }
 
+/**
+ * A little after a reset, so the provider has turned its counter over before a
+ * message scheduled for it goes. Written twice: `limitMarginMs` in the view's
+ * `sendSchedule.ts`, which may not import this file.
+ */
+export const limitMarginMs = 60_000;
+
+/**
+ * When at least `free` % of every limit in `state` will be free: undefined if it
+ * is now (or no limit says otherwise, or the one that does names no reset —
+ * nothing to wait for that could be timed), else the latest reset among the
+ * limits used past `100 - free`, plus a margin. A limit's use only drops at its
+ * reset, so the condition is a time.
+ */
+export function limitWaitUntil(state: LimitState | undefined, free: number, now: number): number | undefined {
+	let until: number | undefined;
+	for (const w of state?.windows ?? []) {
+		if (!Number.isFinite(w.usedPercent) || w.usedPercent <= 100 - free) { continue; }
+		if (w.resetsAt === undefined || !Number.isFinite(w.resetsAt) || w.resetsAt <= now) { continue; }
+		until = Math.max(until ?? 0, w.resetsAt + limitMarginMs);
+	}
+	return until;
+}
+
 /** The limit closest to running out; on a tie, the one that resets first. */
 export function closestLimit(state: LimitState | undefined): UsageWindow | undefined {
 	let best: UsageWindow | undefined;

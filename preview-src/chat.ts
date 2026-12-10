@@ -93,7 +93,7 @@ import type {
 	ChatAgent,
 	AgentId, AllAgentsChat, AgentQuestion, AgentUsage, ApprovalEntry, UsageAlert, ToolbarParam, ToolbarResult, ToolbarRun, ToolbarSkill, ApprovalKind, ApprovalMode, AttachmentChip, AttachmentKind, PastedAttachment, ChatCommand, ChatEntry, ChatStats, ChatSummary, ChatTabStatus, ChatTabSummary, ChatViewMode, ChatViewState, HostToView, RepoMode, ToolEntry, ViewToHost, VoiceEvent, WorkdirFolder, GitBranchState, GitRemoteAction, WorkdirGitStatus, GitCommitState, GitRepoSummary, WorkdirRepo,
 } from '../src/chat/chatProtocol';
-import type { ChatSound, ChatSoundSettings, PendingSend, SecurityGuardId, McpFeatureId, ToolbarRoute, TerminalTabSummary } from '../src/chat/chatProtocol';
+import type { ChatSound, ChatSoundSettings, ComposerClipboardInfo, PendingSend, SecurityGuardId, McpFeatureId, ToolbarRoute, TerminalTabSummary } from '../src/chat/chatProtocol';
 import { executionBound, type RoutedStep } from '../src/chat/workflowGraph';
 import { layoutWorkflow, type LayoutStep } from '../src/chat/workflowLayout';
 import { chatSoundLabels, playChatSound, unlockChatSound } from './chatSound';
@@ -104,7 +104,7 @@ import { chatConnectionsEnabled } from '../src/chat/core/chatFeatures';
 import { describePrice, formatContext, modelFromCatalogItem, modelSummary, parseOptionalNumber } from '../src/chat/openrouterView';
 import { searchField } from './searchField';
 import { createAttachmentHover, type AttachmentHoverInfo } from './attachmentHover';
-import { formatSendTime, localInputValue, parseLocalInput, scheduleHorizonMs, schedulePresets, untilSend } from './sendSchedule';
+import { formatSendTime, limitResets, localInputValue, parseLocalInput, scheduleHorizonMs, schedulePresets, untilLabel, untilSend, whenFree, type LimitUntil } from './sendSchedule';
 // Every codicon the bundled font has, one per line (`name,char,code`); bundled
 // as text by esbuild, so the icon picker lists exactly what can be drawn.
 import codiconCsv from '@vscode/codicons/dist/codicon.csv';
@@ -2314,7 +2314,7 @@ function renderComposerHistory(): void {
 	prompts.reverse();
 	const earlier = state?.entriesOffset ?? 0;
 	const root = state?.workdir.current?.path;
-	const waiting = (state?.pendingSends ?? []).map(p => ({ id: p.id, kind: pendingKind(p), text: p.text, at: p.at, cancel: p.kind === 'queue' || (!!p.withdrawable && !p.withdrawing) }));
+	const waiting = (state?.pendingSends ?? []).map(p => ({ id: p.id, kind: pendingKind(p), text: p.text, at: p.at, until: p.until, cancel: p.kind === 'queue' || (!!p.withdrawable && !p.withdrawing) }));
 	const shape = JSON.stringify([state?.chatId ?? '', root, earlier, composerHistoryShown, prompts, waiting, savedDrafts, !!input.value.trim()]);
 	if (shape === composerHistoryShape) { return; }
 	composerHistoryShape = shape;
@@ -2349,9 +2349,10 @@ function renderComposerHistory(): void {
 		const ordered = [...waiting].sort((a, b) => (a.at ?? Infinity) - (b.at ?? Infinity));
 		for (const w of ordered) {
 			const line = (w.text.trim() || '(attachments)').replace(/\s+/g, ' ');
-			const when = w.at !== undefined ? el('span', { class: 'cl-when', text: `${formatSendTime(w.at, new Date())} · ${untilSend(w.at, Date.now())}` })
+			const when = w.at !== undefined ? el('span', { class: 'cl-when', text: scheduledText(w.at, w.until) })
 				: el('span', { text: w.kind === 'steer' ? 'Send now' : 'Send later' });
 			if (w.at !== undefined) { when.dataset.at = String(w.at); }
+			if (w.at !== undefined && w.until) { when.dataset.until = untilLabel(w.until); }
 			const row = button(clRow(
 				el('span', { class: `cl-lead cl-icon pending-dot ${w.kind}` }, icon(w.kind === 'steer' ? 'arrow-up' : w.kind === 'scheduled' ? 'calendar' : 'clock')),
 				line.length > 200 ? `${line.slice(0, 200)}…` : line, [when], icon('arrow-down', 'cl-chevron')),
@@ -5360,7 +5361,7 @@ vscode.onMessage(message => {
 			if (state?.chatId === message.chatId) { state = { ...state, agentProcesses: message.snapshot }; renderComposerBash(); }
 			return;
 		case 'composerClipboard':
-			composerClipboardAnswer(message.hasText, message.text);
+			composerClipboardAnswer(message.hasText, message.text, message.preview, message.clip, message.image);
 			return;
 		case 'attachmentPreview':
 			attachmentHover.preview(message.entry === undefined ? message.id : `${message.id}@${message.entry}`, { image: message.image, text: message.text });
@@ -5737,6 +5738,41 @@ vscode.onMessage(message => {
 		case 'chooseNewChatLocation':
 			chooseNewChatLocation();
 			return;
+		case 'projectFilter':
+			chooseProject(message.id);
+			return;
+		case 'closeTabAsk': {
+			// From the Workspaces panel: as the tab's own ×, so a working tab asks first —
+			// under the tab, which is put on show for it when a filter hides it.
+			const node = tabNodes.get(message.id);
+			if (!node || node.close.hidden || node.close.disabled) { return; }
+			if (asksBeforeClose(node.tab)) {
+				revealForQuestion(node, () => closeFromStrip(node));
+			} else {
+				closeFromStrip(node);
+			}
+			return;
+		}
+		case 'closeTabsAsk': {
+			// The Workspaces panel's Close All Chats on a project: as Close all chats, one question
+			// under the first of them, its project put on show for it when a filter hides it.
+			if (!state) { return; }
+			const targets = stripOf(state).filter(t => !t.terminal && message.ids.includes(t.id));
+			if (!targets.length) { return; }
+			if (tabOverflowPanel.classList.contains('open')) { closePopups(); }
+			if (!targets.some(asksBeforeClose)) { closeChats(targets.map(t => t.id)); return; }
+			const anchor = tabNodes.get(targets[0].id);
+			if (!anchor) { return; }
+			const ask = () => {
+				if (!state) { return; }
+				closingTab = anchor.tab.id;
+				closingMany = targets.map(t => t.id);
+				renderTabs(state);
+				tabConfirm.querySelector<HTMLButtonElement>('.confirm-cancel')?.focus();
+			};
+			revealForQuestion(anchor, ask);
+			return;
+		}
 		case 'flashTab': {
 			const tab = tabNodes.get(message.id)?.root;
 			if (tab) {
@@ -6135,6 +6171,30 @@ let overflowPanelShape = '';
 let renameWhenShown: string | undefined;
 
 /** Not on show in the narrow row: scrolled out of view, or a tab of another project than the one on show. */
+/**
+ * Puts a tab the Workspaces panel asks about where its close question can hang from, without
+ * changing the tab in front: choosing its project would select one of its tabs, take another
+ * forward and clear its unread mark. In the narrow strip nothing moves — a tab hidden by the
+ * filter is off the strip, and the question hangs from the +N button. In the wide drawer the
+ * filter is lifted (that selects nothing) and a folded group opened, or the question would
+ * stand at the drawer's top left.
+ */
+function revealForQuestion(node: TabNode, then: () => void): void {
+	if (!wideChat.matches) { then(); return; }
+	let moved = false;
+	if (node.root.classList.contains('project-hidden')) {
+		chooseProject(undefined);
+		moved = true;
+	}
+	const fold = node.tab.terminal ? '\u0000terminals' : projectOf(node.tab);
+	if (foldedProjects.delete(fold)) {
+		try { localStorage.setItem(projectFoldKey, JSON.stringify([...foldedProjects])); } catch { /* this page only */ }
+		if (state) { renderTabs(state); }
+		moved = true;
+	}
+	if (moved) { requestAnimationFrame(then); } else { then(); }
+}
+
 function tabOffStrip(root: HTMLElement): boolean {
 	return root.classList.contains('out-of-view') || root.classList.contains('project-hidden');
 }
@@ -6343,13 +6403,14 @@ function fillOverflowPanel(): void {
 		const marks: (HTMLElement | undefined)[] = t.terminal
 			? [icon('terminal', 'menu-icon'), t.terminal.status === 'exited' ? el('span', { class: 'tab-mark exited', title: 'The process ended' }) : undefined]
 			// The strip's own bubble, its colour and pulse carrying the status — no spinner in the list (asked for).
-			: [tabKindMark(t.status)];
+			: [tabKindMark(t.status, t)];
 		const name = t.terminal ? t.terminal.name : t.title;
 		const agents = t.terminal ? 0 : agentsOf(t);
 		const row = button([
 			...marks.filter((m): m is HTMLElement => !!m),
 			el('span', { class: 'menu-text' }, el('span', { class: 'menu-label', text: name })),
 			agents ? el('span', { class: 'tab-agents', text: agents > 99 ? '99+' : String(agents) }) : '',
+			(!t.terminal && tabQueueBadge(t)) || '',
 		], { class: `menu-item tab-overflow-row${t.id === front ? ' current' : ''}${node.root.classList.contains('project-hidden') ? ' other-project' : overflowIds.includes(t.id) ? ' hidden-tab' : ' shown-tab'}` });
 		row.dataset.id = t.id;
 		if (t.id === front) { row.setAttribute('aria-current', 'true'); }
@@ -6767,7 +6828,16 @@ function projectFolder(id: string): HTMLElement {
 	return icon('folder', slot === undefined ? 'project-icon' : `project-icon project-color pc-${slot}`);
 }
 
+/** What the host was last told: the Workspaces panel in VS Code's side bar shows the filter in force. */
+let reportedFilter: string | null | undefined = null;
+function reportProjectFilter(): void {
+	if (reportedFilter === projectFilter) { return; }
+	reportedFilter = projectFilter;
+	if (gate('projectFilterChanged').s === 'on') { post({ type: 'projectFilterChanged', ...(projectFilter !== undefined ? { id: projectFilter } : {}) }); }
+}
+
 function saveProjectFilter(): void {
+	reportProjectFilter();
 	try { if (projectFilter === undefined) { localStorage.removeItem(projectFilterKey); } else { localStorage.setItem(projectFilterKey, projectFilter); } } catch { /* this page only */ }
 }
 
@@ -6813,7 +6883,8 @@ function projectTip(name: string, g: { tabs: number; thinking: number; unread: n
 }
 
 function renderProjectBar(groups: readonly ProjectGroup<StripTab>[]): void {
-	const show = groups.length >= 2 && !wideChat.matches && !vscode.projectsInTitle;
+	// In the wide drawer the headings group the tabs; the bar shows there only while a filter is on, to undo it.
+	const show = groups.length >= 2 && (!wideChat.matches || projectFilter !== undefined) && !vscode.projectsInTitle;
 	projectBar.hidden = !show;
 	if (!show) { projectBarShape = ''; return; }
 	const shape = JSON.stringify([projectFilter, groups.map(g => [g.id, g.name, g.tabs.length, g.thinking, g.unread, g.waiting, g.failed, projectColorMap[g.id]])]);
@@ -6921,7 +6992,8 @@ function renderTabs(s: ChatViewState): void {
 	// The desktop app's title bar chooses the project: only its tabs are shown, at any width,
 	// with no headings — the project of the conversation in front (`projectsInTitle`).
 	if (vscode.projectsInTitle && frontSummary && !frontSummary.terminal) { titleProject = projectOf(frontSummary); }
-	const narrowFilter = vscode.projectsInTitle ? (byProject ? titleProject : undefined) : !wideChat.matches && byProject ? projectFilter : undefined;
+	// The filter holds in the wide drawer too: the Workspaces panel sets it at any width.
+	const narrowFilter = vscode.projectsInTitle ? (byProject ? titleProject : undefined) : byProject ? projectFilter : undefined;
 	ordered.forEach((summary, i) => {
 		const node = tabNodes.get(summary.id) ?? tabNode(summary);
 		const pending = node.pendingTitle;
@@ -6985,8 +7057,9 @@ function renderTabs(s: ChatViewState): void {
 			if (tabTail.children[k] !== b) { tabTail.insertBefore(b, tabTail.children[k] ?? null); }
 		});
 	}
-	renderProjectHeads(byProject && !vscode.projectsInTitle, groups, grouped.terminals, adds);
+	renderProjectHeads(byProject && !vscode.projectsInTitle, groups, grouped.terminals, adds, narrowFilter);
 	renderProjectBar(groups);
+	reportProjectFilter();
 	// Decided before the switch animation measures, so a tab coming out of the dropdown does not flash.
 	layoutTabOverflow();
 	markOverflowWorking();
@@ -7022,7 +7095,7 @@ function rowItems(): Element[] {
  * Tab walks heading, tabs, next heading in the order they are drawn; CSS `order` places them as
  * well. Moving a heading never moves a tab, so no tab's width transition is cut short.
  */
-function renderProjectHeads(byProject: boolean, groups: readonly ProjectGroup<StripTab>[], terminals: readonly StripTab[], adds: readonly HTMLElement[]): void {
+function renderProjectHeads(byProject: boolean, groups: readonly ProjectGroup<StripTab>[], terminals: readonly StripTab[], adds: readonly HTMLElement[], filter?: string): void {
 	let order = 0;
 	const wanted = new Set<string>();
 	tabRow.classList.toggle('grouped', byProject);
@@ -7035,6 +7108,7 @@ function renderProjectHeads(byProject: boolean, groups: readonly ProjectGroup<St
 		if (byProject) {
 			wanted.add(g.id);
 			const head = projectHead(g.id, g.name, { tabs: g.tabs.length, thinking: g.thinking, unread: g.unread, waiting: g.waiting, failed: g.failed });
+			head.hidden = filter !== undefined && g.id !== filter;
 			before(head, g.tabs[0]);
 			place(head);
 		}
@@ -7115,7 +7189,7 @@ function animateTabSwitch(before: Map<string, number>, ids: string[]): void {
 }
 
 function tabShown(t: StripTab, agent: string | undefined): string {
-	return t.terminal ? terminalTabShown(t.terminal) : JSON.stringify([t.title, t.mark, t.status, t.agents, t.skillRuns, t.busy, agent, t.model, t.chrome, t.pinned, conversationShown(t)]);
+	return t.terminal ? terminalTabShown(t.terminal) : JSON.stringify([t.title, t.mark, t.status, t.agents, t.skillRuns, t.busy, t.queued, t.scheduled, agent, t.model, t.chrome, t.pinned, conversationShown(t)]);
 }
 
 /**
@@ -7317,6 +7391,7 @@ function fillTab(node: TabNode, agent: string | undefined): void {
 	// A tab's label (its one emoji) stands in for the status icon in the collapsed rail; the status moves to the tile's border (`.labelled`).
 	const compactMark = t.mark ? el('span', { class: 'tab-compact-label', text: t.mark })
 		: t.status === 'working' || t.status === 'waiting' ? tabMark(t.status)
+		: t.queued && t.status !== 'failed' ? icon((t.scheduled ?? 0) > 0 ? 'clock' : 'watch', (t.scheduled ?? 0) > 0 ? 'tab-compact-scheduled' : 'tab-compact-queued')
 		: icon(t.status === 'failed' ? 'error' : t.status === 'read' || t.status === 'unread' ? 'check' : 'comment');
 	compactMark?.removeAttribute('title');
 	// Terminals pinned to this conversation: a terminal icon and their count (editor only; the state has none elsewhere).
@@ -7328,18 +7403,37 @@ function fillTab(node: TabNode, agent: string | undefined): void {
 	const parts: (HTMLElement | undefined)[] = [
 		compact,
 		el('span', { class: 'tab-loading codicon codicon-loading codicon-modifier-spin', title: 'Loading the conversation' }),
-		tabKindMark(t.status),
+		tabKindMark(t.status, t),
 		el('span', { class: 'tab-text' },
 			el('span', { class: 'tab-title', text: t.title }),
 			t.model ? el('span', { class: 'tab-model', text: t.model }) : undefined),
 		agentsOf(t) ? el('span', { class: 'tab-agents', text: agentsOf(t) > 99 ? '99+' : String(agentsOf(t)), title: `${agentsOf(t)} agent${agentsOf(t) === 1 ? '' : 's'} working` }) : undefined,
+		tabQueueBadge(t),
 		terminalBadge,
 	];
 	node.label.replaceChildren(...parts.filter((p): p is HTMLElement => !!p));
-	const description = `${agent ? `${t.title} — ${agent}${t.model ? ` · ${t.model}` : ''}` : t.title}\n${t.status ? tabMarks[t.status] : 'New chat'}${agentsOf(t) ? ` · ${agentsOf(t)} agent${agentsOf(t) === 1 ? '' : 's'} running` : ''}${t.chrome ? ' · open in Google Chrome' : ''}${t.pinned ? ' · pinned' : ''}${badge ? ` · ${badge.title}` : ''}`;
+	const description = `${agent ? `${t.title} — ${agent}${t.model ? ` · ${t.model}` : ''}` : t.title}\n${t.status ? tabMarks[t.status] : 'New chat'}${agentsOf(t) ? ` · ${agentsOf(t)} agent${agentsOf(t) === 1 ? '' : 's'} running` : ''}${queueText(t) ? ` · ${queueText(t)}` : ''}${t.chrome ? ' · open in Google Chrome' : ''}${t.pinned ? ' · pinned' : ''}${badge ? ` · ${badge.title}` : ''}`;
 	node.label.setAttribute('aria-label', description);
 	node.label.title = `${description}\nDouble-click to rename. Drag to reorder. Right-click for chat actions.`;
 	node.close.title = `${t.busy ? 'Close (stops what it is doing)' : 'Close'} (${isMacView ? '⌥W' : 'Alt+W'})`;
+}
+
+/**
+ * Messages waiting in a tab: held for the end of its turn, or scheduled for a time (asked for:
+ * visible on a tab that is not in front). A violet clock while anything is scheduled, else an
+ * amber hourglass — the colours of their cards under the conversation — with the count.
+ */
+function queueText(t: ChatTabSummary): string {
+	const scheduled = t.scheduled ?? 0;
+	const later = Math.max(0, t.queued - scheduled);
+	return [later ? `${later} queued` : '', scheduled ? `${scheduled} scheduled` : ''].filter(Boolean).join(' · ');
+}
+
+function tabQueueBadge(t: ChatTabSummary): HTMLElement | undefined {
+	if (!t.queued) { return undefined; }
+	const scheduled = (t.scheduled ?? 0) > 0;
+	return el('span', { class: `tab-queue${scheduled ? ' scheduled' : ''}`, title: queueText(t) },
+		icon(scheduled ? 'clock' : 'watch'), el('span', { text: t.queued > 99 ? '99+' : String(t.queued) }));
 }
 
 /** Shared with the Exchange website: a globe, accented while a website viewer holds control. */
@@ -7573,7 +7667,14 @@ const tabMarks: Record<ChatTabStatus, string> = {
  * carries the status: green while the agent thinks or works, the warning colour while it waits for
  * an answer, the theme's blue when a finished chat is unread, orange on failure, dim otherwise.
  */
-function tabKindMark(status: ChatTabStatus | undefined): HTMLElement {
+function tabKindMark(status: ChatTabStatus | undefined, t?: { queued: number; scheduled?: number }): HTMLElement {
+	// A tab that is not working, waiting or failed but holds messages says so in its icon
+	// (asked for): a violet clock while one is scheduled, an amber hourglass while some wait.
+	const waits = t && t.queued > 0 && status !== 'working' && status !== 'waiting' && status !== 'failed';
+	if (waits) {
+		const scheduled = (t.scheduled ?? 0) > 0;
+		return el('span', { class: `tab-kind ${scheduled ? 'scheduled' : 'queued'}`, title: queueText(t as ChatTabSummary) }, icon(scheduled ? 'clock' : 'watch'));
+	}
 	const name = status === 'failed' ? 'error' : status === 'unread' ? 'check' : 'comment';
 	return el('span', { class: `tab-kind status-${status ?? 'new'}`, title: status ? tabMarks[status] : 'New chat' }, icon(name));
 }
@@ -8046,13 +8147,19 @@ function pendingMovable(p: PendingSend): boolean {
 	return p.kind === 'queue' && !(p.skill && !p.skill.background && p.skill.steps > 1);
 }
 
+/** A scheduled message's time as its card and the Prompts tab say it, with what it waits for when it is a limit. */
+function scheduledText(at: number, until?: LimitUntil | string): string {
+	const why = typeof until === 'string' ? until : until ? untilLabel(until) : '';
+	return `${why ? `${why} · ` : ''}${formatSendTime(at, new Date())} · ${untilSend(at, Date.now())}`;
+}
+
 /** The line under a card's badge: what it waits for. */
 function pendingStatus(p: PendingSend, place: number | undefined): string {
 	if (p.kind !== 'queue') {
 		return p.withdrawing ? 'Withdrawing…' : 'Waiting for the agent to take it in';
 	}
 	if (p.at !== undefined) {
-		return `${formatSendTime(p.at, new Date())} · ${untilSend(p.at, Date.now())}`;
+		return scheduledText(p.at, p.until);
 	}
 	const turn = place === 1 ? 'Next, when this turn ends' : place ? `#${place} in line` : 'When this turn ends';
 	return p.skill?.background ? `/${p.skill.name} — runs in the background · ${turn}`
@@ -8120,6 +8227,7 @@ function renderPendingSends(s: ChatViewState): void {
 			el('span', { text: kind === 'steer' ? 'Send now' : kind === 'scheduled' ? 'Scheduled' : 'Send later' }));
 		const status = el('span', { class: 'pending-status', text: pendingStatus(p, placeHere) });
 		if (p.at !== undefined) { status.dataset.at = String(p.at); status.title = new Date(p.at).toLocaleString(); }
+		if (p.at !== undefined && p.until) { status.dataset.until = untilLabel(p.until); }
 		const actions = el('div', { class: 'pending-actions' });
 		const head = el('div', { class: 'pending-head' });
 		const card = el('div', { class: `prompt pending-send ${kind}${p.kind === 'queue' ? ' queue' : ''}` });
@@ -8144,9 +8252,9 @@ function renderPendingSends(s: ChatViewState): void {
 			actions.append(now);
 			if (!p.skill) {
 				const when = button([icon(kind === 'scheduled' ? 'calendar' : 'watch')], { class: 'pending-action pending-when', title: kind === 'scheduled' ? 'Change the time' : 'Send at a time…' });
-				when.addEventListener('click', () => openSchedulePicker(when, p.at, at => {
-					post(at === undefined ? { type: 'queueAction', id: p.id, action: 'unschedule' } : { type: 'queueAction', id: p.id, action: 'schedule', at });
-				}, kind === 'scheduled'));
+				when.addEventListener('click', () => openSchedulePicker(when, p.at, (at, until) => {
+					post(at === undefined ? { type: 'queueAction', id: p.id, action: 'unschedule' } : { type: 'queueAction', id: p.id, action: 'schedule', at, ...(until ? { until } : {}) });
+				}, kind === 'scheduled', p.until));
 				actions.append(when);
 			}
 		}
@@ -8175,12 +8283,10 @@ let refocusPendingGrip: string | undefined;
 /** Refills the scheduled cards' "in 25 min" in place, once a minute — never a rebuild (#365). */
 setInterval(() => {
 	for (const span of pendingBox.querySelectorAll<HTMLElement>('.pending-status[data-at]')) {
-		const time = Number(span.dataset.at);
-		span.textContent = `${formatSendTime(time, new Date())} · ${untilSend(time, Date.now())}`;
+		span.textContent = scheduledText(Number(span.dataset.at), span.dataset.until);
 	}
 	for (const span of composerHistoryList.querySelectorAll<HTMLElement>(".cl-when[data-at]")) {
-		const time = Number(span.dataset.at);
-		span.textContent = `${formatSendTime(time, new Date())} · ${untilSend(time, Date.now())}`;
+		span.textContent = scheduledText(Number(span.dataset.at), span.dataset.until);
 	}
 }, 30_000);
 
@@ -8230,34 +8336,65 @@ function wirePendingDrag(card: HTMLElement, id: string): void {
 	});
 }
 
+/** Whether the picker's own date and time is unfolded; kept between openings, as the keep-awake grid is. */
+let schedCustomOpen = false;
+
 /**
- * When to send: quick choices, a date and time of one's own, and — for a
- * message that has one — "when this turn ends" to take the time away. Drawn in
- * the parameters popover, never a QuickPick (it would pause a browser tab).
+ * When to send, drawn like the keep-awake popup: a hero naming what is chosen,
+ * the near times as chips, the day times and the limits as grouped cards, a
+ * date of one's own folded away, and — for a message that has a time — a pill
+ * that takes it away ("when this turn ends"). Drawn in the parameters popover,
+ * never a QuickPick (it would pause a browser tab).
  */
-function openSchedulePicker(anchor: HTMLElement, current: number | undefined, choose: (at: number | undefined) => void, clearable = false): void {
+function openSchedulePicker(anchor: HTMLElement, current: number | undefined, choose: (at: number | undefined, until?: LimitUntil) => void,
+	clearable = false, currentUntil?: LimitUntil): void {
 	const now = new Date();
-	const presets = schedulePresets(now).map(preset => {
-		const row = button([el('span', { class: 'sched-label', text: preset.label }), el('span', { class: 'sched-time', text: formatSendTime(preset.at, now) })], { class: 'sched-preset' });
-		row.addEventListener('click', () => {
-			// Relative presets are counted from the click, not from when the picker
-			// opened: "In 15 minutes" chosen 20 minutes later must not send at once.
-			const fresh = schedulePresets(new Date()).find(p => p.label === preset.label)?.at ?? preset.at;
-			if (fresh <= Date.now()) { return; }
-			closePopups();
-			choose(fresh);
-		});
-		return row;
+	const pick = (preset: { label: string; at: number }) => {
+		// Relative presets are counted from the click, not from when the picker
+		// opened: "In 15 minutes" chosen 20 minutes later must not send at once.
+		const fresh = schedulePresets(new Date()).find(p => p.label === preset.label)?.at ?? preset.at;
+		if (fresh <= Date.now()) { return; }
+		closePopups();
+		choose(fresh);
+	};
+	const all = schedulePresets(now);
+	const near = all.filter(p => p.label.startsWith('In '));
+	const days = all.filter(p => !p.label.startsWith('In '));
+	/** "In 15 minutes" as a chip: the number large, its unit small, the time it goes under them. */
+	const chips = near.map(preset => {
+		const [, n, unit] = /^In (\d+) (\w)/.exec(preset.label) ?? ['', preset.label, ''];
+		const b = button([
+			el('span', { class: 'sched-chip-amount' }, el('span', { class: 'sched-chip-n', text: n }), el('span', { class: 'sched-chip-u', text: unit === 'h' ? 'h' : 'm' })),
+			el('span', { class: 'sched-chip-time', text: formatSendTime(preset.at, now) }),
+		], { class: 'sched-option sched-preset sched-chip', title: `${preset.label} — ${formatSendTime(preset.at, now)}` });
+		b.setAttribute('aria-label', `${preset.label}, at ${formatSendTime(preset.at, now)}`);
+		b.addEventListener('click', () => pick(preset));
+		return b;
 	});
+	const dayIcons: Record<string, [string, string]> = {
+		'This evening': ['color-mode', 'orange'], 'Tomorrow morning': ['calendar', 'blue'], 'Monday morning': ['calendar', 'yellow'],
+	};
+	const dayCards = days.map(preset => {
+		const [glyph, tone] = dayIcons[preset.label] ?? ['calendar', 'blue'];
+		// The day is in the label ("Tomorrow morning"), so the right side gives the hour alone.
+		const hour = new Date(preset.at);
+		const b = schedCard(glyph, tone, preset.label, untilSend(preset.at, now.getTime()),
+			`${String(hour.getHours()).padStart(2, '0')}:${String(hour.getMinutes()).padStart(2, '0')}`, 'sched-preset');
+		b.addEventListener('click', () => pick(preset));
+		return b;
+	});
+
+	// A date and time of one's own, folded like keep-awake's "All durations".
 	const field = el('input', { class: 'sched-input' }) as HTMLInputElement;
 	field.type = 'datetime-local';
 	field.min = localInputValue(Date.now() + 60_000);
 	field.max = localInputValue(Date.now() + scheduleHorizonMs);
 	field.value = localInputValue(current ?? Date.now() + 60 * 60_000);
+	field.setAttribute('aria-label', 'Date and time to send');
 	const error = el('div', { class: 'sched-error' });
 	error.hidden = true;
-	const set = button([el('span', { text: 'Schedule' })], { class: 'primary', title: 'Send at this time (Enter)' });
-	const pick = () => {
+	const set = button([el('span', { text: 'Schedule' })], { class: 'primary sched-set', title: 'Send at this time (Enter)' });
+	const pickCustom = () => {
 		const at = parseLocalInput(field.value);
 		if (at === undefined) { error.textContent = 'Enter a date and a time.'; error.hidden = false; return; }
 		if (at <= Date.now()) { error.textContent = 'That time has passed.'; error.hidden = false; return; }
@@ -8265,24 +8402,149 @@ function openSchedulePicker(anchor: HTMLElement, current: number | undefined, ch
 		closePopups();
 		choose(at);
 	};
-	set.addEventListener('click', pick);
-	field.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); pick(); } });
-	const parts: HTMLElement[] = [
-		el('div', { class: 'menu-heading', text: 'Send at a time' }),
-		el('div', { class: 'sched-presets' }, ...presets),
-		el('div', { class: 'sched-custom' }, field, set),
-		error,
-	];
+	set.addEventListener('click', pickCustom);
+	field.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); pickCustom(); } });
+	field.addEventListener('input', () => { error.hidden = true; });
+	const open = schedCustomOpen || (current !== undefined && !currentUntil);
+	const more = button([icon('calendar'), el('span', { text: 'Pick a date and time' }), icon('chevron-down', 'sched-more-chevron')], { class: `sched-more${open ? ' open' : ''}` });
+	more.setAttribute('aria-expanded', String(open));
+	const custom = el('div', { class: 'sched-custom' }, el('div', { class: 'sched-custom-row' }, field, set), error);
+	custom.hidden = !open;
+	more.addEventListener('click', () => {
+		custom.hidden = !custom.hidden;
+		schedCustomOpen = !custom.hidden;
+		more.classList.toggle('open', !custom.hidden);
+		more.setAttribute('aria-expanded', String(!custom.hidden));
+		if (!custom.hidden) { field.focus(); }
+	});
+
+	// The hero: what is chosen now in large type, or the question.
+	const hero = el('header', { class: `sched-hero${current !== undefined ? ' set' : ''}` },
+		el('span', { class: 'sched-ring' }, el('span', { class: 'sched-ring-core' }, icon(current !== undefined ? 'calendar' : 'watch'))),
+		el('span', { class: 'sched-head-text' },
+			el('span', { class: 'sched-heading', text: current !== undefined ? 'Scheduled' : 'Send later' }),
+			el('span', { class: `sched-big${current !== undefined ? ' numeric' : ''}`, text: current !== undefined ? formatSendTime(current, now) : 'Choose when' }),
+			el('span', { class: 'sched-status', text: current !== undefined
+				? `${currentUntil ? `${untilLabel(currentUntil)} · ` : ''}${untilSend(current, now.getTime())}`
+				: 'At that time, or once the turn running then ends' })));
 	if (clearable) {
-		const clear = button([icon('clock'), el('span', { text: 'Send when this turn ends instead' })], { class: 'ghost sched-clear' });
+		const clear = button([icon('close'), el('span', { text: 'Unschedule' })], { class: 'sched-clear', title: 'Send when this turn ends instead' });
 		clear.addEventListener('click', () => { closePopups(); choose(undefined); });
-		parts.push(clear);
+		hero.append(clear);
 	}
-	parts.push(el('div', { class: 'sched-hint', text: 'It goes out at that time, or once the turn running then ends. VS Code has to be open.' }));
-	paramsPopup.replaceChildren(...parts);
+
+	const limits = limitSection(choose, currentUntil);
+	const timeParts: HTMLElement[] = [
+		schedSection('In a while', el('div', { class: 'sched-quick' }, ...chips)),
+		...(dayCards.length ? [schedSection('Later', el('div', { class: 'sched-list' }, ...dayCards))] : []),
+		el('div', { class: 'sched-section sched-section-custom' }, more, custom),
+	];
+	// Near a limit, waiting for it is the likelier wish: it comes first then.
+	const body = limits.near ? [limits.section, ...timeParts] : [...timeParts, limits.section];
+	paramsPopup.replaceChildren(hero, ...body,
+		el('div', { class: 'sched-note' }, icon('info'), el('span', { text: 'VS Code has to be open for it to go out.' })));
 	paramsPopup.onkeydown = null;
-	openAbove(paramsPopup, anchor, 'right');
-	(presets[0] ?? field).focus();
+	openAbove(paramsPopup, anchor, 'right', undefined, 'sched-form');
+	((limits.near ? limits.first : undefined) ?? chips[0] ?? field).focus();
+}
+
+/** A titled part of the picker, as keep-awake has them. */
+function schedSection(title: string, ...children: Node[]): HTMLElement {
+	return el('section', { class: 'sched-section' }, el('div', { class: 'sched-label', text: title }), ...children);
+}
+
+/** A row of a grouped list: an icon in a tinted tile, a label and a detail, the time on the right. */
+function schedCard(glyph: string, tone: string, label: string, detail: string, aside: string, extra = ''): HTMLButtonElement {
+	return button([
+		el('span', { class: `sched-card-icon tone-${tone}` }, icon(glyph)),
+		el('span', { class: 'sched-option-text' },
+			el('span', { class: 'sched-option-label sched-label-text', text: label }), el('span', { class: 'sched-option-detail', text: detail })),
+		el('span', { class: 'sched-aside', text: aside }),
+	], { class: `sched-option sched-card ${extra}`.trim() });
+}
+
+const freePercentKey = 'hoverdeck.chat.freePercent';
+
+/**
+ * The picker's "When the limit frees up": a card per plan limit still to reset
+ * ("When the 5-hour limit resets · 14:41"), and "When N% of the limit is free"
+ * with N typed in. Both are times — a limit's use only drops at its reset — so
+ * they go to the host as a schedule, with what they wait for beside it for the
+ * card. The limits are the tab in front's agent's, as the `U` meter has them.
+ */
+function limitSection(choose: (at: number | undefined, until?: LimitUntil) => void, currentUntil?: LimitUntil): { section: HTMLElement; near: boolean; first?: HTMLElement } {
+	const windows = state?.usage?.windows;
+	const title = 'When the limit frees up';
+	if (!windows?.length) {
+		return { section: schedSection(title, el('div', { class: 'sched-note sched-limit-none' }, icon('dashboard'),
+			el('span', { text: 'The plan\'s limits are not known yet — open the usage meter (U) to read them.' }))), near: false };
+	}
+	const now = Date.now();
+	const rows = limitResets(windows, now).map(r => {
+		const used = Math.round(r.usedPercent);
+		const row = schedCard('dashboard', used >= 90 ? 'red' : used >= 75 ? 'orange' : 'green',
+			untilLabel({ reset: r.label }), `${used}% used`, formatSendTime(r.at, new Date()), 'sched-limit');
+		const chosen = !!currentUntil && 'reset' in currentUntil && currentUntil.reset === r.label;
+		row.classList.toggle('selected', chosen);
+		row.setAttribute('aria-pressed', String(chosen));
+		row.addEventListener('click', () => {
+			// Built when the picker opened: a limit that has reset since says so rather than doing nothing.
+			if (r.at <= Date.now()) {
+				row.disabled = true;
+				row.classList.remove('selected');
+				const detail = row.querySelector('.sched-option-detail');
+				if (detail) { detail.textContent = 'Has reset already — open the picker again'; }
+				return;
+			}
+			closePopups();
+			choose(r.at, { reset: r.label });
+		});
+		return row;
+	});
+	const stored = Number(localStorage.getItem(freePercentKey));
+	const chosenFree = currentUntil && 'free' in currentUntil ? currentUntil.free : undefined;
+	const percent = el('input', { class: 'sched-input sched-free-input' }) as HTMLInputElement;
+	percent.type = 'number';
+	// The browser counts steps from `min`: 0 keeps the arrows on 5, 10 … 100 (0 itself is refused below).
+	percent.min = '0';
+	percent.max = '100';
+	percent.step = '5';
+	percent.value = String(chosenFree ?? (Number.isInteger(stored) && stored >= 1 && stored <= 100 ? stored : 90));
+	percent.setAttribute('aria-label', 'Percent of the limit that must be free');
+	const time = el('span', { class: 'sched-option-detail sched-free-time' });
+	const go = button([el('span', { text: 'Schedule' })], { class: 'primary sched-free-go' });
+	const read = (): number | undefined => {
+		const n = Number(percent.value);
+		return Number.isInteger(n) && n >= 1 && n <= 100 ? n : undefined;
+	};
+	const refresh = () => {
+		const n = read();
+		const when = n === undefined ? undefined : whenFree(windows, n, Date.now());
+		time.textContent = n === undefined ? 'Enter 1–100' : when!.kind === 'now' ? 'Free now — sends when this turn ends'
+			: when!.kind === 'unknown' ? `The ${when!.label} names no reset time` : `${formatSendTime(when!.at, new Date())} · ${untilSend(when!.at, Date.now())}`;
+		go.disabled = !when || when.kind === 'unknown';
+	};
+	const pick = () => {
+		const n = read();
+		if (n === undefined) { return; }
+		const when = whenFree(windows, n, Date.now());
+		if (when.kind === 'unknown') { return; }
+		localStorage.setItem(freePercentKey, String(n));
+		closePopups();
+		if (when.kind === 'now') { choose(undefined); } else { choose(when.at, { free: n }); }
+	};
+	percent.addEventListener('input', refresh);
+	percent.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); pick(); } });
+	go.addEventListener('click', pick);
+	refresh();
+	const free = el('div', { class: `sched-card sched-free${chosenFree !== undefined ? ' selected' : ''}` },
+		el('span', { class: 'sched-card-icon tone-blue' }, icon('pulse')),
+		el('span', { class: 'sched-option-text' },
+			el('span', { class: 'sched-option-label sched-free-line' }, el('span', { text: 'When' }), percent, el('span', { text: '% is free' })),
+			time),
+		go);
+	const near = windows.some(w => w.usedPercent >= 80);
+	return { section: schedSection(title, el('div', { class: 'sched-list' }, ...rows, free)), near, first: rows[0] ?? percent };
 }
 
 /**
@@ -10636,6 +10898,7 @@ function renderAttachments(s: ChatViewState): void {
 		fileIconsSignature,
 		detachedComposerTerminal(s)?.id, detachedComposerTerminal(s)?.name,
 		(s.mcpPins ?? []).map(p => [p.id, p.agent, p.title, p.agent === mcpToldAgent(s)]),
+		pasteChipShown(),
 	]);
 	if (shown === attachmentsShown) {
 		return;
@@ -10663,8 +10926,10 @@ function renderAttachments(s: ChatViewState): void {
 	const detached = detachedComposerTerminal(s);
 	if (detached) { suggested.push(composerTerminalSuggestion(detached, s.activeTab)); }
 	const mcp = (s.mcpPins ?? []).map(pin => mcpPinNode(pin, s));
-	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode), ...mcp);
-	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip) && !mcp.length;
+	// The Paste badge goes last (asked for), after the pinned browser tabs and terminals.
+	const paste = pasteChipShown() ? [pasteChip()] : [];
+	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode), ...mcp, ...paste);
+	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip) && !mcp.length && !paste.length;
 	autosize();
 	toolbarLayoutShape = '';
 	scheduleToolbarLayout();
@@ -11599,7 +11864,7 @@ function pasteGlyph(): SVGElement {
 function setIcon(target: HTMLElement, name: string): void {
 	if (target.dataset.shown !== name) {
 		target.dataset.shown = name;
-		target.replaceChildren(name === 'paste' ? pasteGlyph() : icon(name));
+		target.replaceChildren(icon(name));
 	}
 }
 
@@ -11801,31 +12066,31 @@ contextButton.addEventListener('click', () => {
  */
 let stopRequested: { tab: string | undefined; turnsEnded: number | undefined } | undefined;
 /**
- * Paste in Send's place (asked for): with nothing running, the box empty and text on the clipboard,
- * the round button pastes instead. The host answers whether there is text (`composerClipboard`
- * `peek`), asked when the box empties, when the window or the box gets focus, after a copy, and
- * every few seconds while the view has focus and the box stays empty. Editor only: the clipboard
- * read is the editor's (`env.clipboard`), so Chrome and the website keep a plain Send.
+ * Paste as a badge at the end of the chip row under the message box (asked for; it used to take Send's place while
+ * the box was empty), shown whatever the box holds, so a click pastes at the caret. It says what it would paste —
+ * Paste text, Paste link, Paste image, Paste file, Paste 3 files — from the host's look at the clipboard
+ * (`composerClipboard` `peek`, `clipboardProbe.ts`), asked when the window or the box gets focus and after a copy
+ * or cut (`fresh`: the OS is asked again), and every few seconds while the view has focus (the host then reuses its
+ * last look unless the text changed or it is old). The hover card asks for the text, the image scaled down or the
+ * file names (`preview`) each time it opens. Nothing that can be pasted, no badge. Editor only: the clipboard is the
+ * editor's machine's.
  */
-let clipboardHasText = false;
+let clipboardClip: ComposerClipboardInfo | undefined;
 let clipboardPeekedAt = 0;
-let composerWasEmpty = false;
 const clipboardPollMs = 2_500;
-function composerEmpty(): boolean {
-	return !input.value.trim() && !state?.attachments.some(chip => !isPinChip(chip));
-}
 function canPasteHere(): boolean {
 	return !!state && (!state.surface || state.surface === 'editor');
 }
-function pasteMode(): boolean {
-	return clipboardHasText && canPasteHere() && !state?.running && composerEmpty() && !pendingPasteCount;
+/** Whether the Paste badge is in the chip row. */
+function pasteChipShown(): boolean {
+	return !!clipboardClip && canPasteHere() && !pendingPasteCount;
 }
 function peekClipboard(force = false): void {
-	if (!canPasteHere() || !composerEmpty()) { return; }
+	if (!canPasteHere()) { return; }
 	const now = Date.now();
 	if (!force && now - clipboardPeekedAt < 400) { return; }
 	clipboardPeekedAt = now;
-	post({ type: 'composerClipboard', action: 'peek' });
+	post(force ? { type: 'composerClipboard', action: 'peek', fresh: true } : { type: 'composerClipboard', action: 'peek' });
 }
 setInterval(() => { if (document.hasFocus() && !document.hidden) { peekClipboard(); } }, clipboardPollMs);
 window.addEventListener('focus', () => peekClipboard(true));
@@ -11837,46 +12102,74 @@ document.addEventListener('cut', () => setTimeout(() => peekClipboard(true), 50)
  * to another conversation is dropped rather than typed into that one's box.
  */
 let pasteRequestedFor: string | undefined;
-/** The host's answer: a peek updates the button; a paste puts the text where the caret is, as a paste would. */
-function composerClipboardAnswer(hasText: boolean, text: string | undefined): void {
-	clipboardHasText = hasText;
+/** The hover card's key for the clipboard text it asked for: a new one each time the card opens, as the clipboard changes. */
+let clipboardPreviewKey: string | undefined;
+let clipboardPreviewSeq = 0;
+/** The codicon for what the badge would paste, drawn in the hover card. */
+function clipIcon(clip: ComposerClipboardInfo | undefined): string {
+	return clip?.kind === 'image' ? 'file-media' : clip?.kind === 'link' ? 'link' : clip?.kind === 'files' ? (clip.label.includes('folder') ? 'folder' : 'files') : 'note';
+}
+/** The host's answer: a peek updates the badge; a preview fills its card; a paste of text puts it where the caret is. */
+function composerClipboardAnswer(hasText: boolean, text: string | undefined, preview?: string, clip?: ComposerClipboardInfo, image?: string): void {
+	const before = JSON.stringify(clipboardClip ?? null);
+	// Every answer says what the clipboard holds now; `hasText` is kept for an older host's answers.
+	clipboardClip = clip ?? (hasText ? { kind: 'text', label: 'Paste text' } : undefined);
+	if ((preview !== undefined || image !== undefined) && clipboardPreviewKey) {
+		attachmentHover.preview(clipboardPreviewKey, image
+			? { image, ...(preview ? { text: preview } : {}) }
+			: { text: preview || '(nothing on the clipboard can be pasted)' });
+	}
 	const wanted = pasteRequestedFor;
 	if (text !== undefined) { pasteRequestedFor = undefined; }
 	if (text !== undefined && wanted !== undefined && wanted === state?.chatId) {
 		input.focus();
 		const fake = { clipboardData: { getData: (type: string) => type === 'text/plain' ? text : '' }, preventDefault: () => { /* Nothing to prevent. */ } };
-		if (!pasteAttachmentTokens(fake as unknown as Pick<ClipboardEvent, 'clipboardData' | 'preventDefault'>)) {
-			input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
-			input.dispatchEvent(new Event('input', { bubbles: true }));
-		}
+		// As typing would, so ⌘Z takes the paste back (#588).
+		if (!pasteAttachmentTokens(fake as unknown as Pick<ClipboardEvent, 'clipboardData' | 'preventDefault'>)) { insertIntoInput(text); }
 	}
-	renderSend();
+	if (pasteChipLabel) { pasteChipLabel.textContent = clipboardClip?.label ?? 'Paste'; }
+	if (before !== JSON.stringify(clipboardClip ?? null) && state) { renderAttachments(state); }
 }
 
-/** Paste in Send's place, or Send back; true when the button is Paste now. */
-function renderPaste(hasContent: boolean): boolean {
-	// Asked once as the box empties (a send, a delete), not on every state post.
-	if (!hasContent && !composerWasEmpty) { peekClipboard(true); }
-	composerWasEmpty = !hasContent;
-	if (!pasteMode() || stopRequested) {
-		sendButton.classList.remove('paste');
-		return false;
-	}
-	closeSendMenu();
-	setIcon(sendButton, 'paste');
-	sendButton.classList.remove('stop', 'stopping');
-	sendButton.classList.add('paste');
-	sendButton.title = 'Paste from the clipboard — the box is empty';
-	sendButton.setAttribute('aria-label', 'Paste');
-	sendButton.disabled = false;
-	sendOptionsButton.disabled = true;
-	return true;
+/**
+ * The Paste badge, built once and moved to the row's end on each rebuild (#365); its words are set in place.
+ * Its press keeps the focus, and with it the caret, in the message box; its hover card shows what the clipboard holds now.
+ */
+let pasteChipNode: HTMLElement | undefined;
+let pasteChipLabel: HTMLElement | undefined;
+function pasteChip(): HTMLElement {
+	if (pasteChipNode) { return pasteChipNode; }
+	pasteChipLabel = el('span', { class: 'chip-label', text: clipboardClip?.label ?? 'Paste' });
+	const open = button([pasteGlyph(), pasteChipLabel], { class: 'chip-open', title: 'Paste the clipboard into the message' });
+	open.setAttribute('aria-label', 'Paste the clipboard into the message');
+	open.addEventListener('mousedown', event => event.preventDefault());
+	open.addEventListener('click', () => {
+		attachmentHover.hide();
+		pasteRequestedFor = state?.chatId;
+		post({ type: 'composerClipboard', action: 'paste', ...(state?.chatId ? { chatId: state.chatId } : {}) });
+	});
+	chipCard(open, () => {
+		clipboardPreviewKey = `clipboard:${++clipboardPreviewSeq}`;
+		const clip = clipboardClip;
+		const kind = clip?.kind === 'image' ? 'Image on the clipboard' : clip?.kind === 'files' ? 'Copied from disk' : clip?.kind === 'link' ? 'Link on the clipboard' : 'Clipboard';
+		const hint = clip?.kind === 'image' ? 'Click to attach it as an image'
+			: clip?.kind === 'files' ? 'Click to attach by path (nothing is copied)'
+			: 'Click to paste at the caret';
+		return {
+			key: clipboardPreviewKey, kind, label: clip?.label ?? 'Paste into the message',
+			...(clip?.detail && clip.kind !== 'files' ? { detail: clip.detail } : {}),
+			icon: () => { const mark = el('span', { class: 'paste-mark' }); mark.append(icon(clipIcon(clip))); return mark; },
+			hint,
+			request: () => post({ type: 'composerClipboard', action: 'preview' }),
+		};
+	});
+	pasteChipNode = el('span', { class: 'chip chip-paste' }, open);
+	return pasteChipNode;
 }
 
 function renderSend(): void {
 	const running = state?.running ?? false;
 	const hasContent = !!input.value.trim() || !!state?.attachments.some(chip => !isPinChip(chip));
-	if (renderPaste(hasContent)) { return; }
 	const stop = running;
 	if (!stop || stopRequested?.tab !== state?.activeTab
 		|| (stopRequested?.turnsEnded !== undefined && state?.turnsEnded !== stopRequested.turnsEnded)) { stopRequested = undefined; }
@@ -12491,7 +12784,7 @@ let recallShown: { text: string; pending: readonly PastedAttachment[]; chat: str
 /** The draft from before the walk still has its chips: nothing was settled since the walk began. */
 let walkDraftLive = false;
 /** A send asked for while the badges of a recalled message were still being made. */
-let sendWhenReady: { mode?: 'queue'; at?: number; chat: string | undefined } | undefined;
+let sendWhenReady: { mode?: 'queue'; at?: number; until?: LimitUntil; chat: string | undefined } | undefined;
 
 /** An unedited recalled message is on show. */
 function walking(): boolean {
@@ -12540,7 +12833,7 @@ function sendWhenSettled(): void {
 	if (wanted.chat !== draftChat) { sendWhenReady = undefined; return; }
 	if (!canSend()) { return; }
 	sendWhenReady = undefined;
-	send(wanted.mode, wanted.at);
+	send(wanted.mode, wanted.at, wanted.until);
 }
 
 function recall(step: -1 | 1): boolean {
@@ -12874,10 +13167,7 @@ function requestStop(): void {
 
 sendButton.addEventListener('click', () => {
 	closeSendMenu();
-	if (sendButton.classList.contains('paste')) {
-		pasteRequestedFor = state?.chatId;
-		post({ type: 'composerClipboard', action: 'paste' });
-	} else if (sendButton.classList.contains('stop')) {
+	if (sendButton.classList.contains('stop')) {
 		requestStop();
 	} else {
 		send();
@@ -12885,7 +13175,12 @@ sendButton.addEventListener('click', () => {
 });
 /** Whether a Send later would wait behind something: the host's `_queue` asks the same. */
 function queueBehind(): boolean {
-	return !!state && (state.running || !!state.queuePaused || state.pendingSends.some(p => p.kind === 'queue' && p.at === undefined));
+	// The host's own test, field for field: a turn running, or the tab busy (a prompt the agent has not
+	// taken in yet, background agents still at work), anything unscheduled waiting, or a paused queue.
+	// Reading `running` alone left the row disabled while ⌘Enter queued behind background agents.
+	if (!state) { return false; }
+	const busy = state.running || !!state.tabs.find(t => t.id === state!.activeTab)?.busy;
+	return busy || !!state.queuePaused || state.pendingSends.some(p => p.at === undefined);
 }
 function sendMenuItems(): MenuItem[] {
 	const mod = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+';
@@ -12897,9 +13192,10 @@ function sendMenuItems(): MenuItem[] {
 		// `running` is false for a moment with messages waiting), or a paused queue. ⌘Enter always goes
 		// to the host, which decides the same; the row must not be stricter than the key.
 		{ icon: 'clock', label: 'Send later', shortcut: `${mod}Enter`, disabled: !queueBehind() || !hasContent || !canSend(),
-			description: state?.running ? 'After the current turn ends' : queueBehind() ? 'After the messages already waiting' : 'Available while the agent is working', run: () => send('queue') },
+			description: state?.running ? 'After the current turn ends' : !queueBehind() ? 'Available while the agent is working'
+				: state?.pendingSends.some(p => p.at === undefined) ? 'After the messages already waiting' : 'After the agent finishes its work', run: () => send('queue') },
 		{ icon: 'calendar', label: 'Schedule…', disabled: !hasContent || !canSend(), description: 'Send at a time you choose',
-			run: () => openSchedulePicker(sendButton, undefined, at => { if (at !== undefined) { send('queue', at); } }) },
+			run: () => openSchedulePicker(sendButton, undefined, (at, until) => send('queue', at, until)) },
 		{ icon: 'note', label: 'Save as draft', shortcut: `${mod}⇧Enter`, disabled: !hasContent, description: 'Put it aside in Prompts → Drafts', run: () => saveAsDraft() },
 	];
 }
@@ -12920,7 +13216,7 @@ function refreshSendMenu(): void {
 
 function openSendMenu(): void {
 	clearTimeout(sendMenuCloseTimer);
-	if (sendButton.disabled || sendButton.classList.contains('paste')) { return; }
+	if (sendButton.disabled) { return; }
 	if (menu.classList.contains('open') && overlayAnchors.get(menu)?.anchor === sendButton) { return; }
 	const items = sendMenuItems();
 	sendMenuShape = JSON.stringify(items.map(item => [item.label, item.disabled, item.description]));
@@ -13275,13 +13571,13 @@ function clock(seconds: number): string {
 }
 
 /** `queue`: held until the running turn ends (⌘/Ctrl+Enter); otherwise added to it (Enter). `at`: sent at that time. */
-function send(mode?: 'queue', at?: number): void {
+function send(mode?: 'queue', at?: number, until?: LimitUntil): void {
 	// A recalled message sent as it was recalled: its badges are made first, and the chips of the
 	// draft from before the walk are taken out (the host sends every chip the tab holds), then it goes.
 	if (recallShown) {
 		settleRecall();
 		if (state) { syncAttachmentTokens(state); }
-		if (!canSend()) { sendWhenReady = { mode, at, chat: draftChat }; return; }
+		if (!canSend()) { sendWhenReady = { mode, at, until, chat: draftChat }; return; }
 	}
 	const text = input.value;
 	if ((!text.trim() && !state?.attachments.some(chip => !isPinChip(chip))) || !canSend()) {
@@ -13309,7 +13605,7 @@ function send(mode?: 'queue', at?: number): void {
 	paletteDismissed = undefined;
 	// The host decides whether there is anything to queue behind: the queue can
 	// still be waiting to go out for a moment after the turn has ended.
-	post(at === undefined ? { type: 'send', text, tabId: state?.activeTab, mode } : { type: 'send', text, tabId: state?.activeTab, mode: 'queue', at });
+	post(at === undefined ? { type: 'send', text, tabId: state?.activeTab, mode } : { type: 'send', text, tabId: state?.activeTab, mode: 'queue', at, ...(until ? { until } : {}) });
 	historyAt = inputHistory.length;
 	historyDraft = '';
 	fromHistory = false;
@@ -13509,7 +13805,7 @@ function closePopups(except?: HTMLElement, keep?: HTMLElement): void {
 		paletteMode = undefined;
 	}
 	if (except !== paramsPopup) {
-		paramsPopup.classList.remove('repo-form');
+		paramsPopup.classList.remove('repo-form', 'sched-form');
 		if (keep !== paramsPopup) {
 			paramsFormAnchor = undefined;
 		}
@@ -13538,13 +13834,13 @@ function closePopups(except?: HTMLElement, keep?: HTMLElement): void {
 }
 
 /** `form`: the GitHub form's own class on the reused parameters popover, set before it is measured; anything else opened there drops it. */
-function openAbove(popup: HTMLElement, anchor: HTMLElement, align: 'left' | 'right', keep?: HTMLElement, form?: 'repo-form'): void {
+function openAbove(popup: HTMLElement, anchor: HTMLElement, align: 'left' | 'right', keep?: HTMLElement, form?: 'repo-form' | 'sched-form'): void {
 	if (selectorStrip.contains(anchor)) { keep = selectorStrip; }
 	closePopups(popup, keep);
 	if (popup === paramsPopup) {
 		paramsFormAnchor = undefined;
 	}
-	popup.classList.remove('repo-form');
+	popup.classList.remove('repo-form', 'sched-form');
 	if (form) {
 		popup.classList.add(form);
 	}
@@ -14871,8 +15167,44 @@ function workdirItemsFor(s: ChatViewState, query: string): WorkdirItem[] {
 		key: 'folder:choose', group, label: 'Choose folder…', icon: 'folder-opened',
 		detail: `Any folder on this machine${move}`, run: () => post({ type: 'chooseWorkdir' }),
 	});
+	items.push(...extraFolderItems(w));
 	items.push(...githubItems(w, move));
 	return query ? items.filter(i => i.key === 'folder:choose' || i.key === 'github:open' || [i.label, i.detail].join(' ').toLowerCase().includes(query)) : items;
+}
+
+/**
+ * The folders the conversation also works in, beside its working folder (asked for, after VS Code
+ * 1.150's multi-folder sessions): each one with a way to take it out, then "Add a folder…", which
+ * offers the window's and the recent folders before the system dialog. Added any time, a
+ * started conversation included: an extra folder moves no session elsewhere. Only with a project
+ * (not the home directory), and only in VS Code — the folders are on the editor's machine.
+ */
+function extraFolderItems(w: ChatViewState['workdir']): WorkdirItem[] {
+	if (!w.current || w.noProject || gate('extraFolder').s !== 'on') { return []; }
+	const group = 'Also works in';
+	const extra = w.extraFolders ?? [];
+	const items: WorkdirItem[] = extra.map(f => ({
+		key: `extra:${f.path}`, group, label: f.name, icon: 'folder-library',
+		detail: `${f.path} — the agent may read and change files here too${w.extraFromWindow ? '; one of this window\'s folders' : ''}`,
+		run: () => openMenu(workdirButton, [
+			{ icon: 'close', label: 'Remove from this conversation', description: 'The folder itself is not touched', run: () => post({ type: 'extraFolder', action: 'remove', path: f.path }) },
+			{ icon: 'arrow-left', label: 'Back', run: () => undefined },
+		], f.name),
+	}));
+	const taken = new Set([w.current.path, ...extra.map(f => f.path)]);
+	const offered = [...w.workspace, ...w.recent].filter((f, i, all) => !taken.has(f.path) && all.findIndex(g => g.path === f.path) === i);
+	items.push({
+		key: 'extra:add', group, label: 'Add a folder…', icon: 'new-folder',
+		detail: 'Another project the agent may work in, beside this one — any time, mid-conversation too',
+		run: () => {
+			if (!offered.length) { post({ type: 'extraFolder', action: 'choose' }); return; }
+			openMenu(workdirButton, [
+				...offered.slice(0, 12).map(f => ({ icon: 'folder', label: f.name, description: f.path, run: () => post({ type: 'extraFolder', action: 'add', path: f.path }) })),
+				{ icon: 'folder-opened', label: 'Choose folders…', description: 'Any folders on this machine', run: () => post({ type: 'extraFolder', action: 'choose' }) },
+			], 'Add a folder to this conversation');
+		},
+	});
+	return items;
 }
 
 /**
@@ -15156,12 +15488,15 @@ function renderWorkdir(s: ChatViewState): void {
 	const location = w.copy ? `${w.copy.repo} · ${w.copy.branch}` : w.current?.path ?? 'Home directory · no project';
 	workdirMode.textContent = mode;
 	workdirMode.hidden = !mode;
-	workdirLocationText.textContent = location;
+	// The folders the conversation also works in: counted beside the path, named in the tooltip.
+	const extraCount = w.current && !w.noProject ? (w.extraFolders?.length ?? 0) : 0;
+	workdirLocationText.textContent = extraCount ? `${location} · +${extraCount}` : location;
 	workdirLocation.classList.toggle('path-tail', !!w.current && !w.copy);
 	const detail = w.copy
 		? `GitHub: ${w.copy.repo}\nBranch: ${w.copy.branch} (from ${w.copy.base})\nWorking copy: ${w.current?.path ?? ''}`
 		: `${workdirButton.title}${w.noProject ? '\nHome directory, with no project' : ''}`;
-	const references = w.references.length ? `\nGitHub references: ${w.references.map(r => r.repo).join(', ')}` : '';
+	const references = (extraCount ? `\nAlso works in: ${w.extraFolders!.map(f => f.path).join(', ')}${w.extraFromWindow ? " (this window's folders)" : ''}` : '')
+		+ (w.references.length ? `\nGitHub references: ${w.references.map(r => r.repo).join(', ')}` : '');
 	const summary = `${detail}${references}${w.busy ? `\n${w.busy}…` : ''}`;
 	workdirSummary.title = summary;
 	workdirSummary.setAttribute('aria-label', `${mode ? `${mode}: ` : ''}${location}. Click to change working folder or GitHub mode`);
@@ -17828,7 +18163,7 @@ function buildSleepPopup(): void {
 	const tabId = state?.activeTab;
 	const watched = sleep?.mode === 'agents' && sleep.scope === 'tab' ? sleep.tabId : undefined;
 	const list = el('div', { class: 'sleep-list' },
-		...(tabId ? [row('comment-discussion', 'yellow', 'Until this tab finishes', `The agents in ${sleepTabTitle(tabId)}`,
+		...(tabId ? [row('comment-discussion', 'yellow', 'Until this tab finishes', `Agents and scheduled messages in ${sleepTabTitle(tabId)}`,
 			{ mode: 'agents', scope: 'tab', tabId }, watched === tabId)] : []),
 		// "Until all tabs finish" is gone: "While tasks run" below does the same and re-arms by itself.
 		// The mode stays for `chat_keep_awake` (`until: window`), and the hero still names it.

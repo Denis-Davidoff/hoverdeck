@@ -109,7 +109,7 @@ export class OpenRouterBackend implements AgentBackend {
 		};
 	}
 
-	public openSession(_cwd: string, resume?: string, _priorCostUsd?: number, _root?: string, _readDirs?: readonly string[], _ownSettings = true, chatId?: string): AgentSession {
+	public openSession(_cwd: string, resume?: string, _priorCostUsd?: number, _root?: string | readonly string[], _readDirs?: readonly string[], _ownSettings = true, chatId?: string): AgentSession {
 		const browserServer = () => { const server = this._browserServer(); return server ? { ...server, chatId } : undefined; };
 		const session = new OpenRouterSession(this._config, browserServer, this._fetch, resume, () => this._sessions.delete(session));
 		this._sessions.add(session);

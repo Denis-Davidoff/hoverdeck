@@ -250,7 +250,7 @@ export class ToolbarRuns implements vscode.Disposable {
 	 * the user's own text; the instructions added around it (the check's
 	 * markers, the clipboard's) are ours.
 	 */
-	public start(skill: ToolbarSkill, steps: readonly FilledStep[], values: Readonly<Record<string, string>>, chatId: string, backend: AgentBackend, model: string, effort: string | undefined, cwd: string, root: string | undefined, ownSettings = true): void {
+	public start(skill: ToolbarSkill, steps: readonly FilledStep[], values: Readonly<Record<string, string>>, chatId: string, backend: AgentBackend, model: string, effort: string | undefined, cwd: string, root: string | readonly string[] | undefined, ownSettings = true, readDirs?: readonly string[]): void {
 		if (this._disposed) {
 			return;
 		}
@@ -275,7 +275,7 @@ export class ToolbarRuns implements vscode.Disposable {
 		const label = (at: number) => steps[at].name ?? vscode.l10n.t("step {0}", at + 1);
 		const open = (at: number): AgentSession => steps[at].shell
 			? new ShellStepSession(cwd, shellEnv(values, records), `/${skill.name} · ${label(at)}`)
-			: backend.openSession(cwd, undefined, 0, root, undefined, ownSettings);
+			: backend.openSession(cwd, undefined, 0, root, readDirs, ownSettings);
 		// Routes between steps (`onSuccess` / `onFailure`): without any, the run
 		// goes on step by step as it always has. With them, `workflowGraph`
 		// decides where it goes, counts every route back, and the run never

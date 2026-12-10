@@ -234,6 +234,30 @@ test('Chrome command validation strips routing overrides and refuses unsupported
 	}
 });
 
+test('a scheduled message keeps a readable limit reason and drops one it cannot read, never the message', () => {
+	const envelope = { id: 'request-1234', chatId: 'chat-1' };
+	const at = Date.now() + 60 * 60_000;
+	const send = (until: unknown, withTime = true) =>
+		readChromeChatCommand({ ...envelope, message: { type: 'send', text: 'later', mode: 'queue', ...(withTime ? { at } : {}), until } })?.message;
+	assert.equal(JSON.stringify(send({ reset: '5-hour limit' })?.until), JSON.stringify({ reset: '5-hour limit' }));
+	assert.equal(JSON.stringify(send({ free: 90 })?.until), JSON.stringify({ free: 90 }));
+	const long = `${'Codex '.repeat(12)}· 5-hour limit`;
+	assert.ok(long.length > 60);
+	assert.equal(JSON.stringify(send({ reset: long })?.until), JSON.stringify({ reset: long }));
+	for (const bad of [{ reset: 'x'.repeat(201) }, { reset: 'a\nb' }, { free: 0 }, { free: 101 }, { free: 2.5 }, { reset: 'a', free: 5 }, 'text']) {
+		const message = send(bad);
+		assert.equal(message?.text, 'later', `refused for ${JSON.stringify(bad)}`);
+		assert.equal(message?.until, undefined);
+	}
+	assert.equal(send({ free: 90 }, false)?.until, undefined);
+	const schedule = (action: string, until: unknown) => readChromeChatCommand({ ...envelope,
+		message: { type: 'queueAction', id: 'q1', action, ...(action === 'schedule' ? { at } : {}), until } })?.message;
+	assert.equal(JSON.stringify(schedule('schedule', { reset: long })?.until), JSON.stringify({ reset: long }));
+	assert.equal(schedule('schedule', { free: 0 })?.action, 'schedule');
+	assert.equal(schedule('schedule', { free: 0 })?.until, undefined);
+	assert.equal(schedule('move', { free: 90 })?.until, undefined);
+});
+
 test('element-only messages are accepted and invalid or duplicate attachment references are refused', () => {
 	const attachment = { id: 'picked-element', label: 'button#save', reference: '@2', text: 'Selected element context' };
 	const envelope = { id: 'request-1234', chatId: 'chat-1', message: { type: 'send', text: '' }, attachments: [attachment] };

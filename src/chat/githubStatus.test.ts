@@ -1,6 +1,6 @@
-import { deepStrictEqual, strictEqual, throws } from 'node:assert';
+import { deepStrictEqual, ok, strictEqual, throws } from 'node:assert';
 import { test } from 'node:test';
-import { mergeVerdict, parseRepoMerge, mergeMethod, ghPrFields, canOfferPullRequest, mergedPullRequest, githubFieldError, parseCreatedPr, pullRequestBody, pullRequestHead, pullRequestTitle, parseApiPullRequests, parseApiRuns, parseGhPullRequests, parseGhRuns, parseGhWorkflows, pickGithubRemote, workflowFileUrl, workflowPath, runState, summarizeChecks, parseWatchedRun, runWatchKey, runInFlight, runEndedText, runsForPullRequest, githubLogin, isOwnPullRequest, isOwnRun, parseGhRunActors } from './githubStatus.ts';
+import { mergeVerdict, parseRepoMerge, mergeMethod, ghPrFields, canOfferPullRequest, isCommitId, mergedPullRequest, githubFieldError, parseCreatedPr, pullRequestBody, pullRequestHead, pullRequestTitle, parseApiPullRequests, parseApiRuns, parseGhPullRequests, parseGhRuns, parseGhWorkflows, pickGithubRemote, workflowFileUrl, workflowPath, runState, summarizeChecks, parseWatchedRun, runWatchKey, runInFlight, runEndedText, runsForPullRequest, githubLogin, isOwnPullRequest, isOwnRun, parseGhRunActors } from './githubStatus.ts';
 import type { GithubRun } from './githubStatus.ts';
 
 test('summarizeChecks mixes check runs and status contexts', () => {
@@ -281,4 +281,13 @@ test('parseRepoMerge: the methods only for an account that may push', () => {
 	deepStrictEqual(parseRepoMerge(JSON.stringify({ default_branch: 'dev' })), { defaultBranch: 'dev' });
 	strictEqual(mergeMethod('squash'), 'squash');
 	strictEqual(mergeMethod('fast-forward'), undefined);
+});
+
+test('commit ids of SHA-1 and SHA-256 repositories are both accepted', () => {
+	ok(isCommitId('a'.repeat(40)) && isCommitId('A'.repeat(64)));
+	ok(!isCommitId('a'.repeat(41)) && !isCommitId('a'.repeat(63)) && !isCommitId('g'.repeat(40)));
+	const sha = 'd'.repeat(64);
+	strictEqual(parseGhPullRequests(JSON.stringify([{ number: 1, url: 'https://github.com/o/r/pull/1', headRefName: 'x', headRefOid: sha }]))[0].headSha, sha);
+	const gh = JSON.stringify([{ number: 7, url: 'https://github.com/o/r/pull/7', headRefName: 'feat', headRefOid: sha, headRepository: { nameWithOwner: 'o/r' } }]);
+	deepStrictEqual(mergedPullRequest(gh, 'feat', sha, 'o/r'), { number: 7, url: 'https://github.com/o/r/pull/7' });
 });

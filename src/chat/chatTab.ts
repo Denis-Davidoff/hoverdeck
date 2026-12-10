@@ -5,13 +5,13 @@
 
 import { AttachmentReferenceScope, attachmentContext, attachmentReference } from './attachmentReferences';
 import { toolChangedFiles } from './messageFiles';
-import { realpathSync } from 'fs';
+import { realpathSync, statSync } from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { chatTitle, toolOutputLimit, validAnswers, richNotice, richProgress, richPlan, richCitations, richString, resultBlocks, type AgentEvent } from './agentProtocol';
+import { chatTitle, toolOutputLimit, validAnswers, richNotice, richProgress, richPlan, richCitations, richString, resultBlocks, type AgentEvent, type ProjectRoots } from './agentProtocol';
 import { agentNames, type AgentBackend, type AgentSession, type TurnImage, type TurnInput } from './agents';
-import type { AgentId, RepoCopy, RepoReference, ApprovalEntry, ApprovalMode, AttachmentChip, PendingSend, ChatEntry, ChatStats, ChatTabStatus, ToolEntry, UsageWindow } from './chatProtocol';
+import type { AgentId, RepoCopy, RepoReference, ApprovalEntry, ApprovalMode, AttachmentChip, PendingSend, SendUntil, ChatEntry, ChatStats, ChatTabStatus, ToolEntry, UsageWindow } from './chatProtocol';
 import type { OwnedChatState } from './ownedChats';
 import { generateUuid } from '../core/uuid';
 import { mcpServerName } from '../core/flavor';
@@ -94,6 +94,14 @@ export interface StoredChat {
 	/** GitHub repositories cloned beside the project for the agent to read; see `AgentBackend.openSession`. */
 	references?: RepoReference[];
 	/**
+	 * Folders the conversation also works in, beside `folder` — writable, unlike `references`
+	 * (`ProjectRoots`). Absent: the window's other folders while the conversation follows the
+	 * window's folder, none once it picked its own. A list, even empty, is the user's choice.
+	 */
+	extraFolders?: string[];
+	/** The extra folders the agent was last told of in a message (`ChatTab.foldersNote`). */
+	foldersTold?: string;
+	/**
 	 * Files outside the visualization directory the user allowed or refused showing, by absolute
 	 * path (`presentationAccess`). Decided only by a click in the chat, never by the model.
 	 */
@@ -132,8 +140,18 @@ export interface TabHost {
 	cwd(): string;
 	/** The project folder then, undefined when no local folder is open; see `AgentBackend.openSession`. */
 	projectRoot(): string | undefined;
+	/** The window's local folders, its first one first: the others are a new conversation's extra folders. */
+	windowFolders?(): readonly string[];
 	/** Whether the agents may load `folder`'s own settings: false for one fetched from GitHub and not trusted yet. */
 	ownSettings(folder: string): boolean;
+	/**
+	 * For a message waiting until `free` % of every plan limit is free: a later
+	 * time to wait for when the agent's limits, as known now, still say no
+	 * (a limit that filled up since it was scheduled), else undefined. Asked for
+	 * the tab, not an agent: until something is sent, the agent the message will
+	 * go to is the host's selection, not `chat.agent`.
+	 */
+	limitWait?(tab: ChatTab, free: number, now: number): number | undefined;
 	/** Something the view shows changed. */
 	changed(): void;
 	/**
@@ -203,6 +221,8 @@ export interface QueuedMessage {
 	readonly step?: SkillStep;
 	readonly background?: QueuedRun;
 	readonly at?: number;
+	/** What the time was chosen for: a plan limit's reset, or enough of the plan free; see `SendUntil`. */
+	readonly until?: SendUntil;
 }
 
 export interface SkillStep {
@@ -228,6 +248,71 @@ export function newChat(agent: AgentId, id = generateUuid()): StoredChat {
 }
 
 /**
+ * `folder` is a folder now; a missing one, or a file, is not. Read for every extra folder on
+ * every state post (every 40 ms while a reply streams), so an answer is kept for a few
+ * seconds: one `stat` per folder in that time, not dozens, on a mount that has stopped answering.
+ */
+function isFolder(folder: string): boolean {
+	const now = Date.now();
+	const known = folderAnswers.get(folder);
+	if (known && now >= known.at && now - known.at < folderAnswerMs) {
+		return known.answer;
+	}
+	let answer: boolean;
+	try {
+		answer = statSync(folder).isDirectory();
+	} catch {
+		answer = false;
+	}
+	if (folderAnswers.size > 100) {
+		folderAnswers.clear();
+	}
+	folderAnswers.set(folder, { at: now, answer });
+	return answer;
+}
+
+const folderAnswers = new Map<string, { readonly at: number; readonly answer: boolean }>();
+const folderAnswerMs = 5_000;
+
+/**
+ * A folder's real path as the file system spells it: `realpathSync.native` also gives a
+ * case-insensitive volume's own case (`/USERS` is `/Users` on macOS), which the JavaScript
+ * `realpathSync` keeps as typed — and the home directory comparisons below are by string.
+ */
+function realFolder(folder: string): string {
+	try {
+		return realpathSync.native(folder);
+	} catch {
+		return path.resolve(folder);
+	}
+}
+
+/** The folders line a message carried, and the mark it replaced, so a lost send can undo it. */
+interface FoldersNote { readonly note: string; readonly prev: string | undefined; readonly told: string }
+
+const wideAnswers = new Map<string, boolean>();
+
+/**
+ * Whether `folder` is too wide to be a conversation's extra folder: the home directory, a
+ * folder that holds it (`/Users`), or a file-system root — by real path, so a link to `/`
+ * is `/`. Given to Codex as a writable root, any of them would open the whole home to writes.
+ */
+export function isTooWide(folder: string): boolean {
+	let answer = wideAnswers.get(folder);
+	if (answer === undefined) {
+		const target = realFolder(folder);
+		const home = realFolder(os.homedir());
+		const rel = path.relative(target, home);
+		answer = path.parse(target).root === target || !rel || (!rel.startsWith('..') && !path.isAbsolute(rel));
+		if (wideAnswers.size > 100) {
+			wideAnswers.clear();
+		}
+		wideAnswers.set(folder, answer);
+	}
+	return answer;
+}
+
+/**
  * Whether `folder` is the home directory, by its real path: a link to it is it
  * too. Asked on every state post, so answered once per folder — a folder does
  * not become the home directory while the window runs.
@@ -235,14 +320,7 @@ export function newChat(agent: AgentId, id = generateUuid()): StoredChat {
 export function isHome(folder: string): boolean {
 	let answer = homeAnswers.get(folder);
 	if (answer === undefined) {
-		const real = (p: string) => {
-			try {
-				return realpathSync(p);
-			} catch {
-				return path.resolve(p);
-			}
-		};
-		answer = real(folder) === real(os.homedir());
+		answer = realFolder(folder) === realFolder(os.homedir());
 		if (homeAnswers.size > 100) {
 			homeAnswers.clear();
 		}
@@ -631,7 +709,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	 * shows it as waiting, and puts it where it was taken in — before the output
 	 * that follows a tool's result, or at the start of its own turn.
 	 */
-	private _waiting: { readonly id: string; readonly entry: UserEntry; readonly pending: Pending; pin?: { note: string | undefined; signature: string | undefined } }[] = [];
+	private _waiting: { readonly id: string; readonly entry: UserEntry; readonly pending: Pending; pin?: { note: string | undefined; signature: string | undefined; folders?: FoldersNote } }[] = [];
 	/** Terminal inputs a card waits on, by approval id: the grant is minted when the answer is yes (`_grantTerminal`). */
 	private readonly _terminalApprovals = new Map<string, TerminalApproval>();
 	/** A tool's result came after the oldest waiting prompt was sent: the next output is its taking in. */
@@ -755,7 +833,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 			...this._waiting.map(w => ({ id: w.id, text: w.entry.text, kind: 'steer' as const, attachments: w.entry.attachments, chips: w.entry.attachmentData?.map(d => d.chip),
 				...(this._canWithdraw() && w.pending.resend ? { withdrawable: true, ...(this._withdrawing.has(w.id) ? { withdrawing: true } : {}) } : {}) })),
 			...this._queued.map(q => ({
-				id: q.id, text: q.text, kind: 'queue' as const, ...(q.at !== undefined ? { at: q.at } : {}), attachments: q.attachments.map(a => `${attachmentReference(a.chip)} ${a.chip.label}`), chips: q.attachments.map(a => a.chip),
+				id: q.id, text: q.text, kind: 'queue' as const, ...(q.at !== undefined ? { at: q.at } : {}), ...(q.at !== undefined && q.until ? { until: q.until } : {}), attachments: q.attachments.map(a => `${attachmentReference(a.chip)} ${a.chip.label}`), chips: q.attachments.map(a => a.chip),
 				skill: q.step ? { name: q.step.name, step: q.step.step, steps: q.step.steps, check: q.step.check }
 					: q.background ? { name: q.background.name, step: 1, steps: 1, background: true } : undefined,
 			})),
@@ -776,20 +854,20 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	}
 
 	/** Held for after the running turn; `send` it when the tab is idle again — the provider does. */
-	public enqueue(text: string, attachments: Attachment[], step?: SkillStep, background?: QueuedRun, at?: number, first = false): string {
+	public enqueue(text: string, attachments: Attachment[], step?: SkillStep, background?: QueuedRun, at?: number, first = false, until?: SendUntil): string {
 		new AttachmentReferenceScope().assign(attachments.map(a => a.chip));
-		const item: QueuedMessage = { id: generateUuid(), text, attachments, step, background, ...(at !== undefined ? { at } : {}) };
+		const item: QueuedMessage = { id: generateUuid(), text, attachments, step, background, ...(at !== undefined ? { at, ...(until ? { until } : {}) } : {}) };
 		if (first) { this._queued.unshift(item); } else { this._queued.push(item); }
 		this._queueChanged();
 		return item.id;
 	}
 
 	/** Scheduled messages restored after a reload; their ids are kept. */
-	public restoreScheduled(items: readonly { readonly id: string; readonly text: string; readonly attachments: Attachment[]; readonly at: number }[]): void {
+	public restoreScheduled(items: readonly { readonly id: string; readonly text: string; readonly attachments: Attachment[]; readonly at: number; readonly until?: SendUntil }[]): void {
 		for (const item of items) {
 			if (this._queued.some(q => q.id === item.id)) { continue; }
 			new AttachmentReferenceScope().assign(item.attachments.map(a => a.chip));
-			this._queued.push({ id: item.id, text: item.text, attachments: item.attachments, at: item.at });
+			this._queued.push({ id: item.id, text: item.text, attachments: item.attachments, at: item.at, ...(item.until ? { until: item.until } : {}) });
 		}
 		this._queueChanged();
 	}
@@ -822,11 +900,11 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	 * have no time of their own, and a background run is never scheduled: it is not
 	 * saved with the open tabs, so its time would be lost on a reload.
 	 */
-	public scheduleQueued(id: string, at: number | undefined): boolean {
+	public scheduleQueued(id: string, at: number | undefined, until?: SendUntil): boolean {
 		const index = this._queued.findIndex(q => q.id === id);
 		if (index < 0 || this._queued[index].step || (at !== undefined && this._queued[index].background)) { return false; }
-		const { at: _old, ...rest } = this._queued[index];
-		this._queued[index] = at === undefined ? rest : { ...rest, at };
+		const { at: _old, until: _why, ...rest } = this._queued[index];
+		this._queued[index] = at === undefined ? rest : { ...rest, at, ...(until ? { until } : {}) };
 		this._queueChanged();
 		return true;
 	}
@@ -843,6 +921,27 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	/** A message is due: no send time, or one that has passed. */
 	private static _due(q: QueuedMessage, now = Date.now()): boolean {
 		return q.at === undefined || q.at <= now;
+	}
+
+	/**
+	 * A message waiting for enough of the plan to be free, come due, is asked
+	 * about once more: a limit that filled up after it was scheduled moves it to
+	 * that limit's reset rather than letting it run into a refusal. A limit's
+	 * reset it was set for is not asked again — once that time has passed, it is
+	 * the next period's figures, and waiting for their reset would wait a period.
+	 */
+	private _settleLimitWaits(now = Date.now()): void {
+		const wait = this._host.limitWait;
+		if (!wait) { return; }
+		let moved = false;
+		this._queued = this._queued.map(q => {
+			if (q.at === undefined || q.at > now || !q.until || !('free' in q.until)) { return q; }
+			const later = wait(this, q.until.free, now);
+			if (later === undefined || later <= now) { return q; }
+			moved = true;
+			return { ...q, at: later };
+		});
+		if (moved) { this._queueChanged(); }
 	}
 
 	private _queueChanged(): void {
@@ -867,6 +966,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		// setTimeout takes at most 2^31-1 ms; a later time is armed again from the nearer wake.
 		this._scheduleTimer = setTimeout(() => {
 			this._scheduleTimer = undefined;
+			this._settleLimitWaits();
 			this._armSchedule();
 			this._post();
 		}, Math.min(next - now + 50, 6 * 60 * 60 * 1000));
@@ -929,6 +1029,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 			this._stepEnded = undefined;
 			this._gateNextStep(ended.done, ended.error);
 		}
+		this._settleLimitWaits();
 		// The first message that is due, in queue order: one scheduled for later
 		// keeps its place and lets the ones behind it go first.
 		const takeDue = (): QueuedMessage | undefined => {
@@ -1005,7 +1106,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 			// The agent never saw it, so neither did the pin note it carried (#540): Claude
 			// Code's send had already resolved as delivered, and nothing else undoes the mark.
 			const [gone] = this._waiting.splice(at, 1);
-			if (gone.pin) { this._pinNoteUnsent(gone.pin.note, gone.pin.signature); }
+			if (gone.pin) { this._pinNoteUnsent(gone.pin.note, gone.pin.signature); this._foldersNoteUnsent(this._chat, gone.pin.folders); }
 			// It was counted as a turn when it was sent; it never became one.
 			if (this._chat.stats.turns > 0) { this._chat.stats.turns--; }
 			// A tool result seen after the withdrawn (oldest) message was sent is not a boundary for the next one,
@@ -1020,6 +1121,16 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	/** How many messages are queued: closing the tab drops them, so the close asks. */
 	public get queuedCount(): number {
 		return this._queued.length;
+	}
+
+	/**
+	 * Whether this tab keeps a "until the agents finish" hold (and automatic mode) awake: a turn, a
+	 * question, or anything queued — a scheduled message included, since a sleeping computer fires
+	 * no timer and the message would not go out. A paused queue does not count: it sends nothing,
+	 * so it would hold the computer for good. Background skill runs are the provider's to add.
+	 */
+	public get holdsAwake(): boolean {
+		return this.busy || this.waiting || (this._queued.length > 0 && !this._paused);
 	}
 
 	/** Messages are queued, and the turn they wait for has ended: the provider may send the next. */
@@ -1523,8 +1634,9 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		const pinNote = this._takePinNote();
 		const signatureSent = this._pinAnnounced;
 		const waitingRecord = waitingId ? this._waiting.find(w => w.id === waitingId) : undefined;
-		if (waitingRecord) { waitingRecord.pin = { note: pinNote, signature: signatureSent }; }
-		const prompt = [sent, pinNote, this._host.pinnedBrowserContext?.(this), this._host.pinnedMcpContext?.(this), this._host.linkedChatContext?.(this._chat.id), attachmentContext(context), visualizationInstruction].filter(Boolean).join('\n\n');
+		const folders = this._foldersNote();
+		if (waitingRecord) { waitingRecord.pin = { note: pinNote, signature: signatureSent, folders }; }
+		const prompt = [sent, pinNote, folders?.note, this._host.pinnedBrowserContext?.(this), this._host.pinnedMcpContext?.(this), this._host.linkedChatContext?.(this._chat.id), attachmentContext(context), visualizationInstruction].filter(Boolean).join('\n\n');
 		const images = attachments.map(a => a.image).filter((i): i is TurnImage => !!i);
 		pending.resend = { input: { text: prompt, images, ...(agent === 'claude' ? { ultracode } : {}) }, model, effort };
 
@@ -1544,6 +1656,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 			delivered = false;
 			// The agent never saw the note: the next message carries it again.
 			this._pinNoteUnsent(pinNote, signatureSent);
+			this._foldersNoteUnsent(chat, folders);
 			// Only into the chat it was sent from: by now the user may have moved
 			// to another one, which this failure is nothing to do with.
 			if (this._session === session && this._chat === chat) {
@@ -1572,7 +1685,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 			}
 		}
 		// Given up without a throw (stopped before any turn began): the note did not reach the agent either.
-		if (!delivered) { this._pinNoteUnsent(pinNote, signatureSent); }
+		if (!delivered) { this._pinNoteUnsent(pinNote, signatureSent); this._foldersNoteUnsent(chat, folders); }
 		this._post();
 		// Not a chat the user has deleted in the meantime: the send can take
 		// seconds on a cold app-server, and saving here wrote the deleted chat —
@@ -1712,6 +1825,98 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	}
 
 	/**
+	 * The folders this conversation also works in, beside its working folder — the window's
+	 * others by default (`StoredChat.extraFolders`). None without a project: the home
+	 * directory is no project (#447), and a folder beside none would not be "beside" anything.
+	 * Folders that are gone are left out.
+	 */
+	public get extraFolders(): readonly string[] {
+		const root = this.projectRoot;
+		if (!root) {
+			return [];
+		}
+		const own = this._chat.extraFolders ?? (this._chat.folder === undefined ? (this._host.windowFolders?.() ?? []).slice(1) : []);
+		return [...new Set(own)].filter(folder => folder !== root && path.isAbsolute(folder) && !isTooWide(folder) && isFolder(folder));
+	}
+
+	/**
+	 * Folders the agent is given to read: the GitHub repositories added for reference, and an
+	 * extra folder whose own settings are held back (fetched from GitHub, not trusted yet) —
+	 * listed here too so Claude Code does not load its CLAUDE.md (`folderInstructions`).
+	 */
+	public readDirs(): string[] {
+		return [...(this._chat.references ?? []).map(r => r.path), ...this.extraFolders.filter(f => !this._host.ownSettings(f))];
+	}
+
+	/** The project and its extra folders, as the agents are given them; see `ProjectRoots`. */
+	public get projectRoots(): ProjectRoots {
+		const root = this.projectRoot;
+		const extra = this.extraFolders;
+		return root && extra.length ? [root, ...extra] : root;
+	}
+
+	/**
+	 * The user's own list of extra folders. A session takes it in place where it can (Codex
+	 * from its next turn); Claude Code is started again with `--add-dir` once quiet, and
+	 * resumed by its `ref`. Allowed while the tab works: nothing running is cut short.
+	 */
+	public setExtraFolders(folders: readonly string[]): void {
+		this._chat.extraFolders = [...new Set(folders)];
+		this._applyRoots();
+		if (this.started) {
+			void this._save();
+		}
+		this._post();
+	}
+
+	/**
+	 * Hands the current folders to the running session: in place where it can take them,
+	 * else Claude Code (and the ACP agents) start again once quiet. OpenRouter has no file
+	 * tools, so the folders change nothing for it — and starting it again would drop the
+	 * tool results its rebuilt history cannot carry.
+	 */
+	private _applyRoots(): void {
+		const taken = this._session?.setRoots ? this._session.setRoots(this.projectRoots) !== false : false;
+		if (!taken && this._chat.agent !== 'openrouter') {
+			this.restartSession();
+		}
+	}
+
+	/** The window's folders changed: a conversation that follows them takes the new list. */
+	public windowFoldersChanged(): void {
+		if (this._chat.extraFolders !== undefined || this._chat.folder !== undefined) {
+			return;
+		}
+		this._applyRoots();
+		this._post();
+	}
+
+	/**
+	 * One line naming the extra folders, sent with a message when they changed since the
+	 * agent was last told (`foldersTold`): Gemini, OpenCode and Pi have no flag for them, and
+	 * Claude Code and Codex learn of them only as permissions.
+	 */
+	private _foldersNote(): FoldersNote | undefined {
+		const extra = this.extraFolders;
+		const told = JSON.stringify(extra);
+		const prev = this._chat.foldersTold;
+		if (told === (prev ?? '[]')) {
+			return undefined;
+		}
+		this._chat.foldersTold = told;
+		const note = extra.length
+			? `This conversation works in more than one folder. Besides the working folder (${this.projectRoot}), you may read and change files in:\n${extra.map(f => `- ${f}`).join('\n')}`
+			: 'This conversation now works in its working folder only; the other folders named before are no longer part of it.';
+		return { note, prev, told };
+	}
+
+	/** The folders note did not reach the agent: the next message tells it again (#540's rule). */
+	private _foldersNoteUnsent(chat: StoredChat, folders: FoldersNote | undefined): void {
+		// Only the mark this send made: a later message may have told a newer list meanwhile.
+		if (folders && chat.foldersTold === folders.told) { chat.foldersTold = folders.prev; }
+	}
+
+	/**
 	 * Another working folder for a conversation that has not started; the
 	 * provider opens a new tab for one that has (see `StoredChat.folder`).
 	 * `undefined` is the window's own.
@@ -1837,7 +2042,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 		if (this._session) {
 			return this._session;
 		}
-		const session = backend.openSession(this._cwd(), this._chat.ref, this._chat.stats.costUsd, this.projectRoot, this._chat.references?.map(r => r.path), this._host.ownSettings(this._cwd()), this._chat.id);
+		const session = backend.openSession(this._cwd(), this._chat.ref, this._chat.stats.costUsd, this.projectRoots, this.readDirs(), this._host.ownSettings(this._cwd()), this._chat.id);
 		// A session opened now starts with what the restart was for; one still
 		// pending would let it go after its first turn, for nothing.
 		this._restartForDirs = false;

@@ -23,6 +23,7 @@ import { BrowserController } from './browser/browserController';
 import { BrowserRecording, recordingErrorReported } from './browser/recording';
 import { recordingQualityKey, readRecordingQuality } from './browser/recordingQuality';
 import { ChatViewProvider, chatBlocked, chatBlockedContextKey, chatUnsupportedContextKey, chatViewId, supportsSecondarySidebar } from './chat/chatView';
+import { registerWorkspacesTree } from './chat/workspacesTree';
 import { McpLifecycle } from './mcp/mcpLifecycle';
 import { ChatControlPort } from './mcp/chatTools';
 import { chatConnectionPrompt, connectClaudeCode, connectCodex, connectGemini, connectOpenCode, connectOtherAgent, openGeminiHere, removeOurConfigEntries, type SharedPage } from './mcp/mcpSetup';
@@ -802,6 +803,7 @@ function activateBuild(context: vscode.ExtensionContext): void {
 		deserializeWebviewPanel: async (panel, state) => { chat.restoreChatPanel(panel, state); },
 	}));
 	configureTemporaryFiles(() => privateTempDirectory('inventory'), () => chat.temporaryProject);
+	context.subscriptions.push(registerWorkspacesTree(chat, () => vscode.commands.executeCommand(`${chatViewId}.focus`)));
 	registerChromeChat(context);
 	registerExchangeChat(context, browser);
 	chatPort.target = ChatViewProvider.mcpControl();

@@ -363,3 +363,46 @@ test('shared Codex backend routes shell processes only to their owning chat, inc
 		assert.ok(!eventsB.some(e => e.type === 'toolUpdate'), 'ending one chat must leave the other chat running');
 	} finally { a.dispose(); b.dispose(); backend.dispose(); }
 });
+
+test('a scheduled message keeps "until agents finish" awake, unless its queue is paused', async () => {
+	const host: TabHost = {
+		cwd: () => '/tmp', projectRoot: () => undefined, ownSettings: () => true,
+		changed() {}, limits() {}, turnEnded() {}, save: async () => {}, inHistory: () => false,
+		approvalMode: () => 'ask', noteServer() {}, released() {},
+	};
+	const tab = new ChatTab(host, newChat('codex'));
+	const sleep = new SleepControl(id => (id === undefined || id === tab.id) && tab.holdsAwake, () => {}, 'No native assertion in this test');
+	try {
+		assert.equal(tab.busy, false);
+		tab.enqueue('later', [], undefined, undefined, Date.now() + 60 * 60 * 1000);
+		assert.equal(tab.holdsAwake, true, 'a timer waiting to send is work: a sleeping computer fires none');
+		for (const choice of [{ mode: 'agents' as const, scope: 'tab' as const, tabId: tab.id }, { mode: 'agents' as const, scope: 'window' as const }]) {
+			sleep.choose(choice);
+			await new Promise(resolve => setTimeout(resolve, 550));
+			sleep.update();
+			assert.equal(sleep.state.mode, 'agents', `the ${choice.scope} hold stays while the message waits`);
+		}
+		tab.pause('test');
+		assert.equal(tab.holdsAwake, false, 'a paused queue sends nothing, so it holds nothing');
+		sleep.update();
+		assert.equal(sleep.state.mode, 'off');
+	} finally { sleep.dispose(); tab.discard(); }
+});
+
+test('a "when N % is free" wait asks the host about the tab, so its own selection names the agent', async () => {
+	const asked: unknown[] = [];
+	const later = Date.now() + 60 * 60 * 1000;
+	const host: TabHost = {
+		cwd: () => '/tmp', projectRoot: () => undefined, ownSettings: () => true,
+		changed() {}, limits() {}, turnEnded() {}, save: async () => {}, inHistory: () => false,
+		approvalMode: () => 'ask', noteServer() {}, released() {},
+		limitWait: (tab, free) => { asked.push([tab, free]); return later; },
+	};
+	const tab = new ChatTab(host, newChat('claude'));
+	try {
+		tab.enqueue('later', [], undefined, undefined, Date.now() + 5, false, { free: 90 });
+		await new Promise(resolve => setTimeout(resolve, 20));
+		assert.equal(tab.dequeue(), undefined, 'a limit that filled up holds the message back');
+		assert.deepEqual(asked, [[tab, 90]], 'the host resolves the agent from the tab (the pill, before anything is sent), not chat.agent');
+	} finally { tab.discard(); }
+});

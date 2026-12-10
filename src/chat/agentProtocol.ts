@@ -1693,23 +1693,54 @@ export function validAnswers(questions: readonly AgentQuestion[], answers: unkno
  * - `..` out of it, and a name that only starts like the folder (`/w-old`).
  * A path that cannot be made sense of is outside: this is the cautious side.
  */
-export function outsideProject(root: string | undefined, file: string): boolean {
-	if (!root) {
+export function outsideProject(root: ProjectRoots, file: string): boolean {
+	const roots = projectRoots(root);
+	if (!roots.length) {
 		return true;
 	}
+	// A relative name is the working folder's (the first root); inside means inside any of them.
+	const main = roots[0];
 	let target = file;
 	if (target === '~' || target.startsWith('~/') || (process.platform === 'win32' && target.startsWith('~\\'))) {
 		target = path.join(os.homedir(), target.slice(1));
 	} else if (target.startsWith('~')) {
 		return true;
 	}
-	const base = realish(path.resolve(root));
-	const full = realish(path.resolve(root, target));
-	if (base === undefined || full === undefined) {
+	const full = realish(path.resolve(main, target));
+	if (full === undefined) {
 		return true;
 	}
-	const rel = path.relative(base, full);
-	return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+	return !roots.some(root => {
+		const base = realish(path.resolve(root));
+		if (base === undefined) {
+			return false;
+		}
+		const rel = path.relative(base, full);
+		return !(rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel));
+	});
+}
+
+/**
+ * The folders a conversation may write in: its project (the working folder) and the
+ * folders added beside it — the window's other folders, or ones the user added. A
+ * single string is the project alone; `undefined` is no project at all (the home
+ * directory, or no folder open), where every file is outside and nothing is added.
+ */
+export type ProjectRoots = string | readonly string[] | undefined;
+
+/** Every root, the project first. */
+export function projectRoots(root: ProjectRoots): readonly string[] {
+	return root === undefined ? [] : typeof root === 'string' ? (root ? [root] : []) : root.filter(Boolean);
+}
+
+/** The project alone — the working folder — without the folders added beside it. */
+export function mainRoot(root: ProjectRoots): string | undefined {
+	return projectRoots(root)[0];
+}
+
+/** The folders added beside the project. */
+export function extraRoots(root: ProjectRoots): readonly string[] {
+	return projectRoots(root).slice(1);
 }
 
 /** How many symlinks one path may pass through before it counts as a loop — the kernel's own order of magnitude. */
@@ -1978,7 +2009,7 @@ const claudeWebTools = new Set(['WebFetch', 'WebSearch']);
  * path is inside the project; so does `blocked_path`, the path the CLI itself
  * says the question is about.
  */
-export function claudeApproval(id: string, request: Record<string, unknown>, root: string | undefined): ApprovalRequest {
+export function claudeApproval(id: string, request: Record<string, unknown>, root: ProjectRoots): ApprovalRequest {
 	const tool = typeof request.tool_name === 'string' ? request.tool_name : '';
 	const input = isRecord(request.input) ? request.input : {};
 	const description = typeof request.description === 'string' ? oneLine(request.description, 300) : undefined;
@@ -2089,7 +2120,7 @@ export function claudeApprovalAnswer(input: unknown, allow: boolean, answers?: Q
  * legacy methods take the same questions in the older shape. Anything else is
  * not an approval and answers `undefined`.
  */
-export function codexApproval(id: string, method: string, params: Record<string, unknown>, files: readonly string[] = [], root?: string): ApprovalRequest | undefined {
+export function codexApproval(id: string, method: string, params: Record<string, unknown>, files: readonly string[] = [], root?: ProjectRoots): ApprovalRequest | undefined {
 	const reason = typeof params.reason === 'string' && params.reason ? oneLine(params.reason, 300) : undefined;
 	switch (method) {
 		case 'item/commandExecution/requestApproval':
@@ -2656,7 +2687,7 @@ export function geminiExitText(reason: string, starting: boolean): string {
  * an MCP tool by its kind and call id, never its title alone (`geminiMcpCall`), a file by
  * whether every path it names is inside the project.
  */
-export function geminiApproval(id: string, params: Record<string, unknown>, root: string | undefined): ApprovalRequest {
+export function geminiApproval(id: string, params: Record<string, unknown>, root: ProjectRoots): ApprovalRequest {
 	const call = isRecord(params.toolCall) ? params.toolCall : {};
 	const title = typeof call.title === 'string' ? call.title : '';
 	const text = geminiText(call);

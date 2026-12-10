@@ -23,6 +23,7 @@ test('production adapter creates background workers, dispatches the chosen model
 		id: string; chat: any; busy = false; waiting = false; queuedCount = 0; paused = false; stopGeneration = 0;
 		constructor(_host: unknown, chat: any) { this.id = `tab-${chat.id}`; this.chat = chat; }
 		get cwd() { return this.chat.folder ?? '/workspace'; }
+		extraFolders: string[] = [];
 		push(entry: unknown) { this.chat.entries.push(entry); }
 		discard() { disposed++; }
 		start(chat: any) { this.chat = chat; }

@@ -118,3 +118,63 @@ export function parseLocalInput(value: string): number | undefined {
 
 /** The latest a message may be scheduled for; the host refuses past it too (`validSendTime`, a year and a day). */
 export const scheduleHorizonMs = 365 * 24 * 60 * minute;
+
+/* ---------------------------------------------------------------- waiting for a plan limit */
+
+/** A plan limit as the state carries it (`UsageWindow`). */
+export interface LimitWindow {
+	readonly label: string;
+	readonly usedPercent: number;
+	readonly resetsAt?: number;
+}
+
+/** Mirrors `SendUntil` in `chatProtocol.ts`: a limit's reset, or a share of every limit free. */
+export type LimitUntil = { readonly reset: string } | { readonly free: number };
+
+/**
+ * A little after a reset, so the provider has turned its counter over first.
+ * Written twice: `limitMarginMs` in `usageAlert.ts`, which this leaf may not import.
+ */
+export const limitMarginMs = 60_000;
+
+/** The limits still to reset, soonest first, each with the time a message for it goes; at most four. */
+export function limitResets(windows: readonly LimitWindow[] | undefined, now: number): { label: string; usedPercent: number; at: number }[] {
+	const seen = new Set<string>();
+	return (windows ?? [])
+		.filter(w => w.resetsAt !== undefined && Number.isFinite(w.resetsAt) && w.resetsAt > now && w.label.trim())
+		.sort((a, b) => a.resetsAt! - b.resetsAt!)
+		.filter(w => !seen.has(w.label) && !!seen.add(w.label))
+		.slice(0, 4)
+		.map(w => ({ label: w.label, usedPercent: w.usedPercent, at: w.resetsAt! + limitMarginMs }));
+}
+
+/**
+ * When at least `free` % of every limit is free. A limit's use only drops at
+ * its reset, so it is a time: `now` when every limit already has that much,
+ * `at` the latest reset among the ones used past `100 - free`, and `unknown`
+ * (with the limit) when one of those names no reset.
+ */
+export function whenFree(windows: readonly LimitWindow[] | undefined, free: number, now: number):
+	{ readonly kind: 'now' } | { readonly kind: 'at'; readonly at: number } | { readonly kind: 'unknown'; readonly label: string } {
+	let at: number | undefined;
+	for (const w of windows ?? []) {
+		if (!Number.isFinite(w.usedPercent) || w.usedPercent <= 100 - free) { continue; }
+		if (w.resetsAt === undefined || !Number.isFinite(w.resetsAt)) { return { kind: 'unknown', label: w.label }; }
+		if (w.resetsAt <= now) { continue; }
+		at = Math.max(at ?? 0, w.resetsAt + limitMarginMs);
+	}
+	return at === undefined ? { kind: 'now' } : { kind: 'at', at };
+}
+
+/** "5-hour limit" stays, "Weekly limit" becomes "weekly limit": a capital that starts a word, not an acronym ("GPT"). */
+function inSentence(label: string): string {
+	return /^[A-Z][a-z]/.test(label) ? label[0].toLowerCase() + label.slice(1) : label;
+}
+
+/** What a scheduled message waits for, as its card says it: "When the 5-hour limit resets", "When 90% of the limit is free". */
+export function untilLabel(until: LimitUntil): string {
+	if ('reset' in until) {
+		return `When the ${inSentence(until.reset)} resets`;
+	}
+	return until.free >= 100 ? 'When every limit has reset' : `When ${until.free}% of the limit is free`;
+}

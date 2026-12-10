@@ -15,7 +15,7 @@ import { createSourceFile, forEachChild, isMethodDeclaration, ScriptTarget, tran
 function fixture(stat: (file: string) => Promise<unknown> = async () => ({ isDirectory: () => false })) {
   const source = readFileSync('src/chat/chatView.ts', 'utf8');
   const ast = createSourceFile('chatView.ts', source, ScriptTarget.ES2022, true);
-  const wanted = new Set(['_receiveChromeFooter', '_files', '_postMessage', '_workdir', '_usage', '_changeGitIndex', '_refreshWorkdirGit', '_refuseRemoteShellWorkflow', '_gitDir']);
+  const wanted = new Set(['_receiveChromeFooter', '_files', '_postMessage', '_workdir', '_usage', '_changeGitIndex', '_refreshWorkdirGit', '_refuseRemoteShellWorkflow', '_gitDir', '_tabRepos']);
   const methods: string[] = [];
   const visit = (node: any) => {
     if (isMethodDeclaration(node) && wanted.has(node.name.getText(ast))) { methods.push(node.getText(ast)); }
@@ -26,8 +26,8 @@ function fixture(stat: (file: string) => Promise<unknown> = async () => ({ isDir
     compilerOptions: { target: ScriptTarget.ES2022 },
   }).outputText, { path, fs: { promises: { ...fsPromises, stat } }, isInside, resolveInside, gitBinary:async()=> 'git', changeGitIndex, parseGitStatus });
   const view = new View();
-  const tabA = { id: 'tab-A', chat: { id: 'chat-A', folder: '/A', stats: { contextTokens: 10 } }, started: true };
-  const tabB = { id: 'tab-B', chat: { id: 'chat-B', folder: '/B', stats: { contextTokens: 20 } }, started: true };
+  const tabA = { id: 'tab-A', chat: { id: 'chat-A', folder: '/A', stats: { contextTokens: 10 } }, started: true, extraFolders: [] };
+  const tabB = { id: 'tab-B', chat: { id: 'chat-B', folder: '/B', stats: { contextTokens: 20 } }, started: true, extraFolders: [] };
   const editorMessages: any[] = [];
   Object.assign(view, {
     _chromeCommand: new AsyncLocalStorage(), _tabs: [tabA, tabB], _active: tabB,

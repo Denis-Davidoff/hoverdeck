@@ -598,7 +598,7 @@ export function opencodeExitText(reason: string, starting: boolean): string {
 /** What the caller hands in from `agentProtocol.ts`, which a leaf may not import. */
 export interface ApprovalHelpers {
 	/** `outsideProject(root, file)`. */
-	readonly outsideProject: (root: string | undefined, file: string) => boolean;
+	readonly outsideProject: (root: string | readonly string[] | undefined, file: string) => boolean;
 	/** `openrouterApproval(id, tool, args, raw)`: the card of one of our own server's tools, classified by `ourToolClass`. */
 	readonly ourToolCard: (id: string, tool: string, args: Readonly<Record<string, unknown>> | undefined, raw: string) => ApprovalRequest;
 }
@@ -672,7 +672,7 @@ function codeCard(id: string, code: string, helpers: ApprovalHelpers): ApprovalR
  * the other agents' questions: a command by its `kind`, an MCP call by reading
  * its script, a file by whether every path is inside the project.
  */
-export function opencodeApproval(id: string, params: Record<string, unknown>, root: string | undefined, helpers: ApprovalHelpers): ApprovalRequest {
+export function opencodeApproval(id: string, params: Record<string, unknown>, root: string | readonly string[] | undefined, helpers: ApprovalHelpers): ApprovalRequest {
 	const call = isRecord(params.toolCall) ? params.toolCall : {};
 	const title = typeof call.title === 'string' ? call.title : '';
 	const input = rawInput(call);

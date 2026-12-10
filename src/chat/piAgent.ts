@@ -211,7 +211,7 @@ export class PiBackend implements AgentBackend {
 		};
 	}
 
-	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string, _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
+	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string | readonly string[], _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
 		const server = () => { const s = this._browserServer(); return s ? { ...s, chatId } : undefined; };
 		const session = new PiSession(this._binary, cwd, root, resume, ownSettings, !!this._options.contextFiles, server, () => this._sessions.delete(session), chatId);
 		this._sessions.add(session);
@@ -256,7 +256,7 @@ class PiSession implements AgentSession {
 	constructor(
 		private readonly _binary: string,
 		private readonly _cwd: string,
-		private readonly _root: string | undefined,
+		private _root: string | readonly string[] | undefined,
 		resume: string | undefined,
 		private readonly _ownSettings: boolean,
 		private readonly _contextFiles: boolean,
@@ -284,6 +284,11 @@ class PiSession implements AgentSession {
 		if (this._disposed || run !== this._runs || this._endedRun === run) { return false; }
 		this._emit(error === undefined ? { type: 'turnEnd' } : { type: 'turnEnd', error });
 		return true;
+	}
+
+	/** The conversation's folders changed: only what the approval menu counts as inside, so no restart. */
+	public setRoots(root: string | readonly string[] | undefined): void {
+		this._root = root;
 	}
 
 	public send(input: TurnInput, model: string, effort: string | undefined): Promise<boolean> {

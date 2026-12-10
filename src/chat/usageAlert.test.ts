@@ -7,7 +7,7 @@ import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
 import type { UsageWindow } from './chatProtocol.ts';
 import {
-	closeAlert, closestLimit, currentLimits, mergeLimits, nextReset, readClosedAlerts, settleClosed, usageAlertFor, usageCheckDue, usageCheckMinGapMs,
+	closeAlert, closestLimit, currentLimits, limitMarginMs, limitWaitUntil, mergeLimits, nextReset, readClosedAlerts, settleClosed, usageAlertFor, usageCheckDue, usageCheckMinGapMs,
 	idleGapMs, nearGapMs, periodToleranceMs, type ClosedAlerts, type LimitState,
 } from './usageAlert.ts';
 
@@ -242,5 +242,24 @@ suite('usageCheckDue', () => {
 		assert.ok(!usageCheckDue(now, now - nearGapMs + 1, small, 85));
 		assert.ok(usageCheckDue(now, now - nearGapMs, small, 85));
 		assert.ok(!usageCheckDue(now, now - nearGapMs, small, 70));
+	});
+});
+
+suite('limitWaitUntil', () => {
+	const now = 1_000_000;
+	const state: LimitState = { usingCredits: false, windows: [
+		{ label: '5-hour limit', usedPercent: 30, resetsAt: now + 1_000 },
+		{ label: 'Weekly limit', usedPercent: 15, resetsAt: now + 9_000 },
+	] };
+	test('nothing to wait for when enough is free', () => {
+		assert.strictEqual(limitWaitUntil(state, 60, now), undefined);
+		assert.strictEqual(limitWaitUntil(undefined, 90, now), undefined);
+	});
+	test('the latest reset among the limits used past it, with the margin', () => {
+		assert.strictEqual(limitWaitUntil(state, 80, now), now + 1_000 + limitMarginMs);
+		assert.strictEqual(limitWaitUntil(state, 90, now), now + 9_000 + limitMarginMs);
+	});
+	test('a limit with no reset time, or one already passed, is not waited for', () => {
+		assert.strictEqual(limitWaitUntil({ usingCredits: false, windows: [{ label: 'X', usedPercent: 100 }, { label: 'Y', usedPercent: 100, resetsAt: now - 1 }] }, 50, now), undefined);
 	});
 });

@@ -166,3 +166,110 @@ test('a message written by hand is committed as written, tidied at its edges', a
 	assert.equal(manualCommitMessage(`a${'\n'.repeat(30_000)}b`), undefined);
 	assert.ok(Date.now() - started < 500);
 });
+
+async function conflicted(git: CommitGit, folder: string): Promise<void> {
+	await git(['checkout', '-b', 'side']);
+	await fs.writeFile(path.join(folder, 'a.txt'), 'side a\n');
+	await git(['commit', '-am', 'side']);
+	await git(['checkout', 'main']);
+	await fs.writeFile(path.join(folder, 'a.txt'), 'main a\n');
+	await git(['commit', '-am', 'main']);
+	await git(['merge', 'side']).catch(() => '');
+	assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+}
+
+test('a merge conflict fixed in the file but never staged is staged and committed', async () => {
+	await inRepo(async (git, folder) => {
+		await conflicted(git, folder);
+		await fs.writeFile(path.join(folder, 'a.txt'), 'merged a\n=======\n');
+		const result = await commitChanges(git, async () => 'Merge side', guard, phase);
+		assert.equal(result.message, 'Merge side');
+		assert.equal((await git(['show', 'HEAD:a.txt'])), 'merged a\n=======\n');
+		assert.equal((await git(['rev-list', '--parents', '-n', '1', 'HEAD'])).trim().split(' ').length, 3);
+		assert.equal((await git(['status', '--porcelain'])).trim(), '');
+	});
+});
+
+test('from a working folder below the root, the conflicted file is staged and no namesake is', async () => {
+	await inRepo(async (git, folder) => {
+		await fs.mkdir(path.join(folder, 'sub'));
+		await fs.writeFile(path.join(folder, 'sub', 'a.txt'), 'sub a\n');
+		await git(['add', '.']); await git(['commit', '-m', 'sub']);
+		await conflicted(git, folder);
+		await fs.writeFile(path.join(folder, 'a.txt'), 'merged a\n');
+		// An unstaged edit to a file of the same name in the working folder.
+		await fs.writeFile(path.join(folder, 'sub', 'a.txt'), 'sub wip\n');
+		const sub: CommitGit = async args => (await exec('git', ['-c', 'core.fsmonitor=false', '-c', 'commit.gpgsign=false', '-c', 'user.name=Commit Test', '-c', 'user.email=commit@example.invalid', ...args], { cwd: path.join(folder, 'sub') })).stdout;
+		await commitChanges(sub, async () => 'Merge side', guard, phase, 'staged');
+		assert.equal(await git(['show', 'HEAD:a.txt']), 'merged a\n');
+		assert.equal(await git(['show', 'HEAD:sub/a.txt']), 'sub a\n');
+		assert.equal((await git(['status', '--porcelain'])).trim(), 'M sub/a.txt');
+	});
+});
+
+test('longer conflict markers (conflict-marker-size) count as markers', async () => {
+	await inRepo(async (git, folder) => {
+		await fs.writeFile(path.join(folder, '.gitattributes'), 'a.txt conflict-marker-size=10\n');
+		await git(['add', '.']); await git(['commit', '-m', 'attributes']);
+		await conflicted(git, folder);
+		assert.match(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), /^<{10} /m);
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(conflict markers left\)/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});
+
+test('a conflict under -merge (no markers written) is refused, not staged', async () => {
+	await inRepo(async (git, folder) => {
+		await fs.writeFile(path.join(folder, '.gitattributes'), 'a.txt -merge\n');
+		await git(['add', '.']); await git(['commit', '-m', 'attributes']);
+		await conflicted(git, folder);
+		assert.doesNotMatch(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), /^<{7}/m);
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(git kept one version/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});
+
+test('a conflict whose other side is binary (ours text, no markers) is refused, not staged', async () => {
+	await inRepo(async (git, folder) => {
+		await git(['checkout', '-b', 'side']);
+		await fs.writeFile(path.join(folder, 'a.txt'), 'x\0y\0z');
+		await git(['commit', '-am', 'side']);
+		await git(['checkout', 'main']);
+		await fs.writeFile(path.join(folder, 'a.txt'), 'main a\n');
+		await git(['commit', '-am', 'main']);
+		await git(['merge', 'side']).catch(() => '');
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+		assert.equal(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), 'main a\n');
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(binary/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});
+
+test('merge.default=binary keeps one side with no markers: refused, not staged', async () => {
+	await inRepo(async (git, folder) => {
+		await git(['config', 'merge.default', 'binary']);
+		await conflicted(git, folder);
+		assert.doesNotMatch(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), /^<{7}/m);
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(git kept one version/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});
+
+test('shorter conflict markers (conflict-marker-size=3) count as markers', async () => {
+	await inRepo(async (git, folder) => {
+		await fs.writeFile(path.join(folder, '.gitattributes'), 'a.txt conflict-marker-size=3\n');
+		await git(['add', '.']); await git(['commit', '-m', 'attributes']);
+		await conflicted(git, folder);
+		assert.match(await fs.readFile(path.join(folder, 'a.txt'), 'utf8'), /^<{3} /m);
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(conflict markers left\)/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});
+
+test('a conflict with markers left is refused by name and nothing is staged', async () => {
+	await inRepo(async (git, folder) => {
+		await conflicted(git, folder);
+		await assert.rejects(commitChanges(git, async () => 'never', guard, phase), /a\.txt \(conflict markers left\)/);
+		assert.match(await git(['status', '--porcelain']), /^UU a\.txt/m);
+	});
+});

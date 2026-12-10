@@ -24,7 +24,7 @@ import { ChatPanelCatalog } from './chatPanelCatalog';
 import { chatProjectId, legacyProjectTabs, tabProject, type SavedChatTabs } from './chatProject';
 import { ChatStateSurfaces, type ChatStateSurface } from './chatSurface';
 import { SessionHost } from './core/sessionHost';
-import { validSendTime, type ChromeElementAttachment } from './chromeChatProtocol';
+import { readSendUntil, validSendTime, type ChromeElementAttachment } from './chromeChatProtocol';
 import { bindAttachmentReference, knownAttachmentReference } from './attachmentReferences';
 import { portableAttachmentText, readAttachmentText, type AttachmentText } from './attachmentText';
 import { readChatPanelIdentity, type ChatPanelIdentity } from './chatPanelState';
@@ -39,6 +39,7 @@ import { tidyTranscript, voiceChipLabel, voiceLocalePattern, voiceMaxSeconds, vo
 import { privateTempDirectory, projectTempDirectory, legacyPrivateTempDirectory, writeExclusive } from '../core/safeFiles';
 import { pastedFileLabel, pastedFileLimit, pastedFileName, pastedImageType } from './pastedFiles';
 import { clipboardFilePaths, localCandidates, matchPastedFiles } from './clipboardFilePaths';
+import { ClipboardProber, readClipboardImage, summarizeClipboard } from './clipboardProbe';
 import { annotationClipboardText } from '../browser/annotationData';
 import type { BrowserRecording, RecordingDestination, RecordingEncoder } from '../browser/recording';
 import { readRecordingQuality, readRecordingSeconds, recordingQualityKey, recordingSecondsKey } from '../browser/recordingQuality';
@@ -81,7 +82,7 @@ import { TerminalGrants } from '../mcp/terminalGrants';
 import { chooseTerminalCwd, clampTerminalLimit, nextTerminalName, profilePlatform, readTerminalSettings, terminalChatText, closesEmptyPanel, terminalName, terminalPasteLimit, sanitizePaste, terminalSettingKeys, userScopedSetting } from './terminalLogic';
 import { plainText, resolveShell, safeTailStart, scrubEnv, terminalAvailability, TerminalHost, type ShellProfileSettings } from '../terminal/terminalHost';
 import { JsonLineProcess } from './agentProcess';
-import { ChatTab, isHome, newChat, reopened, started, storedEntries, storedTextLimit, type Attachment, type SkillStep, type StoredChat, type TabHost } from './chatTab';
+import { ChatTab, isHome, isTooWide, newChat, reopened, started, storedEntries, storedTextLimit, type Attachment, type SkillStep, type StoredChat, type TabHost } from './chatTab';
 import { chatTranscript, secondOpinionText, transcriptFileName, type OpinionContext } from './transcript';
 import { diffSides } from './diffSides';
 import { listWorkdir, type WorkdirListing } from './workdir';
@@ -97,7 +98,7 @@ import { gitDiffSides } from './gitDiff';
 import { assertSwitchReady, switchAndUpdate, type SwitchResult } from './gitBranchSwitch';
 import { parseGitStatus } from './gitStatus';
 import { copyName, gitMarks, hiddenNames, isInside, maxListed, resolveInside, sortEntries, type FileEntry } from './fileExplorer';
-import { canOfferPullRequest, githubLogin, ghRepoFields, mergeMethod, parseRepoMerge, ghMergedFields, mergedPullRequest, type GithubMergedPr, ghPrFields, ghRunFields, githubFieldError, githubListLimit, githubMergeCheckLimit, parseApiPullRequests, parseApiRuns, parseCreatedPr, parseGhPullRequests, parseGhRuns, parseGhRunActors, ghRunActorsJq, parseGhWorkflows, ghWorkflowFields, workflowPath, pickGithubRemote, pullRequestBody, pullRequestHead, pullRequestTitle, ghWatchedRunFields, parseWatchedRun, runEndedText, runInFlight, runWatchKey, type GithubCreatedPr, type GithubSource, type GithubStatus } from './githubStatus';
+import { canOfferPullRequest, isCommitId, githubLogin, ghRepoFields, mergeMethod, parseRepoMerge, ghMergedFields, mergedPullRequest, type GithubMergedPr, ghPrFields, ghRunFields, githubFieldError, githubListLimit, githubMergeCheckLimit, parseApiPullRequests, parseApiRuns, parseCreatedPr, parseGhPullRequests, parseGhRuns, parseGhRunActors, ghRunActorsJq, parseGhWorkflows, ghWorkflowFields, workflowPath, pickGithubRemote, pullRequestBody, pullRequestHead, pullRequestTitle, ghWatchedRunFields, parseWatchedRun, runEndedText, runInFlight, runWatchKey, type GithubCreatedPr, type GithubSource, type GithubStatus } from './githubStatus';
 
 /** What the GitHub tab reads from the working folder itself. */
 interface GithubLocal { readonly slug?: string; readonly branch?: string; readonly headBranch?: string; readonly published?: boolean; readonly gone?: boolean; readonly remote?: string; readonly pushRepo?: string; readonly suggestedTitle?: string; readonly headSha?: string }
@@ -117,7 +118,7 @@ import type {
 	AgentId, AllAgentsChat, AgentUsage, ApprovalMode, AttachmentChip, AttachmentKind, ChatSummary, GitCommitState, GitRepoSummary,
 	ChatAccess, ChatNews, ChatTabSignal, ChatTabSummary, ChatViewState, HostToView, RepoMode, Selection, ToolbarRun, ToolbarSkill, UsageAlert, UsageWindow, ViewToHost, VoiceEvent, WorkdirFolder, WorkdirState,
 	ChatViewMode, ToolEntry, TerminalSupport, TerminalTabSummary, ChatSound, ChatSoundSettings,
-	PastedAttachment, QueueAction,
+	PastedAttachment, QueueAction, SendUntil,
 } from './chatProtocol';
 import { chatSounds } from './chatProtocol';
 import { pickElementContext, pickForChat } from '../elements/elementPicker';
@@ -135,7 +136,7 @@ import { runRowPrefix, ToolbarRuns, type SkillEnd } from './toolbarRun';
 import type { ChatControl } from '../mcp/chatTools';
 import { skillDocument, skillNotFound, skillOfferedTo, skillSummary } from './skillCatalog';
 import { adaptSigils, fillPrompt, notificationText, toolbarLimits, validToolbarSkill } from './toolbarText';
-import { closeAlert, closestLimit, currentLimits, mergeLimits, nextReset, readClosedAlerts, settleClosed, usageAlertFor, usageCheckDue, type ClosedAlerts, type LimitState, type TurnWeight } from './usageAlert';
+import { closeAlert, closestLimit, currentLimits, limitWaitUntil, mergeLimits, nextReset, readClosedAlerts, settleClosed, usageAlertFor, usageCheckDue, type ClosedAlerts, type LimitState, type TurnWeight } from './usageAlert';
 
 /**
  * The AI Browser chat: a webview view in its own container in the secondary (right) side bar.
@@ -326,6 +327,8 @@ const keepDisplayOnKey = 'hoverdeck.chat.keepDisplayOn';
 const openTextLimit = 2_000_000;
 /** The most the message box's Paste button takes from the clipboard; a longer text is refused in the status bar. */
 const composerPasteLimit = 1_000_000;
+/** How much of the clipboard the Paste badge's hover card is sent (it shows a few lines of it). */
+const composerPreviewLength = 600;
 
 /** The setting as a whole number in range; anything else is the default (#184's rule). */
 /** `hoverdeck.chat.defaultAgent`, read every time; anything that is not an agent id is no preference. */
@@ -496,6 +499,24 @@ const runWatchLimit = 20;
 /** One folder is the other, or holds it: an agent working in either can touch the other's files. */
 function overlaps(a: string | undefined, b: string): boolean { return !!a && (a === b || isInside(a, b) || isInside(b, a)); }
 
+/**
+ * Which of a clipboard answer's first eight paths are folders, worked out once per answer from
+ * the OS (the badge peeks every 2.5 s and the answer is kept until the clipboard changes), each
+ * `stat` bounded so a stalled mount cannot hold the badge: a path that does not answer is a file.
+ */
+const clipboardFolderAnswers = new WeakMap<object, Promise<Set<string>>>();
+function clipboardFolders(probe: { readonly files: readonly string[] }): Promise<Set<string>> {
+	let answer = clipboardFolderAnswers.get(probe);
+	if (!answer) {
+		answer = Promise.all(probe.files.slice(0, 8).map(file => Promise.race([
+			fs.promises.stat(file).then(stat => stat.isDirectory() ? file : undefined, () => undefined),
+			new Promise<undefined>(resolve => { setTimeout(() => resolve(undefined), 1500).unref?.(); }),
+		]))).then(found => new Set(found.filter((f): f is string => !!f)));
+		clipboardFolderAnswers.set(probe, answer);
+	}
+	return answer;
+}
+
 export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	private static _connectionPermissionWrite: Promise<void> = Promise.resolve();
 	private static _chromeConnectionRequest?: { id: string; extensionId: string; finish: (source?: string) => void };
@@ -606,7 +627,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			// Chrome has its own draft: never consume the editor's unsent attachments.
 			void view._rememberInput(message.text, attachments);
 			if (message.at !== undefined || message.mode === 'queue' || tab.pendingSends.some(p => p.at === undefined) || tab.paused) {
-				tab.enqueue(message.text, attachments, undefined, undefined, message.at);
+				tab.enqueue(message.text, attachments, undefined, undefined, message.at, false, message.at !== undefined ? message.until : undefined);
 				view._drainQueues();
 			} else {
 				// Acceptance must not block Stop or an approval while a CLI is starting.
@@ -858,6 +879,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	private readonly _surfaceNumber: number = 1;
 	private readonly _dragToken = generateUuid();
 	private _surfaceSignature = '';
+	/** What the Workspaces panel shows (`ChatWorkspacesTree`): the tab summaries last posted, and the strip's filter. */
+	private _workspaceTabs: { readonly tabs: readonly ChatTabSummary[]; readonly active?: string } = { tabs: [] };
+	private _workspaceSignature = '';
+	private _projectFilter: string | undefined;
+	private readonly _onDidChangeWorkspaces = new vscode.EventEmitter<void>();
+	public readonly onDidChangeWorkspaces = this._onDidChangeWorkspaces.event;
 	private readonly _draftRequests = new Map<string, { resolve: (draft: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; tab: ChatTab; chatId: string }>();
 	private _tabDrag?: { id: string; chatId: string; draft: string; at: number };
 	private readonly _sleep: SleepControl;
@@ -927,7 +954,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		ultracodeDefault: () => this._context.globalState.get<RememberedSelection>(selectionKey)?.ultracode ?? this._remembered.ultracode ?? false,
 		cwd: () => this._windowCwd(),
 		projectRoot: () => vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file')?.uri.fsPath,
+		windowFolders: () => this._workspaceFolders().map(f => f.path),
 		ownSettings: folder => !this._untrusted(folder),
+		// The agent the message will be sent with: the pill's agent in a tab nothing
+		// was sent from yet, where `chat.agent` is still the one it was created with.
+		limitWait: (tab, free, now) => {
+			const agent = this._selection(tab).agent ?? tab.chat.agent;
+			return limitWaitUntil(currentLimits(this._limits.get(agent), now), free, now);
+		},
 		changed: () => { this._post(); this._drainQueues(); },
 		limits: (agent, windows, usingCredits) => this._noteLimits(agent, windows, usingCredits, false),
 		turnEnded: (agent, weight) => this._turnEnded(agent, weight),
@@ -1051,14 +1085,14 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const savedStashes = _context.workspaceState.get<Record<string, { hash: string; branch: string }[]>>('hoverdeck.branchStashes') ?? {};
 		for (const [folder, entries] of Object.entries(savedStashes)) {
 			if (!Array.isArray(entries)) { continue; }
-			const valid = entries.filter(entry => entry && /^[a-f0-9]{40,64}$/.test(entry.hash) && typeof entry.branch === 'string' && !entry.branch.startsWith('-') && !/[\0\r\n]/.test(entry.branch));
+			const valid = entries.filter(entry => entry && isCommitId(entry.hash) && typeof entry.branch === 'string' && !entry.branch.startsWith('-') && !/[\0\r\n]/.test(entry.branch));
 			if (valid.length) { this._branchStashes.set(folder, valid); }
 		}
 		this._sleep = new SleepControl(
-			// A tab that has closed works no more, so a hold scoped to it ends; nor
-			// does a queue held by `chat_pause`, or it would hold the computer for good.
+			// A tab that has closed works no more, so a hold scoped to it ends. A scheduled
+			// message keeps it (`holdsAwake`): its timer cannot fire while the computer sleeps.
 			tabId => (tabId === undefined ? this._tabs : this._tabs.filter(t => t.id === tabId))
-				.some(t => t.busy || t.waiting || (t.queuedCount > 0 && !t.paused) || this._runs.runningIn(t.chat.id) > 0),
+				.some(t => t.holdsAwake || this._runs.runningIn(t.chat.id) > 0),
 			() => { this._publishSleep(); this._post(); },
 			hostIsRemote() ? "Sleep prevention requires a local VS Code window." : undefined,
 			// Read every second: globalState is shared by every window, so a change made in another
@@ -1127,6 +1161,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}));
 		this._subscriptions.push(vscode.window.tabGroups.onDidChangeTabGroups(() => this._post()));
 		// Changing a document's language fires close/open events in VS Code.
+		// A conversation that follows the window's folders takes their change while it runs.
+		this._subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { for (const tab of this._tabs) { tab.windowFoldersChanged(); } }));
 		this._subscriptions.push(vscode.workspace.onDidOpenTextDocument(() => this._gitEventRefresh()));
 		this._subscriptions.push(vscode.workspace.onDidCloseTextDocument(() => this._gitEventRefresh()));
 		this._subscriptions.push(vscode.extensions.onDidChange(() => { this._gitEventRefresh(); this._postFileIcons(); }));
@@ -1463,7 +1499,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				if (this._panel) { this._panel.title = this._surfaceLabel(); }
 				for (const surface of ChatViewProvider._surfaces.values()) { if (surface !== this) { surface._post(); } }
 			}
-			this._postMessage({ type: 'state', state: this._state() });
+			const state = this._state();
+			this._noteWorkspaces(state);
+			this._postMessage({ type: 'state', state });
 			// The view now shows the conversation the terminal gave way to: its box can take the focus.
 			this._terminalLeftPending = false;
 			if (this._focusAfterState) {
@@ -1682,6 +1720,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				try { await agentProcesses.stop(message.chatId, message.id); }
 				catch (error) { this._postMessage({ type: 'toolbarError', message: error instanceof Error ? error.message : String(error) }); }
 				return;
+			case 'projectFilterChanged': {
+				const id = typeof message.id === 'string' ? message.id : undefined;
+				if (id !== this._projectFilter) { this._projectFilter = id; this._onDidChangeWorkspaces.fire(); }
+				return;
+			}
 			case 'chatFocus':
 				if (message.focused === true) {
 					ChatViewProvider._focusedSurface = this;
@@ -1765,7 +1808,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				osNotify(message.title, message.text);
 				return;
 			case 'composerClipboard':
-				await this._composerClipboard(message.action);
+				await this._composerClipboard(message);
 				return;
 			case 'remoteTerminalSettings':
 				await this._remoteTerminalSettings(message);
@@ -1935,6 +1978,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			case 'chooseWorkdir':
 				await this._chooseWorkdir();
 				return;
+			case 'extraFolder':
+				await this._extraFolder(message.action, message.path);
+				return;
 			case 'gitIndexAction':
 				await this._changeGitIndex(message);
 				return;
@@ -2022,7 +2068,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'send':
 				if (message.mode === 'queue' || message.at !== undefined) {
-					this._queue(message.text, message.tabId, validSendTime(message.at) ? message.at : undefined);
+					this._queue(message.text, message.tabId, validSendTime(message.at) ? message.at : undefined, readSendUntil(message.until));
 					return;
 				}
 				await this._send(message.text, message.tabId);
@@ -2044,7 +2090,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				}
 				return;
 			case 'queueAction':
-				await this._queueAction(message.id, message.action, message.before, message.at);
+				await this._queueAction(message.id, message.action, message.before, message.at, readSendUntil(message.until));
 				return;
 			case 'resumeQueue':
 				// By id: the post that showed another tab may be behind the click.
@@ -2917,9 +2963,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}
 		const chat = tab.chat;
 		try {
-			await this._gitAccess.launch(tab.cwd,
+			await this._gitAccess.launch([tab.cwd, ...tab.extraFolders],
 				() => !this._disposed && this._tabs.includes(tab) && tab.chat === chat,
-				() => this._runs.start(skill, steps, stringValues, chat.id, backend, model, effort, tab.cwd, tab.projectRoot, !this._untrusted(tab.cwd)), waitForGit);
+				() => this._runs.start(skill, steps, stringValues, chat.id, backend, model, effort, tab.cwd, tab.projectRoots, !this._untrusted(tab.cwd), tab.readDirs()), waitForGit);
 		} catch (error) {
 			refuse(error instanceof Error ? error.message : String(error));
 		}
@@ -3155,7 +3201,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			return;
 		}
 		try {
-			await this._gitAccess.launch(tab.cwd,
+			await this._gitAccess.launch([tab.cwd, ...tab.extraFolders],
 				() => !this._disposed && this._tabs.includes(tab) && tab.chat === chat && tab.stopGeneration === stopGeneration,
 				async () => {
 					const attachments = given ?? tab.attachments;
@@ -3271,7 +3317,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * ⌘/Ctrl+Enter: held for after the running turn, with the attachments in
 	 * the box. Sent at once when nothing is running — there is nothing to wait for.
 	 */
-	private _queue(text: string, tabId?: string, at?: number): void {
+	private _queue(text: string, tabId?: string, at?: number, until?: SendUntil): void {
 		const tab = tabId ? this._tabs.find(t => t.id === tabId) : this._active;
 		if (!tab) {
 			this._notSent(text);
@@ -3291,7 +3337,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}
 		void this._rememberInput(text, attachments);
 		tab.takeDraftAttachments();
-		tab.enqueue(text, attachments, undefined, undefined, due ? undefined : at);
+		tab.enqueue(text, attachments, undefined, undefined, due ? undefined : at, false, due ? undefined : until);
 		this._drainQueues();
 	}
 
@@ -3300,7 +3346,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * or give it a time (or take its time away). The id is looked up in every
 	 * tab, since the post that showed it may be behind a tab switch.
 	 */
-	private async _queueAction(id: string, action: QueueAction, before?: string, at?: number): Promise<void> {
+	private async _queueAction(id: string, action: QueueAction, before?: string, at?: number, until?: SendUntil): Promise<void> {
 		const tab = this._tabs.find(t => t.pendingSends.some(p => p.id === id && p.kind === 'queue'));
 		if (!tab) {
 			return;
@@ -3311,7 +3357,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				break;
 			case 'schedule':
 				if (validSendTime(at)) {
-					tab.scheduleQueued(id, at);
+					tab.scheduleQueued(id, at, until);
 				}
 				break;
 			case 'unschedule':
@@ -3401,6 +3447,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		next.folder = tab.chat.folder;
 		next.copy = tab.chat.copy;
 		next.references = tab.chat.references;
+		next.extraFolders = tab.chat.extraFolders;
 		if (tab.chat.named) {
 			next.title = tab.chat.title;
 			next.named = true;
@@ -3783,18 +3830,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * clipboard is attached to the tab in front by its path, whatever its size and whatever
 	 * `hoverdeck.chat.pastedFiles` says. Nothing is copied.
 	 */
-	public async pasteClipboardAsLinks(): Promise<void> {
+	public async pasteClipboardAsLinks(chatId?: string): Promise<void> {
 		const blocked = this._blocked();
 		if (blocked) {
 			refuse(blocked);
 			return;
 		}
+		// The tab is taken before the OS is asked: the answer can take a second, and the files belong
+		// to the conversation the paste was pressed in, not to whichever is in front by then (#413).
+		const tab = this._active;
+		if (chatId !== undefined && tab.chat.id !== chatId) { return; }
 		const paths = await clipboardFilePaths();
 		if (!paths.length) {
 			refuse(vscode.l10n.t("The clipboard holds no files copied from disk."));
 			return;
 		}
-		const tab = this._active;
+		if (this._disposed || !this._tabs.includes(tab) || (chatId !== undefined && tab.chat.id !== chatId)) { return; }
 		const folder = this._workdir(tab);
 		const linked: Attachment[] = [];
 		for (const file of paths) {
@@ -3816,7 +3867,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			linked.push(stat.isDirectory() ? made : { ...made, chip: { ...made.chip, label: pastedFileLabel(made.chip.label, stat.size) } });
 		}
 		// The stats above awaited: the tab may have closed meanwhile.
-		if (!linked.length || this._disposed || !this._tabs.includes(tab)) { return; }
+		if (!linked.length || this._disposed || !this._tabs.includes(tab) || (chatId !== undefined && tab.chat.id !== chatId)) { return; }
 		tab.attachments.push(...linked);
 		this._post();
 		this._focusInput();
@@ -3829,39 +3880,49 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	}
 
 	private async _pasteFile(message: Extract<ViewToHost, { type: 'pasteFile' }>): Promise<void> {
-		let saved: string | undefined;
 		try {
 			const tab = this._tabs.find(tab => tab.id === message.tabId && tab.chat.id === message.chatId);
 			if (!tab) { throw new Error('The destination chat is no longer open.'); }
-			if (typeof message.base64 !== 'string' || message.base64.length > Math.ceil(pastedFileLimit / 3) * 4
-				|| message.base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(message.base64)) {
-				throw new Error('Invalid clipboard file or file exceeds 64 MB.');
-			}
-			const data = Buffer.from(message.base64, 'base64');
-			if (data.toString('base64') !== message.base64) { throw new Error('Invalid clipboard file.'); }
-			if (data.length > pastedFileLimit) { throw new Error('Clipboard files must be 64 MB or smaller.'); }
-			const name = pastedFileName(message.name);
-			const project = this._workdir(tab);
-			saved = await writeExclusive(await projectTempDirectory(project, 'files'), `${generateUuid()}-${name}`, data);
-			await trackTemporaryFile(saved, project);
-			if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== message.chatId) {
-				throw new Error('The destination chat is no longer open.');
-			}
-			const imageType = pastedImageType(name, message.mime);
-			const video = message.mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(name);
-			tab.attachments.push({
-				chip: { id: generateUuid(), kind: video ? 'video' : 'file', label: pastedFileLabel(name, data.length), ...(video ? {} : { iconName: name }) },
-				file: vscode.Uri.file(saved),
-				text: `Attached file: ${saved}`,
-				image: imageType ? { mediaType: imageType, base64: message.base64 } : undefined,
-			});
-			this._post();
+			await this._attachPastedBytes(tab, message.name, message.mime, message.base64);
 			// Publish chips before acknowledging so attachment-only messages can be sent immediately.
 			this._postMessage({ type: 'state', state: this._state() });
 			this._postMessage({ type: 'pastedFileResult', id: message.id });
 		} catch (error) {
-			if (saved) { await fs.promises.unlink(saved).catch(() => {}); }
 			this._postMessage({ type: 'pastedFileResult', id: message.id, error: error instanceof Error ? error.message : String(error) });
+		}
+	}
+
+	/** Saves pasted bytes under the project's `files` and attaches them to `tab`; an image also goes to the agent as one. */
+	private async _attachPastedBytes(tab: ChatTab, fileName: string, mime: string, base64: string): Promise<void> {
+		let saved: string | undefined;
+		const chatId = tab.chat.id;
+		try {
+			if (typeof base64 !== 'string' || base64.length > Math.ceil(pastedFileLimit / 3) * 4
+				|| base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(base64)) {
+				throw new Error('Invalid clipboard file or file exceeds 64 MB.');
+			}
+			const data = Buffer.from(base64, 'base64');
+			if (data.toString('base64') !== base64) { throw new Error('Invalid clipboard file.'); }
+			if (data.length > pastedFileLimit) { throw new Error('Clipboard files must be 64 MB or smaller.'); }
+			const name = pastedFileName(fileName);
+			const project = this._workdir(tab);
+			saved = await writeExclusive(await projectTempDirectory(project, 'files'), `${generateUuid()}-${name}`, data);
+			await trackTemporaryFile(saved, project);
+			if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== chatId) {
+				throw new Error('The destination chat is no longer open.');
+			}
+			const imageType = pastedImageType(name, mime);
+			const video = mime.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(name);
+			tab.attachments.push({
+				chip: { id: generateUuid(), kind: video ? 'video' : 'file', label: pastedFileLabel(name, data.length), ...(video ? {} : { iconName: name }) },
+				file: vscode.Uri.file(saved),
+				text: `Attached file: ${saved}`,
+				image: imageType ? { mediaType: imageType, base64 } : undefined,
+			});
+			this._post();
+		} catch (error) {
+			if (saved) { await fs.promises.unlink(saved).catch(() => {}); }
+			throw error;
 		}
 	}
 
@@ -5396,11 +5457,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * folder and the approval menu's modes for files inside and outside it (a key
 	 * not set asks). Undefined for a chat this extension host does not hold.
 	 */
-	public static uploadPolicy(chatId: string): { projectRoot?: string; inside: ApprovalMode; outside: ApprovalMode } | undefined {
+	public static uploadPolicy(chatId: string): { projectRoot?: string | readonly string[]; inside: ApprovalMode; outside: ApprovalMode } | undefined {
 		const found = ChatViewProvider._tabOfChat(chatId);
 		if (!found) { return undefined; }
 		const policy = found.surface._approvalPolicy();
-		return { projectRoot: found.tab.projectRoot, inside: policy.edit ?? 'ask', outside: policy.outside ?? 'ask' };
+		return { projectRoot: found.tab.projectRoots, inside: policy.edit ?? 'ask', outside: policy.outside ?? 'ask' };
 	}
 
 	private static _pinInfo(terminal: TerminalTab): PinInfo {
@@ -5634,6 +5695,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			// The conversation works where the terminal is; with the window's own folder it simply follows the window.
 			tab.setFolder(terminal.cwd === this._windowCwd() ? undefined : terminal.cwd);
 			tab.chat.references = undefined;
+			tab.chat.extraFolders = undefined;
 		} else if (target.kind === 'tab' && typeof target.tabId === 'string') {
 			tab = this._tabs.find(t => t.id === target.tabId);
 			if (!tab) { refuse(vscode.l10n.t("That conversation is no longer open.")); return; }
@@ -5686,22 +5748,78 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	}
 
 	/**
-	 * The message box's Paste button: shown in Send's place while the box is empty and the clipboard holds text.
-	 * `peek` answers only whether there is text; `paste` sends it, refused past `composerPasteLimit`.
-	 * Straight to a ready view, never queued: a stale answer for a view that was not looking is worth nothing.
+	 * The Paste badge at the end of the chip row under the message box. `peek` says what the clipboard holds —
+	 * text, a link, an image, files copied from disk (`clipboardProbe.ts`), or nothing that can be pasted — with the
+	 * OS asked only when it is worth it (`ChatViewProvider._clipboard`); `preview` adds a few lines of the text or the
+	 * image scaled down, for the badge's hover card; `paste` sends the text to the view, or attaches the image (saved
+	 * like a pasted file) or the files by their paths. Straight to a ready view, never queued: a stale answer for a
+	 * view that was not looking is worth nothing.
 	 */
-	private async _composerClipboard(action: 'peek' | 'paste'): Promise<void> {
+	private async _composerClipboard(message: Extract<ViewToHost, { type: 'composerClipboard' }>): Promise<void> {
 		if (this._chromeCommand?.getStore() || !this._view) { return; }
+		const action = message.action;
 		let raw = '';
 		try { raw = await vscode.env.clipboard.readText(); } catch { /* No clipboard: nothing to offer. */ }
-		// Text past the limit is not offered: the button would read Paste and every press be refused.
+		// A paste acts on what the clipboard holds now, not on the last look.
+		const probe = this._blocked() ? undefined : await ChatViewProvider._clipboard.get(raw, message.fresh === true || action !== 'peek');
+		const folders = probe ? await clipboardFolders(probe) : new Set<string>();
+		const clip = summarizeClipboard(raw, probe, folders, composerPasteLimit);
 		const hasText = !!raw.trim() && raw.length <= composerPasteLimit;
-		if (action === 'paste' && raw.length > composerPasteLimit) {
-			refuse(vscode.l10n.t("The clipboard is too large to paste into the message box."));
+		if (action === 'paste') {
+			if (!clip) {
+				refuse(raw.length > composerPasteLimit
+					? vscode.l10n.t("The clipboard is too large to paste into the message box.")
+					: vscode.l10n.t("The clipboard holds nothing that can be pasted into a message."));
+				this._postTerminal({ type: 'composerClipboard', hasText });
+				return;
+			}
+			if (clip.kind === 'text' || clip.kind === 'link') {
+				this._postTerminal({ type: 'composerClipboard', hasText, clip, text: raw });
+			} else if (message.chatId === this._active.chat.id) {
+				if (clip.kind === 'files') { await this.pasteClipboardAsLinks(message.chatId); } else { await this._pasteClipboardImage(message.chatId); }
+				ChatViewProvider._clipboard.forget();
+			}
 			return;
 		}
-		this._postTerminal(action === 'paste' && hasText ? { type: 'composerClipboard', hasText, text: raw } : { type: 'composerClipboard', hasText });
+		if (action === 'preview') {
+			if (clip?.kind === 'image') {
+				const image = await readClipboardImage(360);
+				// No picture is not "nothing to paste": on Linux a PNG over 4 MB is not read for the
+				// card (it is passed on as it is), while the click still pastes it.
+				this._postTerminal({ type: 'composerClipboard', hasText, clip, ...(image ? { image: `data:image/png;base64,${image.base64}`, preview: `${image.width} × ${image.height}` } : { preview: vscode.l10n.t("An image (no preview: it is too large to show here)") }) });
+			} else if (clip?.kind === 'files') {
+				const more = (clip.count ?? 0) > (clip.names?.length ?? 0) ? `\n… and ${(clip.count ?? 0) - (clip.names?.length ?? 0)} more` : '';
+				this._postTerminal({ type: 'composerClipboard', hasText, clip, preview: `${(clip.names ?? []).join('\n')}${more}` });
+			} else {
+				// Cut by code point, never inside a surrogate pair (#373).
+				const preview = clip ? Array.from(raw.slice(0, composerPreviewLength * 2)).slice(0, composerPreviewLength).join('') : '';
+				this._postTerminal({ type: 'composerClipboard', hasText, clip, preview });
+			}
+			return;
+		}
+		this._postTerminal({ type: 'composerClipboard', hasText, clip });
 	}
+
+	/** The clipboard's image, attached to the tab in front like an image pasted into the box: saved, and sent as an image block. */
+	private async _pasteClipboardImage(chatId: string): Promise<void> {
+		const tab = this._active;
+		const image = await readClipboardImage(0);
+		if (!image) {
+			refuse(vscode.l10n.t("The clipboard image could not be read."));
+			return;
+		}
+		if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== chatId) { return; }
+		const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+		try {
+			await this._attachPastedBytes(tab, `clipboard-${stamp}.png`, 'image/png', image.base64);
+			this._focusInput();
+		} catch (error) {
+			refuse(vscode.l10n.t("The clipboard image could not be attached: {0}", plainInLabel(error instanceof Error ? error.message : String(error))));
+		}
+	}
+
+	/** One clipboard prober for every chat surface: the clipboard is the machine's, not a view's. */
+	private static readonly _clipboard = new ClipboardProber();
 
 	/**
 	 * "Insert into terminal" (`terminalInsert.ts`): the user — never an agent, so no approval card — puts a page address,
@@ -6359,7 +6477,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		if (!backend || !isDirectory(tab.cwd)) { throw new Error('The worker backend or working directory is unavailable.'); }
 		chat.managed!.tasks[taskId].state = 'running';
 		await surface._save(chat, true);
-		const delivered = await surface._gitAccess.launch(tab.cwd, current, () => {
+		const delivered = await surface._gitAccess.launch([tab.cwd, ...tab.extraFolders], current, () => {
 			ownedSelection(surface._registry.agents, {}, selection);
 			if (surface._registry.backend(selection.agent) !== backend) { throw new Error('The worker backend changed before launch. Retry with a new requestId.'); }
 			return tab.send(`Task ${taskId} from chat ${sourceId}. Work on the following assignment and return a clear result in this conversation.\n\n${prompt}`,
@@ -6551,6 +6669,85 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	}
 
 	/** The title bar's Agents: every agent and workflow of every chat open in this extension host. */
+	/**
+	 * The Workspaces panel's half (`workspacesTree.ts`). The summaries are the ones the strip is
+	 * drawn from, recorded at each post; the panel is told only when what it shows changed — the
+	 * stream of a reply posts every 40 ms and changes none of it.
+	 */
+	private _noteWorkspaces(state: ChatViewState): void {
+		const tabs = state.tabs.map(({ signal: _signal, ...t }) => t);
+		const active = state.terminalFront ? undefined : state.activeTab;
+		const signature = JSON.stringify([tabs, active]);
+		if (signature === this._workspaceSignature) { return; }
+		this._workspaceSignature = signature;
+		this._workspaceTabs = { tabs, active };
+		this._onDidChangeWorkspaces.fire();
+	}
+
+	/** Records the tab summaries for the Workspaces panel by posting, as any change does. */
+	public requestWorkspaces(): void {
+		this._post();
+	}
+
+	public get workspaceTabs(): { readonly tabs: readonly ChatTabSummary[]; readonly active?: string } { return this._workspaceTabs; }
+	public get projectFilter(): string | undefined { return this._projectFilter; }
+
+	/**
+	 * Where a project of the Workspaces panel lives, for its row (asked for): the folder, `~`-shortened,
+	 * or the GitHub repository of a separate copy. Editor-only: the summary carries a hash, never a path.
+	 */
+	public projectPath(id: string): string | undefined {
+		const tab = this._tabs.find(t => this._tabProjectId(t) === id);
+		if (!tab) { return undefined; }
+		if (tab.chat.copy?.repo) { return tab.chat.copy.repo; }
+		const home = os.homedir();
+		const folder = tab.cwd.replace(/[\\/]+$/, '');
+		return folder === home ? '~' : folder.startsWith(home + path.sep) ? `~${folder.slice(home.length)}` : folder;
+	}
+
+	/** Shows one project's tabs in the strip, or every project's (`undefined`). The view says back what holds. */
+	public setProjectFilter(id: string | undefined): void {
+		this._postMessage({ type: 'projectFilter', ...(id !== undefined ? { id } : {}) });
+	}
+
+	public selectTabById(id: string): void {
+		this._selectTab(id);
+	}
+
+	/** Closes a tab as its × would: the view asks first while it works, holds a queue or is pinned. */
+	public askCloseTab(id: string): void {
+		if (this._tabs.some(t => t.id === id)) { this._postMessage({ type: 'closeTabAsk', id }); }
+	}
+
+	/** Closes these tabs as Close all chats would: one question, in the chat, while any of them works. */
+	public askCloseTabs(ids: readonly string[]): void {
+		const own = ids.filter(id => this._tabs.some(t => t.id === id));
+		if (own.length) { this._postMessage({ type: 'closeTabsAsk', ids: own }); }
+	}
+
+	/**
+	 * A new chat in one project's folder (the Workspaces panel's +): beside a tab of that project,
+	 * whose folder, copy and references it takes. An empty chat of the project already open is
+	 * brought forward instead, as New Chat does.
+	 */
+	public newChatInProject(projectId: string): void {
+		const ofProject = this._tabs.filter(t => this._tabProjectId(t) === projectId);
+		const beside = ofProject.includes(this._active) ? this._active : ofProject[ofProject.length - 1];
+		if (!beside) { return; }
+		const empty = [...ofProject].reverse().find(t => !t.started);
+		if (empty) {
+			this._selectTab(empty.id);
+			this._postMessage({ type: 'flashTab', id: empty.id });
+			this._focusInput();
+			return;
+		}
+		if (this._tabs.filter(t => !t.started).length >= maxEmptyTabs) {
+			refuse(vscode.l10n.t("{0} empty chats are already open. Write in one of them or close one first.", maxEmptyTabs));
+			return;
+		}
+		this._addTab(this._preferredAgent() ?? this._selection(beside).agent ?? 'claude', beside);
+	}
+
 	public showAllAgents(refresh = false): void {
 		const chats: AllAgentsChat[] = [];
 		for (const view of ChatViewProvider._surfaces.values()) {
@@ -6769,10 +6966,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * one when the working folder is not a repository itself, else the working
 	 * folder. A pick that is no longer found falls back.
 	 */
+	/**
+	 * The repositories of a conversation: those in its working folder (`_reposOf`), then those in
+	 * each folder it also works in (`ChatTab.extraFolders`), named after that folder — so the Git
+	 * window shows them as repository tabs. Undefined while nothing has been looked for yet.
+	 */
+	private _tabRepos(tab: ChatTab, folder: string): readonly NestedRepo[] | undefined {
+		const own = this._reposOf(folder);
+		const seen = new Set((own ?? []).map(r => r.path));
+		const extra: NestedRepo[] = [];
+		for (const dir of tab.extraFolders) {
+			for (const r of this._reposOf(dir) ?? []) {
+				if (seen.has(r.path)) { continue; }
+				seen.add(r.path);
+				const base = path.basename(dir) || dir;
+				extra.push({ path: r.path, name: r.name ? `${base}/${r.name}` : base, kind: r.kind === 'root' ? 'nested' : r.kind });
+			}
+		}
+		return own || extra.length ? [...(own ?? []), ...extra] : undefined;
+	}
+
 	private _gitDir(tab = (this._chromeCommand?.getStore()?.tab ?? this._active)): string | undefined {
 		const folder = this._workdir(tab);
 		if (!folder) { return folder; }
-		const repos = this._reposOf(folder);
+		const repos = this._tabRepos(tab, folder);
 		const pick = this._gitRepoPick.get(tab);
 		if (pick && repos?.some(r => r.path === pick)) { return pick; }
 		if (repos && repos.length === 1 && repos[0].kind !== 'root') { return repos[0].path; }
@@ -6781,7 +6998,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
 	private _repoState(tab: ChatTab, folder: string | undefined): Pick<WorkdirState, 'repos' | 'gitFolder'> {
 		if (!folder) { return {}; }
-		const repos = this._reposOf(folder) ?? [];
+		const repos = this._tabRepos(tab, folder) ?? [];
 		const gitFolder = this._gitDir(tab);
 		const many = repos.length > 1 || (repos.length === 1 && repos[0].kind !== 'root');
 		return {
@@ -6792,8 +7009,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
 	/** `folder` is the tab's working folder or one of the repositories found in it. */
 	private _ownRepo(folder: unknown): boolean {
-		const root = this._workdir();
-		return typeof folder === 'string' && !!root && (folder === root || folder === this._gitDir() || !!this._reposOf(root)?.some(r => r.path === folder));
+		const tab = this._chromeCommand?.getStore()?.tab ?? this._active;
+		const root = this._workdir(tab);
+		return typeof folder === 'string' && !!root && (folder === root || folder === this._gitDir() || !!this._tabRepos(tab, root)?.some(r => r.path === folder));
 	}
 
 	/** The repository picker: one of the repositories found in the working folder, or the folder itself. */
@@ -6801,8 +7019,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const tab = this._chromeCommand?.getStore()?.tab ?? this._active;
 		const folder = this._workdir(tab);
 		if (!folder || typeof target !== 'string') { return; }
-		const repos = this._reposOf(folder) ?? [];
-		if (target !== folder && !repos.some(r => r.path === target)) { throw new Error('That repository is not in this conversation’s working folder any more.'); }
+		const repos = this._tabRepos(tab, folder) ?? [];
+		if (target !== folder && !repos.some(r => r.path === target)) { throw new Error('That repository is not in this conversation’s folders any more.'); }
 		if (target === folder) { this._gitRepoPick.delete(tab); } else { this._gitRepoPick.set(tab, target); }
 		this._post();
 		await this._refreshWorkdirGit();
@@ -6843,7 +7061,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	}
 
 	private _busyGitFolders(): string[] {
-		return [...this._services.views].flatMap(view => view._tabs.filter(t => t.busy || view._repoBusy.has(t) || this._runs.runningIn(t.chat.id) > 0).map(t => t.cwd));
+		return [...this._services.views].flatMap(view => view._tabs.filter(t => t.busy || view._repoBusy.has(t) || this._runs.runningIn(t.chat.id) > 0).flatMap(t => [t.cwd, ...t.extraFolders]));
 	}
 
 	private async _withGitMutation<T>(folder: string, work: () => Promise<T>, waitForAgents = true): Promise<T> {
@@ -7159,7 +7377,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			run(['log', '-1', '--format=%s', branch]),
 			run(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]),
 		]);
-		const headSha = /^[0-9a-f]{40}$/i.test(sha.trim()) ? sha.trim() : undefined;
+		const headSha = isCommitId(sha.trim()) ? sha.trim() : undefined;
 		// `[gone]`: the upstream was deleted on the remote (a merged pull request's
 		// branch, typically), so the branch is not published any more and GitHub
 		// answers a pull request for it with a bare "Validation Failed".
@@ -7401,8 +7619,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	 * as every footer read (#208).
 	 */
 	private async _repoSummaries(git: string, folder: string): Promise<GitRepoSummary[] | undefined> {
-		const root = this._workdir();
-		const repos = root ? this._reposOf(root) : undefined;
+		const tab = this._chromeCommand?.getStore()?.tab ?? this._active;
+		const root = this._workdir(tab);
+		const repos = root ? this._tabRepos(tab, root) : undefined;
 		if (!root || !repos || repos.length < 2 || !(folder === root || repos.some(r => r.path === folder))) { return undefined; }
 		return Promise.all(repos.slice(0, 12).map(async repo => {
 			try {
@@ -7988,6 +8207,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			empty: current !== undefined && this._emptyFolder(current),
 			copy,
 			references: tab.chat.references ?? [],
+			extraFolders: tab.extraFolders.map(shown),
+			extraFromWindow: tab.chat.extraFolders === undefined && tab.extraFolders.length > 0,
 			recentRepos: this._recentRepos(),
 			busy: this._repoBusy.get(tab),
 			heldBack: current !== undefined && this._untrusted(current) ? this._configFiles(current) : undefined,
@@ -8071,6 +8292,61 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		if (uri?.scheme === 'file') {
 			await this._setWorkdir(uri.fsPath, true, from);
 		}
+	}
+
+	/**
+	 * The folders a conversation also works in (`ChatTab.extraFolders`): `add` one by its
+	 * path, `choose` some in the system dialog, `remove` one. Any time, a started conversation
+	 * included — unlike the working folder, an extra folder does not move a session elsewhere.
+	 */
+	private async _extraFolder(action: unknown, folder: unknown): Promise<void> {
+		const blocked = this._blocked();
+		if (blocked) { refuse(blocked); return; }
+		const tab = this._chromeCommand?.getStore()?.tab ?? this._active;
+		const root = tab.projectRoot;
+		if (!root) {
+			refuse(vscode.l10n.t("This conversation has no project folder; pick one first. Folders beside the home directory are not added."));
+			return;
+		}
+		const current = tab.extraFolders;
+		if (action === 'remove') {
+			if (typeof folder !== 'string' || !current.includes(folder)) { return; }
+			tab.setExtraFolders(current.filter(f => f !== folder));
+			confirm(vscode.l10n.t("{0} is no longer part of this conversation.", plainInLabel(path.basename(folder) || folder)));
+			return;
+		}
+		let wanted: string[];
+		if (action === 'choose') {
+			const picked = await vscode.window.showOpenDialog({
+				canSelectFiles: false, canSelectFolders: true, canSelectMany: true,
+				defaultUri: vscode.Uri.file(path.dirname(root)),
+				openLabel: vscode.l10n.t("Add to Conversation"),
+				title: vscode.l10n.t("Folders the {0} chat may also work in", productName()),
+			});
+			wanted = (picked ?? []).filter(uri => uri.scheme === 'file').map(uri => uri.fsPath);
+		} else if (action === 'add' && typeof folder === 'string') {
+			wanted = [folder];
+		} else {
+			return;
+		}
+		if (!this._tabs.includes(tab) || tab.projectRoot !== root) { return; }
+		const added: string[] = [];
+		for (const raw of wanted) {
+			if (raw.length > 4096 || /[\0\n\r]/.test(raw) || !path.isAbsolute(raw)) { continue; }
+			const next = path.resolve(raw);
+			const name = plainInLabel(path.basename(next) || next);
+			const rel = path.relative(root, next);
+			if (!isDirectory(next)) { refuse(vscode.l10n.t("{0} is not a folder.", name)); continue; }
+			if (isTooWide(next)) { refuse(vscode.l10n.t("{0} is too wide to add: pick a project folder.", name)); continue; }
+			if (!rel || (!rel.startsWith('..') && !path.isAbsolute(rel))) { refuse(vscode.l10n.t("{0} is inside the working folder already.", name)); continue; }
+			if (!current.includes(next) && !added.includes(next)) { added.push(next); }
+		}
+		if (!added.length) { return; }
+		tab.setExtraFolders([...current, ...added]);
+		for (const f of added) { await this._rememberFolder(f); }
+		confirm(added.length === 1
+			? vscode.l10n.t("{0} added to this conversation: the agent may work there too.", plainInLabel(path.basename(added[0]) || added[0]))
+			: vscode.l10n.t("{0} folders added to this conversation.", added.length));
 	}
 
 	private async _rememberFolder(folder: string): Promise<void> {
@@ -8600,11 +8876,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const resolved = path.resolve(folder);
 		const next = [resolved, ...this._untrustedFolders().filter(p => p !== resolved)].slice(0, untrustedLimit);
 		await this._context.globalState.update(untrustedFoldersKey, next);
-		for (const tab of this._tabs) {
-			if (path.resolve(tab.cwd) === resolved) {
-				tab.restartSession(true);
-			}
+		for (const tab of this._tabsWorkingIn(resolved)) {
+			tab.restartSession(true);
 		}
+	}
+
+	/**
+	 * Every surface's tabs whose agent works in `resolved`: as its working folder or as a
+	 * folder added beside it. A Claude session keeps the read-only list it was opened with
+	 * (`readDirs`) for its own restarts, so a folder held back or trusted after the session
+	 * opened reaches it only through a new session — the extra folder's CLAUDE.md included.
+	 */
+	private _tabsWorkingIn(resolved: string): ChatTab[] {
+		return [...this._services.views].flatMap(view => view._tabs).filter(tab => path.resolve(tab.cwd) === resolved || tab.extraFolders.some(f => path.resolve(f) === resolved));
 	}
 
 	/** Which of the project configuration files `folder` has, for the folder button to name; cached like `_emptyFolder`. */
@@ -8640,10 +8924,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}
 		const resolved = path.resolve(folder);
 		await this._context.globalState.update(untrustedFoldersKey, this._untrustedFolders().filter(p => p !== resolved));
-		for (const tab of this._tabs) {
-			if (path.resolve(tab.cwd) === resolved) {
-				tab.restartSession();
-			}
+		for (const tab of this._tabsWorkingIn(resolved)) {
+			tab.restartSession();
 		}
 		this._post();
 	}
@@ -9042,6 +9324,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const ultracodes = saved?.ultracodes && typeof saved.ultracodes === 'object' ? saved.ultracodes as Record<string, unknown> : {};
 		const names = saved?.names && typeof saved.names === 'object' ? saved.names as Record<string, unknown> : {};
 		const folders = saved?.folders && typeof saved.folders === 'object' ? saved.folders as Record<string, unknown> : {};
+		const extraFolders = saved?.extraFolders && typeof saved.extraFolders === 'object' ? saved.extraFolders as Record<string, unknown> : {};
 		const strings = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
 		const fresh = new Set(strings(saved?.fresh));
 		const history = this._history();
@@ -9069,6 +9352,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 					if (copy && typeof copy.repo === 'string' && typeof copy.base === 'string' && typeof copy.branch === 'string') {
 						chat.copy = { repo: copy.repo, base: copy.base, branch: copy.branch, ownedBranch: typeof copy.ownedBranch === 'string' ? copy.ownedBranch : undefined };
 					}
+				}
+				const extra = extraFolders[id];
+				if (Array.isArray(extra)) {
+					chat.extraFolders = extra.filter((f): f is string => typeof f === 'string' && path.isAbsolute(f));
 				}
 				const references = repos[id]?.references;
 				if (Array.isArray(references)) {
@@ -9111,13 +9398,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			names: Object.fromEntries(this._tabs.filter(t => !t.started && t.chat.named).map(t => [t.chat.id, t.chat.title])),
 			// And one given a folder: a started chat keeps its folder in the history.
 			folders: Object.fromEntries(this._tabs.filter(t => !t.started && t.chat.folder !== undefined).map(t => [t.chat.id, t.chat.folder])),
+			// And the folders it also works in, chosen before anything was sent.
+			extraFolders: Object.fromEntries(this._tabs.filter(t => !t.started && t.chat.extraFolders !== undefined).map(t => [t.chat.id, t.chat.extraFolders])),
 			// And a separate copy it works in, or repositories it reads, made before anything was sent.
 			repos: Object.fromEntries(this._tabs.filter(t => !t.started && (t.chat.copy || t.chat.references?.length))
 				.map(t => [t.chat.id, { copy: t.chat.copy, references: t.chat.references }])),
 			// Messages scheduled for a time wait past a reload. Their images are not kept
 			// (they would be rewritten on every save); a chip with a file still names it.
 			scheduled: Object.fromEntries(this._tabs.filter(t => t.scheduled.length).map(t => [t.chat.id, t.scheduled.map(q => ({
-				id: q.id, text: q.text, at: q.at,
+				id: q.id, text: q.text, at: q.at, ...(q.until ? { until: q.until } : {}),
 				attachments: q.attachments.map(a => ({ chip: a.chip, text: a.text, file: a.file?.toString(), spoken: a.spoken })),
 			}))])),
 			active: this._active.chat.id,
@@ -9148,6 +9437,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		chat.folder = beside.chat.folder;
 		chat.copy = beside.chat.copy;
 		chat.references = beside.chat.references;
+		chat.extraFolders = beside.chat.extraFolders;
 		const tab = new ChatTab(this._tabHost, chat);
 		const at = this._tabs.indexOf(beside);
 		this._tabs.splice((at >= 0 ? at : this._tabs.indexOf(this._active)) + 1, 0, tab);
@@ -9475,6 +9765,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				next.folder = from.chat.folder;
 				next.copy = from.chat.copy;
 				next.references = from.chat.references;
+				next.extraFolders = from.chat.extraFolders;
 				if (from.chat.named) {
 					next.title = from.chat.title;
 					next.named = true;
@@ -9635,6 +9926,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			chat.folder = this._active.chat.folder;
 			chat.copy = this._active.chat.copy;
 			chat.references = this._active.chat.references;
+			chat.extraFolders = this._active.chat.extraFolders;
 			const detached = new ChatViewProvider(this._context, this._browser, this._browserServer, undefined, chat);
 			try {
 				panel = vscode.window.createWebviewPanel('hoverdeck.chat.window', `${productName()} Chat`, vscode.ViewColumn.Active, { retainContextWhenHidden: true });
@@ -10092,6 +10384,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		for (const watch of this._mcpLoginWatches) { watch.dispose(); }
 		this._mcpLoginWatches.clear();
 		this._favoritesWatch?.dispose();
+		this._onDidChangeWorkspaces?.dispose();
 		this._stateSurfaces.dispose();
 		if (this._tabs.length) { this._saveTabs(); }
 		this._shuttingDown = !this._panelIdentity;
@@ -10363,13 +10656,13 @@ function osNotify(title: string, text: string, asked = false): void {
 }
 
 /** A tab's scheduled messages as `_saveTabs` wrote them, each checked: `workspaceState` is read back as it is. */
-function scheduledOf(store: unknown, chatId: string): { id: string; text: string; at: number; attachments: Attachment[] }[] {
+function scheduledOf(store: unknown, chatId: string): { id: string; text: string; at: number; until?: SendUntil; attachments: Attachment[] }[] {
 	const list = store && typeof store === 'object' && Object.prototype.hasOwnProperty.call(store, chatId) ? (store as Record<string, unknown>)[chatId] : undefined;
 	if (!Array.isArray(list)) { return []; }
-	const out: { id: string; text: string; at: number; attachments: Attachment[] }[] = [];
+	const out: { id: string; text: string; at: number; until?: SendUntil; attachments: Attachment[] }[] = [];
 	for (const item of list.slice(0, 100)) {
 		if (!item || typeof item !== 'object') { continue; }
-		const q = item as { id?: unknown; text?: unknown; at?: unknown; attachments?: unknown };
+		const q = item as { id?: unknown; text?: unknown; at?: unknown; until?: unknown; attachments?: unknown };
 		if (typeof q.id !== 'string' || typeof q.text !== 'string' || typeof q.at !== 'number' || !Number.isSafeInteger(q.at) || q.at <= 0) { continue; }
 		const attachments: Attachment[] = [];
 		for (const raw of Array.isArray(q.attachments) ? q.attachments : []) {
@@ -10379,7 +10672,8 @@ function scheduledOf(store: unknown, chatId: string): { id: string; text: string
 			try { file = typeof a.file === 'string' ? vscode.Uri.parse(a.file, true) : undefined; } catch { file = undefined; }
 			attachments.push({ chip: a.chip as AttachmentChip, text: typeof a.text === 'string' ? a.text : undefined, file, spoken: typeof a.spoken === 'string' ? a.spoken : undefined });
 		}
-		out.push({ id: q.id, text: q.text, at: q.at, attachments });
+		const until = readSendUntil(q.until);
+		out.push({ id: q.id, text: q.text, at: q.at, ...(until ? { until } : {}), attachments });
 	}
 	return out;
 }

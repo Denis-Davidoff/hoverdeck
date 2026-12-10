@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert';
-import { formatSendTime, localInputValue, parseLocalInput, schedulePresets, untilSend } from './sendSchedule.ts';
+import { formatSendTime, limitMarginMs, limitResets, localInputValue, parseLocalInput, schedulePresets, untilLabel, untilSend, whenFree } from './sendSchedule.ts';
 
 const wed = new Date(2026, 10, 11, 10, 0); // Wednesday 11 Nov 2026, 10:00
 
@@ -44,4 +44,39 @@ test('datetime-local round trip, and impossible dates refused', () => {
 	assert.strictEqual(parseLocalInput('2026-02-31T09:00'), undefined);
 	assert.strictEqual(parseLocalInput('tomorrow'), undefined);
 	assert.strictEqual(parseLocalInput(''), undefined);
+});
+
+test('limitResets lists the limits still to reset, soonest first, with the margin', () => {
+	const now = 1_000_000;
+	const rows = limitResets([
+		{ label: 'Weekly limit', usedPercent: 40, resetsAt: now + 5_000_000 },
+		{ label: '5-hour limit', usedPercent: 97, resetsAt: now + 60_000 },
+		{ label: 'Old', usedPercent: 100, resetsAt: now - 1 },
+		{ label: 'No reset', usedPercent: 50 },
+	], now);
+	assert.deepStrictEqual(rows.map(r => r.label), ['5-hour limit', 'Weekly limit']);
+	assert.strictEqual(rows[0].at, now + 60_000 + limitMarginMs);
+	assert.deepStrictEqual(limitResets(undefined, now), []);
+});
+
+test('whenFree is now, the latest binding reset, or unknown', () => {
+	const now = 1_000_000;
+	const windows = [
+		{ label: '5-hour limit', usedPercent: 30, resetsAt: now + 1_000 },
+		{ label: 'Weekly limit', usedPercent: 15, resetsAt: now + 9_000 },
+	];
+	assert.deepStrictEqual(whenFree(windows, 60, now), { kind: 'now' });
+	assert.deepStrictEqual(whenFree(windows, 80, now), { kind: 'at', at: now + 1_000 + limitMarginMs });
+	assert.deepStrictEqual(whenFree(windows, 90, now), { kind: 'at', at: now + 9_000 + limitMarginMs });
+	assert.deepStrictEqual(whenFree([{ label: 'X', usedPercent: 100 }], 50, now), { kind: 'unknown', label: 'X' });
+	// A limit whose reset has passed is the next period's: nothing to wait for.
+	assert.deepStrictEqual(whenFree([{ label: 'X', usedPercent: 100, resetsAt: now - 5 }], 50, now), { kind: 'now' });
+});
+
+test('untilLabel reads as a sentence', () => {
+	assert.strictEqual(untilLabel({ reset: 'Weekly limit' }), 'When the weekly limit resets');
+	assert.strictEqual(untilLabel({ reset: '5-hour limit' }), 'When the 5-hour limit resets');
+	assert.strictEqual(untilLabel({ reset: 'GPT-6 weekly' }), 'When the GPT-6 weekly resets');
+	assert.strictEqual(untilLabel({ free: 90 }), 'When 90% of the limit is free');
+	assert.strictEqual(untilLabel({ free: 100 }), 'When every limit has reset');
 });

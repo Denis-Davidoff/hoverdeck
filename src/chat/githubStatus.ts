@@ -172,7 +172,7 @@ export const ghMergedFields = 'number,url,headRefName,headRefOid,headRepository,
 export function mergedPullRequest(json: string, branch: string, headSha: string, pushRepo?: string): GithubMergedPr | undefined {
 	let parsed: unknown;
 	try { parsed = JSON.parse(json); } catch { return undefined; }
-	if (!Array.isArray(parsed) || !/^[0-9a-f]{40}$/i.test(headSha)) { return undefined; }
+	if (!Array.isArray(parsed) || !isCommitId(headSha)) { return undefined; }
 	for (const raw of parsed.slice(0, githubListLimit) as Record<string, unknown>[]) {
 		const head = raw?.head as Record<string, unknown> | undefined;
 		// The API lists closed pull requests too; only a merged one counts.
@@ -328,7 +328,9 @@ const httpsUrl = (value: unknown): string => {
 	const s = text(value, 2000);
 	return /^https:\/\/github\.com\//.test(s) ? s : '';
 };
-const commitSha = (value: unknown): string | undefined => typeof value === 'string' && /^[0-9a-f]{40}$/i.test(value) ? value : undefined;
+/** A full commit id: 40 hex digits (SHA-1) or 64 (SHA-256, `--object-format=sha256`). */
+export const isCommitId = (value: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value);
+const commitSha = (value: unknown): string | undefined => typeof value === 'string' && isCommitId(value) ? value : undefined;
 const num = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined;
 
 function arrayOf(json: string): unknown[] {

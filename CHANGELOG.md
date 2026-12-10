@@ -1,5 +1,9 @@
 # Changelog
 
+**1.2.0** — Several folders in one conversation: a multi-root window gives the chat all its folders, and the folder button's Also works in adds more; the agent may edit them, and the Git window shows their repositories. A Workspaces panel in the side bar lists the chat's tabs by project, with what each one is doing. A Paste badge under the message box says what the clipboard holds and pastes it. A message can be scheduled for when a plan limit resets or enough of it is free again. Commit stages a merge conflict you fixed in the file but never staged.
+
+**Chrome plugin 1.2.0** — Several folders in one conversation: a multi-root window gives the chat all its folders, and the folder button's Also works in adds more; the agent may edit them, and the Git window shows their repositories. A Workspaces panel in the side bar lists the chat's tabs by project, with what each one is doing. A Paste badge under the message box says what the clipboard holds and pastes it. A message can be scheduled for when a plan limit resets or enough of it is free again. Commit stages a merge conflict you fixed in the file but never staged.
+
 **1.1.4** — The MCP tab has a Log beside Servers: the latest 100 MCP calls of this chat or of every open chat, each opening to its arguments and result, with Copy, Open in editor and Show in chat. The empty chat shows the installed version beside the product name.
 
 **Chrome plugin 1.1.4** — The MCP tab has a Log beside Servers: the latest 100 MCP calls of this chat or of every open chat, each opening to its arguments and result, with Copy, Open in editor and Show in chat. The empty chat shows the installed version beside the product name.

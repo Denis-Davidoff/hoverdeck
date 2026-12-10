@@ -11,7 +11,7 @@ function fixture() {
 	const classes = new Set<string>();
 	const attributes = new Map<string, string>();
 	const sendButton = { disabled: false, title: '', classList: { toggle(name: string, on: boolean) { on ? classes.add(name) : classes.delete(name); }, contains: (name: string) => classes.has(name) }, setAttribute(name: string, value: string) { attributes.set(name, value); } };
-	const state = { running: true, turnsEnded: 3 as number | undefined, activeTab: 'a' as string | undefined, attachments: [] as any[], pendingSends: [] as any[], queuePaused: undefined as { by: string } | undefined, access: { tabs: [{ id: 'browser', owner: 'this' }] } };
+	const state = { running: true, turnsEnded: 3 as number | undefined, activeTab: 'a' as string | undefined, tabs: [] as any[], attachments: [] as any[], pendingSends: [] as any[], queuePaused: undefined as { by: string } | undefined, access: { tabs: [{ id: 'browser', owner: 'this' }] } };
 	const input = { value: '' };
 	const sendOptionsButton = { disabled: false };
 	const posted: any[] = [];
@@ -159,4 +159,13 @@ test('Send later is offered whenever ⌘Enter would queue: behind a waiting mess
 	f.state.pendingSends = [];
 	f.state.queuePaused = { by: 'agent' };
 	assert.equal(later().disabled, false, 'a paused queue keeps what is queued');
+	f.state.queuePaused = undefined;
+	f.state.tabs = [{ id: 'a', busy: true }];
+	assert.equal(later().disabled, false, 'the turn ended with background agents still at work: the host queues (reported)');
+	assert.equal(later().description, 'After the agent finishes its work');
+	f.state.tabs = [{ id: 'b', busy: true }];
+	assert.equal(later().disabled, true, 'another tab being busy holds nothing here');
+	f.state.tabs = [];
+	f.state.pendingSends = [{ id: 's1', text: 'steer', kind: 'steer', attachments: [] }];
+	assert.equal(later().disabled, false, 'a message not yet taken in by the agent waits too');
 });

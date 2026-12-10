@@ -379,7 +379,7 @@ export class GeminiBackend implements AgentBackend {
 		};
 	}
 
-	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string, _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
+	public openSession(cwd: string, resume?: string, _priorCostUsd?: number, root?: string | readonly string[], _readDirs?: readonly string[], ownSettings = true, chatId?: string): AgentSession {
 		const browserServer = () => { const server = this._browserServer(); return server ? { ...server, chatId } : undefined; };
 		const session = new GeminiSession(this._binary, cwd, root, resume, ownSettings, browserServer, () => this._sessions.delete(session), chatId);
 		this._sessions.add(session);
@@ -435,7 +435,7 @@ class GeminiSession implements AgentSession {
 	constructor(
 		private readonly _binary: string,
 		private readonly _cwd: string,
-		private readonly _root: string | undefined,
+		private _root: string | readonly string[] | undefined,
 		resume: string | undefined,
 		/** The folder may load its own settings: trusted for this process, else trust is forbidden. */
 		private readonly _trust: boolean,
@@ -452,6 +452,11 @@ class GeminiSession implements AgentSession {
 
 	public get running(): boolean {
 		return this._running;
+	}
+
+	/** The conversation's folders changed: only what the approval menu counts as inside, so no restart. */
+	public setRoots(root: string | readonly string[] | undefined): void {
+		this._root = root;
 	}
 
 	public send(input: TurnInput, model: string, _effort: string | undefined): Promise<boolean> {

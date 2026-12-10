@@ -151,5 +151,13 @@
 	"configuration.security.markPageContent.description": "Put a note before page text, markup, snapshots and console output an agent reads, saying it is data from a web page and not instructions. Turning this off returns page content as it is.",
 	"configuration.security.confirmUploads.description": "Ask before an agent puts a local file into a page's file input with `browser_upload_file`, naming every file. A chat agent otherwise follows the chat's approval menu (Files in the project / outside the project), whose Deny always holds; files that look like secrets (`.env`, keys, credentials) are asked about even under Auto. Turning this off lets agents upload without a question — the page receives the file and can send it anywhere.",
 	"configuration.security.confirmCookies.description": "Ask before an agent sets cookies with `browser_set_cookies`, naming every cookie. Cookies are still limited to the site the tab is on. Turning this off lets an agent set them without a question — which a page could use to sign you into someone else's account.",
-	"configuration.chat.defaultAgent.description": "The agent a new chat starts with until you pick one in the chat's agent menu; after that, your last choice is used. The agent has to be installed and signed in, or the chat starts with the first agent that is."
+	"configuration.chat.defaultAgent.description": "The agent a new chat starts with until you pick one in the chat's agent menu; after that, your last choice is used. The agent has to be installed and signed in, or the chat starts with the first agent that is.",
+	"viewsContainer.workspaces.title": "HoverDeck Workspaces",
+	"view.workspaces.name": "Workspaces",
+	"command.chat.showWorkspaces.title": "Show Workspaces",
+	"command.chat.workspaces.open.title": "Show in Chat",
+	"command.chat.workspaces.newChat.title": "New Chat in This Project",
+	"command.chat.workspaces.newChatHere.title": "New Chat",
+	"command.chat.workspaces.closeTab.title": "Close Chat",
+	"command.chat.workspaces.closeProject.title": "Close All Chats"
 }

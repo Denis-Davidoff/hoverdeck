@@ -17,11 +17,11 @@ function method(file: string, name: string, context: Record<string, unknown> = {
 const viewFile = 'src/chat/chatView.ts';
 
 test('a busy agent in another surface blocks same-worktree Git mutations', async () => {
-	const idle = { _tabs: [{ busy: false, chat: { id: 'idle' }, cwd: '/repo' }], _repoBusy: new Map() };
-	const busy = { _tabs: [{ busy: true, chat: { id: 'working' }, cwd: '/repo/subdir' }], _repoBusy: new Map() };
+	const idle = { _tabs: [{ busy: false, chat: { id: 'idle' }, cwd: '/repo', extraFolders: [] }], _repoBusy: new Map() };
+	const busy = { _tabs: [{ busy: true, chat: { id: 'working' }, cwd: '/repo/subdir', extraFolders: ['/other'] }], _repoBusy: new Map() };
 	const host = { _services: { views: new Set([idle, busy]) }, _runs: { runningIn: () => 0 } };
 	const folders = method(viewFile, '_busyGitFolders').call(host);
-	assert.deepEqual(Array.from(folders), ['/repo/subdir']);
+	assert.deepEqual(Array.from(folders), ['/repo/subdir', '/other']);
 	const git = new GitAccess(async () => 'git:/repo/.git');
 	await assert.rejects(git.mutate('/repo', () => folders), /Wait for agents/);
 	busy._tabs[0].busy = false;
