@@ -659,8 +659,22 @@ export interface GitRepoSummary {
 	readonly error?: boolean;
 }
 
+/** "Commit in all repositories": one commit per repository of the conversation that has changes. */
+export interface GitCommitReposState {
+	readonly id: string;
+	readonly phase: 'running' | 'done' | 'error';
+	/** Repositories with changes when the run started. */
+	readonly total: number;
+	/** Repositories committed so far. */
+	readonly done: number;
+	/** The repository being committed, by its name in the Git window. */
+	readonly current?: string;
+	readonly message?: string;
+}
+
 export interface WorkdirState {
 	readonly commit?: GitCommitState;
+	readonly commitRepos?: GitCommitReposState;
 	/**
 	 * The repositories in the working folder, when there is more than one or the
 	 * folder is not a repository itself; absent otherwise, and the footer shows no picker.
@@ -1558,6 +1572,8 @@ export type ViewToHost =
 	| { readonly type: 'extraFolder'; readonly action: 'add' | 'choose' | 'remove'; readonly path?: string }
 	/** The folder button opened: list the tab in front's working folder. */
 	| { readonly type: 'gitCommit'; readonly folder: string; readonly tabId: string; readonly scope?: 'staged' | 'all'; /** Push afterwards, publishing a branch with no upstream. */ readonly push?: boolean; /** The user's own message: no agent is asked. */ readonly message?: string }
+	/** Every change in every repository of the conversation that has some, one commit each; `message` for all of them, else the agent writes one per repository. */
+	| { readonly type: 'gitCommitRepos'; readonly tabId: string; readonly message?: string }
 	| { readonly type: 'gitIndexAction'; readonly folder: string; readonly tabId: string; readonly action: 'stage' | 'unstage'; readonly path?: string }
 	| { readonly type: 'openGitDiff'; readonly folder: string; readonly tabId: string; readonly path: string; readonly staged: boolean }
 	| { readonly type: 'fixGitCommit' | 'dismissGitCommit'; readonly folder: string; readonly id: string; readonly tabId: string }

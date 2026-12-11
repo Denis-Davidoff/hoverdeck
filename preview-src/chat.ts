@@ -4234,14 +4234,16 @@ function renderGitChanges(): void {
 	const commitAgentId = featureAgent(commitChoice, state?.selection.agent, id => !!state?.agents.some(a => a.id === id && a.available && a.models.length > 0));
 	const commitAgent = state?.agents.find(a => a.id === commitAgentId && a.available);
 	const modelAvailable = !!commitAgent?.models.length;
-	const busyReason = committing ? commit?.message ?? 'Committing…' : gitIndexPending ? 'Updating Git changes…' : branchBusy ? 'Switching branch…' : '';
+	// "Commit in all repositories" holds this repository's own buttons too: it may be committing here next.
+	const reposRunning = state?.workdir.commitRepos?.phase === 'running';
+	const busyReason = committing ? commit?.message ?? 'Committing…' : reposRunning ? 'Committing in all repositories…' : gitIndexPending ? 'Updating Git changes…' : branchBusy ? 'Switching branch…' : '';
 	const messageEmpty = !gitMessage.value.trim();
 	// A message written by hand needs no agent, only some text.
 	const commitReason = busyReason || (gitManual ? (messageEmpty ? 'Write a commit message first' : '') : !modelAvailable ? 'Choose an available agent for commit messages in Chat Settings.' : '');
 	gitMessageBox.hidden = !gitManual || !gitFiles || !(staged || unstaged);
 	gitMessage.disabled = !!busyReason;
 	const flowShape = gitFlow ? [gitFlow.phase, gitFlow.folder, gitFlow.phase === 'committing' ? commit?.message ?? '' : '', branchBusy, branchState?.upstream ?? null, branchState?.remotes?.length ?? 0, branchState?.pullRequest ?? '', branchState?.gh ?? false] : null;
-	const shape = JSON.stringify([gitFiles, gitError, busyReason, commitReason, commitAgentId, commitChoice.effort, gitManual, gitFolder ?? '', state?.workdir.repos ?? null, gitRepoSummaries, branchState?.current ?? '', flowShape]);
+	const shape = JSON.stringify([gitFiles, gitError, busyReason, commitReason, commitAgentId, commitChoice.effort, gitManual, gitFolder ?? '', state?.workdir.repos ?? null, gitRepoSummaries, branchState?.current ?? '', flowShape, state?.workdir.commitRepos ?? null, messageEmpty]);
 	if (shape === gitPopupShape) { return; }
 	renderCommitRepos();
 	gitPopupShape = shape;
@@ -4294,8 +4296,44 @@ function renderGitChanges(): void {
 		toggle.addEventListener('click', () => setGitManual(!gitManual));
 		return toggle;
 	};
+	/**
+	 * "Commit in all repositories": with several repositories in the conversation,
+	 * every change of each one that has some, one commit each (the host's
+	 * `_commitRepos`). Shown whatever this repository holds, since another may have
+	 * changes; its progress and result replace the button while they last.
+	 */
+	const reposRow = (): void => {
+		const repos = state?.workdir.repos;
+		const run = state?.workdir.commitRepos;
+		if (!repos || repos.length < 2 || !state) { return; }
+		if (run?.phase === 'running') {
+			const counted = run.total ? ` (${run.done + 1} of ${run.total})` : '';
+			gitPopupActions.append(el('div', { class: 'git-changes-hint info git-repos-progress' }, codiconSpinner(), el('span', {}, `${run.message ?? 'Committing…'}${counted}`)));
+			return;
+		}
+		if (run) {
+			gitPopupActions.append(el('div', { class: `git-changes-hint ${run.phase === 'error' ? 'warning' : 'info'}` }, icon(run.phase === 'error' ? 'warning' : 'check'), el('span', {}, run.message ?? '')));
+		}
+		const withChanges = gitRepoSummaries.filter(r => r.changes > 0 && repos.some(x => x.path === r.path)).length;
+		if (!withChanges && gitRepoSummaries.length) { return; }
+		const reason = busyReason || (gitManual ? (messageEmpty ? 'Write a commit message first' : '') : !modelAvailable ? 'Choose an available agent for commit messages in Chat Settings.' : '');
+		const label = withChanges ? `Commit in ${withChanges} repositories` : 'Commit in all repositories';
+		const all = button([icon('repo'), label], { class: 'git-changes-commit wide git-commit-repos', title: reason || (gitManual
+			? 'Commit every change of each repository that has some, all with your message'
+			: `Commit every change of each repository that has some, one commit each, with messages from ${commitAgent?.name ?? 'the configured agent'}`) });
+		all.disabled = !!reason;
+		all.addEventListener('click', () => {
+			if (!state || all.disabled) { return; }
+			const message = gitManual ? gitMessage.value : undefined;
+			if (message !== undefined && !message.trim()) { gitMessage.focus(); return; }
+			post({ type: 'gitCommitRepos', tabId: state.activeTab, ...(message !== undefined ? { message } : {}) });
+		});
+		gateButton(all, 'gitCommitRepos');
+		gitPopupActions.append(el('div', { class: 'git-changes-row' }, all));
+	};
 	if (!staged && !unstaged) {
 		gitPopupActions.append(el('div', { class: 'git-changes-clean' }, icon('check'), el('span', {}, 'Working tree clean — nothing to commit')));
+		reposRow();
 		return;
 	}
 	if (!staged) {
@@ -4303,7 +4341,8 @@ function renderGitChanges(): void {
 		stage.disabled = !!busyReason;
 		stage.addEventListener('click', () => changeGitFiles('stage'));
 		gitPopupActions.append(el('div', { class: 'git-changes-row' }, stage));
-		hint(busyReason || 'Nothing staged yet. Stage files above, or all of them here.', busyReason ? 'warning' : 'info');
+		if (!reposRunning) { hint(busyReason || 'Nothing staged yet. Stage files above, or all of them here.', busyReason ? 'warning' : 'info'); }
+		reposRow();
 		return;
 	}
 	// One row per commit choice — Commit staged, Commit all — each with a small
@@ -4323,9 +4362,10 @@ function renderGitChanges(): void {
 	};
 	row('staged', 'Commit staged', staged);
 	if (unstaged) { row('all', 'Commit all', total); }
+	reposRow();
 	if (busyReason) {
 		// The flow's card already shows a commit's progress.
-		if (gitFlow?.phase !== 'committing') { hint(busyReason, 'warning'); }
+		if (gitFlow?.phase !== 'committing' && !reposRunning) { hint(busyReason, 'warning'); }
 	} else if (gitManual) {
 		hint(messageEmpty ? 'Write the message above' : 'Your message', 'info', 'edit').append(messageToggle());
 	} else if (commitReason) {

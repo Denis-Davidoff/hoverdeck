@@ -242,6 +242,8 @@
 		"onCommand:hoverdeck.chat.workspaces.closeTab",
 		"onCommand:hoverdeck.chat.workspaces.closeProject",
 		"onCommand:hoverdeck.chat.workspaces.closeTerminal",
+		"onCommand:hoverdeck.chat.workspaces.collapseAll",
+		"onCommand:hoverdeck.chat.workspaces.expandAll",
 		"onView:hoverdeck.chatWorkspaces"
 	],
 	"capabilities": {
@@ -796,6 +798,18 @@
 				"title": "%command.chat.workspaces.closeTerminal.title%",
 				"category": "%category%",
 				"icon": "$(close)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.collapseAll",
+				"title": "%command.chat.workspaces.collapseAll.title%",
+				"category": "%category%",
+				"icon": "$(collapse-all)"
+			},
+			{
+				"command": "hoverdeck.chat.workspaces.expandAll",
+				"title": "%command.chat.workspaces.expandAll.title%",
+				"category": "%category%",
+				"icon": "$(expand-all)"
 			}
 		],
 		"icons": {
@@ -1920,6 +1934,14 @@
 				{
 					"command": "hoverdeck.chat.workspaces.closeTerminal",
 					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.collapseAll",
+					"when": "false"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.expandAll",
+					"when": "false"
 				}
 			],
 			"hoverdeck.chatMenu": [
@@ -2029,6 +2051,16 @@
 					"command": "hoverdeck.chat.workspaces.newChatHere",
 					"when": "view == hoverdeck.chatWorkspaces",
 					"group": "navigation@1"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.collapseAll",
+					"when": "view == hoverdeck.chatWorkspaces && !hoverdeck.workspacesCollapsed",
+					"group": "navigation@2"
+				},
+				{
+					"command": "hoverdeck.chat.workspaces.expandAll",
+					"when": "view == hoverdeck.chatWorkspaces && hoverdeck.workspacesCollapsed",
+					"group": "navigation@2"
 				}
 			],
 			"hoverdeck.recordingMenu": [

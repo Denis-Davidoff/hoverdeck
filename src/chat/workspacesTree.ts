@@ -90,7 +90,28 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 	private readonly _tabs = new Map<string, Node & { kind: 'tab' }>();
 	private readonly _terminalNodes = new Map<string, Node & { kind: 'terminal' }>();
 
+	/**
+	 * The title bar's Collapse All / Expand All toggle. VS Code keeps a tree item's expansion by its id,
+	 * so a toggle gives every id a new generation, and the items then open in the state asked for.
+	 */
+	private _collapsed = false;
+	private _generation = 0;
+
 	public constructor(private readonly _chat: ChatViewProvider) { }
+
+	public get collapsed(): boolean { return this._collapsed; }
+
+	public setCollapsed(collapsed: boolean): void {
+		this._collapsed = collapsed;
+		this._generation++;
+		this.refresh();
+	}
+
+	private _id(id: string): string { return this._generation ? `${id}#${this._generation}` : id; }
+
+	private _open(): vscode.TreeItemCollapsibleState {
+		return this._collapsed ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.Expanded;
+	}
 
 	public refresh(): void {
 		this._onDidChange.fire(undefined);
@@ -179,7 +200,7 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		const tabs = this._chat.workspaceTabs.tabs;
 		if (node.kind === 'root') {
 			const item = new vscode.TreeItem(vscode.l10n.t("All workspaces"), vscode.TreeItemCollapsibleState.None);
-			item.id = 'root';
+			item.id = this._id('root');
 			item.iconPath = new vscode.ThemeIcon(filter === undefined ? 'layers-active' : 'layers');
 			item.description = [filter === undefined ? vscode.l10n.t("All") : '', tabs.length === 1 ? vscode.l10n.t("1 chat") : vscode.l10n.t("{0} chats", tabs.length)]
 				.filter(Boolean).join(' · ');
@@ -190,8 +211,8 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		}
 		if (node.kind === 'project') {
 			const own = tabs.filter(t => projectOf(t).id === node.id);
-			const item = new vscode.TreeItem(node.name, vscode.TreeItemCollapsibleState.Expanded);
-			item.id = `project:${node.id}`;
+			const item = new vscode.TreeItem(node.name, this._open());
+			item.id = this._id(`project:${node.id}`);
 			const on = filter === node.id;
 			const busy = own.some(t => t.status === 'working');
 			const waits = own.some(t => t.status === 'waiting');
@@ -209,8 +230,8 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		}
 		if (node.kind === 'terminals') {
 			const count = this._terminalsOf(undefined).length;
-			const item = new vscode.TreeItem(vscode.l10n.t("Terminals"), vscode.TreeItemCollapsibleState.Expanded);
-			item.id = 'terminals';
+			const item = new vscode.TreeItem(vscode.l10n.t("Terminals"), this._open());
+			item.id = this._id('terminals');
 			item.iconPath = new vscode.ThemeIcon('terminal');
 			item.description = String(count);
 			item.tooltip = vscode.l10n.t("Terminal tabs of the chat not pinned to a conversation");
@@ -220,7 +241,7 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		if (node.kind === 'terminal') {
 			const t = node.terminal;
 			const item = new vscode.TreeItem(t.name, vscode.TreeItemCollapsibleState.None);
-			item.id = `terminal:${t.id}`;
+			item.id = this._id(`terminal:${t.id}`);
 			item.iconPath = terminalIcon(t);
 			const parts = terminalParts(t);
 			item.description = (t.id === this._chat.workspaceTabs.terminalFront ? '● ' : '') + parts.join(' · ');
@@ -231,8 +252,8 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 		}
 		const t = node.tab;
 		const hasTerminals = this._terminalsOf(t.id).length > 0;
-		const item = new vscode.TreeItem(t.title, hasTerminals ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
-		item.id = `tab:${t.id}`;
+		const item = new vscode.TreeItem(t.title, hasTerminals ? this._open() : vscode.TreeItemCollapsibleState.None);
+		item.id = this._id(`tab:${t.id}`);
 		// The decoration colours a pinned chat's title; the URI is only its key.
 		item.resourceUri = tabUri(t.id);
 		item.iconPath = statusIcon(t);
@@ -251,7 +272,9 @@ class WorkspacesTree implements vscode.TreeDataProvider<Node> {
 /** Registers the panel and its commands; `revealChat` shows the side bar chat. */
 export function registerWorkspacesTree(chat: ChatViewProvider, revealChat: () => Thenable<unknown>): vscode.Disposable {
 	const tree = new WorkspacesTree(chat);
-	const view = vscode.window.createTreeView(workspacesViewId, { treeDataProvider: tree, showCollapseAll: true });
+	const view = vscode.window.createTreeView(workspacesViewId, { treeDataProvider: tree });
+	const publishCollapsed = () => vscode.commands.executeCommand('setContext', 'hoverdeck.workspacesCollapsed', tree.collapsed);
+	void publishCollapsed();
 	let lastActive: string | undefined;
 	// A pinned chat's title in the chart yellow the strip pins with.
 	const decorationsChanged = new vscode.EventEmitter<vscode.Uri[] | undefined>();
@@ -323,6 +346,8 @@ export function registerWorkspacesTree(chat: ChatViewProvider, revealChat: () =>
 			await revealChat();
 			chat.askCloseTab(node.tab.id);
 		}),
+		vscode.commands.registerCommand('hoverdeck.chat.workspaces.collapseAll', () => { tree.setCollapsed(true); void publishCollapsed(); }),
+		vscode.commands.registerCommand('hoverdeck.chat.workspaces.expandAll', () => { tree.setCollapsed(false); void publishCollapsed(); }),
 		vscode.commands.registerCommand('hoverdeck.chat.workspaces.closeTerminal', async (arg: unknown) => {
 			const node = nodeOf(arg);
 			if (node?.kind !== 'terminal') { return; }

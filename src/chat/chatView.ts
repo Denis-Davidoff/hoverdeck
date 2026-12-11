@@ -115,7 +115,7 @@ import type { AnnotationChange } from '../browser/pageAnnotations';
 import { chromeAnnotationSessions } from '../browser/chromeAnnotationSessions';
 import type { PageAnnotation } from '../browser/annotationData';
 import type {
-	AgentId, AllAgentsChat, AgentUsage, ApprovalMode, AttachmentChip, AttachmentKind, ChatSummary, GitCommitState, GitRepoSummary,
+	AgentId, AllAgentsChat, AgentUsage, ApprovalMode, AttachmentChip, AttachmentKind, ChatSummary, GitCommitReposState, GitCommitState, GitRepoSummary,
 	ChatAccess, ChatNews, ChatTabSignal, ChatTabSummary, ChatViewState, HostToView, RepoMode, Selection, ToolbarRun, ToolbarSkill, UsageAlert, UsageWindow, ViewToHost, VoiceEvent, WorkdirFolder, WorkdirState,
 	ChatViewMode, ToolEntry, TerminalSupport, TerminalTabSummary, ChatSound, ChatSoundSettings,
 	PastedAttachment, QueueAction, SendUntil,
@@ -2003,6 +2003,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'gitCommit':
 				await this._commitWorkdir(message.folder, message.tabId, message.scope, message.push === true, message.message);
+				return;
+			case 'gitCommitRepos':
+				await this._commitRepos(message.tabId, message.message);
 				return;
 			case 'fixGitCommit':
 			case 'dismissGitCommit':
@@ -7791,15 +7794,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 
 	private readonly _gitCommits = new Map<string, GitCommitJob>();
 
-	private async _commitWorkdir(folder: string, tabId: string, scope: 'staged' | 'all' = 'staged', push = false, written?: string): Promise<void> {
+	/**
+	 * One commit in `folder`. From the Commit window `folder` is the repository the
+	 * window shows (`_gitDir`); from "Commit in all repositories" (`anyRepo`) it is
+	 * any repository of the conversation, the tab need not be in front, and the one
+	 * notification is the run's own (`quiet`). Answers whether a commit was made.
+	 */
+	private async _commitWorkdir(folder: string, tabId: string, scope: 'staged' | 'all' = 'staged', push = false, written?: string, options: { anyRepo?: boolean; quiet?: boolean } = {}): Promise<boolean> {
 		const tab = this._tabs.find(t => t.id === tabId);
-		if (typeof folder !== 'string' || !tab || tab !== (this._chromeCommand?.getStore()?.tab ?? this._active) || this._gitDir(tab) !== folder || !['staged', 'all'].includes(scope)) { return; }
+		const ours = (): boolean => !!tab && (options.anyRepo ? this._isTabRepo(tab, folder) : this._gitDir(tab) === folder);
+		if (typeof folder !== 'string' || !tab || (!options.anyRepo && tab !== (this._chromeCommand?.getStore()?.tab ?? this._active)) || !ours() || !['staged', 'all'].includes(scope)) { return false; }
 		// A message the user wrote in the Commit window: no agent is asked, and a
 		// message that cannot be committed is refused before anything is staged.
 		const manual = written === undefined ? undefined : manualCommitMessage(written);
-		if (written !== undefined && manual === undefined) { return; }
+		if (written !== undefined && manual === undefined) { return false; }
 		const previous = this._gitCommits.get(folder)?.state.phase;
-		if (previous === 'generating' || previous === 'committing') { return; }
+		if (previous === 'generating' || previous === 'committing') { return false; }
 		const job: GitCommitJob = {
 			state: { id: generateUuid(), phase: 'generating', message: 'Preparing changes…' },
 			controller: new AbortController(), tab, chatId: tab.chat.id,
@@ -7810,7 +7820,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		let committed = false;
 		const guard = () => {
 			job.controller.signal.throwIfAborted();
-			if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== job.chatId || this._gitDir(tab) !== folder) {
+			if (this._disposed || !this._tabs.includes(tab) || tab.chat.id !== job.chatId || !ours()) {
 				throw new Error('The conversation or working folder changed. Commit was cancelled.');
 			}
 			if (this._blocked()) { throw new Error('Commit is unavailable in this window.'); }
@@ -7860,7 +7870,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			);
 			if (this._gitCommits.get(folder) === job) { this._gitCommits.delete(folder); }
 			committed = true;
-			if (!this._disposed) { timedInformation(`Committed ${result.hash}: ${result.message.split('\n')[0]}`); }
+			if (!this._disposed && !options.quiet) { timedInformation(`Committed ${result.hash}: ${result.message.split('\n')[0]}`); }
 		} catch (error) {
 			const detail = (error instanceof Error ? error.message : String(error)).slice(0, 6000);
 			job.state = { id: job.state.id, phase: 'error', message: `Commit failed: ${detail}` };
@@ -7869,13 +7879,89 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			release?.();
 			if (!this._disposed) {
 				this._post();
-				if (folder === this._gitDir()) { await this._refreshWorkdirGit(); }
+				if (folder === this._gitDir() || options.anyRepo) { await this._refreshWorkdirGit(); }
 			}
 		}
 		// Commit & Push: the Branches window's own push, after the lock is
 		// released — publish when the branch has no upstream yet. Its questions
 		// and errors come back as `gitRemoteResult`, which opens that window.
 		if (push && committed && !this._disposed && folder === this._gitDir()) { await this._pushAfterCommit(folder); }
+		return committed;
+	}
+
+	/** `folder` is one of the repositories of the tab's conversation (`_tabRepos`). */
+	private _isTabRepo(tab: ChatTab, folder: string): boolean {
+		const root = this._workdir(tab);
+		return !!root && !!this._tabRepos(tab, root)?.some(r => r.path === folder);
+	}
+
+	private readonly _gitCommitRepos = new Map<ChatTab, GitCommitReposState>();
+
+	/**
+	 * "Commit in all repositories" (asked for, after VS Code 1.150's multi-root
+	 * sessions): every change of every repository of the conversation that has
+	 * some, one commit each, one repository at a time. Each goes through
+	 * `_commitWorkdir` — its lock, its checks, its hooks rule — and the agent writes
+	 * a message per repository from that repository's own diff; a message the user
+	 * wrote is used for all of them. A repository that fails is reported in the
+	 * chat as a single commit's failure is, and the run goes on with the rest.
+	 * Nothing is pushed. At most 12 repositories, as the summaries read.
+	 */
+	private async _commitRepos(tabId: unknown, written: unknown): Promise<void> {
+		const tab = this._tabs.find(t => t.id === tabId);
+		const root = tab && this._workdir(tab);
+		if (!tab || !root || tab !== this._active || this._blocked() || (written !== undefined && typeof written !== 'string')) { return; }
+		if (written !== undefined && manualCommitMessage(written) === undefined) { return; }
+		if (this._gitCommitRepos.get(tab)?.phase === 'running') { return; }
+		const repos = (this._tabRepos(tab, root) ?? []).slice(0, 12);
+		if (repos.length < 2) { return; }
+		const id = generateUuid();
+		const set = (value: Omit<GitCommitReposState, 'id'>) => {
+			this._gitCommitRepos.set(tab, { id, ...value });
+			this._post();
+		};
+		set({ phase: 'running', total: 0, done: 0, message: 'Looking for changes…' });
+		const label = (repo: NestedRepo) => repo.name || path.basename(root) || root;
+		let changed: NestedRepo[] = [];
+		try {
+			const git = await gitBinary();
+			if (!git) { throw new Error('Git is unavailable.'); }
+			const statuses = await Promise.all(repos.map(repo => this._runWorkdirGit(git, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=normal'], repo.path, 5_000).then(s => s, () => '')));
+			changed = repos.filter((_, i) => statuses[i].length > 0);
+		} catch (error) {
+			set({ phase: 'error', total: 0, done: 0, message: error instanceof Error ? error.message : String(error) });
+			this._clearCommitRepos(tab, id);
+			return;
+		}
+		if (!changed.length) {
+			set({ phase: 'done', total: 0, done: 0, message: 'No repository has changes to commit.' });
+			this._clearCommitRepos(tab, id);
+			return;
+		}
+		const failed: string[] = [];
+		let done = 0;
+		for (const repo of changed) {
+			if (this._disposed || this._blocked() || !this._tabs.includes(tab) || this._workdir(tab) !== root) { failed.push(...changed.slice(done + failed.length).map(label)); break; }
+			set({ phase: 'running', total: changed.length, done, current: label(repo), message: `Committing in ${label(repo)}…` });
+			const ok = await this._commitWorkdir(repo.path, tab.id, 'all', false, written, { anyRepo: true, quiet: true });
+			if (ok) { done++; } else { failed.push(label(repo)); }
+		}
+		const summary = failed.length
+			? `Committed in ${done} of ${changed.length} repositories. Not committed: ${failed.join(', ')}.`
+			: `Committed in ${done} ${done === 1 ? 'repository' : 'repositories'}.`;
+		set({ phase: failed.length ? 'error' : 'done', total: changed.length, done, message: summary });
+		if (!this._disposed && done) { timedInformation(summary); }
+		this._clearCommitRepos(tab, id);
+		if (!this._disposed) { await this._refreshWorkdirGit(); }
+	}
+
+	/** The run's result stays on screen a while, then goes. */
+	private _clearCommitRepos(tab: ChatTab, id: string): void {
+		setTimeout(() => {
+			if (this._gitCommitRepos.get(tab)?.id !== id || this._gitCommitRepos.get(tab)?.phase === 'running') { return; }
+			this._gitCommitRepos.delete(tab);
+			if (!this._disposed) { this._post(); }
+		}, 10_000).unref?.();
 	}
 
 	private async _pushAfterCommit(folder: string): Promise<void> {
@@ -8244,6 +8330,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const copy = tab.chat.copy;
 		return {
 			commit: current === undefined ? undefined : this._gitCommits.get(this._gitDir(tab) ?? current)?.state,
+			commitRepos: this._gitCommitRepos.get(tab),
 			current: current === undefined ? undefined : copy ? { path: current, name: `${copy.repo} · copy` } : shown(current),
 			picked: tab.chat.folder !== undefined,
 			noProject: tab.chat.folder !== undefined && isHome(tab.chat.folder),

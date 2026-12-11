@@ -38,7 +38,7 @@ function production(name: string, context: Record<string, unknown>): (...args: a
 	assert.ok(body, name);
 	return runInNewContext(transpileModule(`${body}\n${name};`, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText, context);
 }
-function panel(staged: string[], unstaged: string[], available = true, manual?: string) {
+function panel(staged: string[], unstaged: string[], available = true, manual?: string, extra: Record<string, unknown> = {}) {
 	const actions: { kind: string; path?: string; staged?: boolean }[] = [];
 	const files: WorkdirGitStatus = { staged: staged.map(path => ({ path, status: 'M' })), unstaged: unstaged.map(path => ({ path, status: 'M' })), changed: new Set([...staged, ...unstaged]).size, deleted: 0 };
 	const list = new Node(), footer = new Node();
@@ -59,6 +59,8 @@ function panel(staged: string[], unstaged: string[], available = true, manual?: 
 		setGitManual: (on: boolean) => actions.push({ kind: on ? 'manual' : 'agent' }),
 		gitRepoSummaries: [], branchState: undefined,
 		gitFlow: undefined as unknown, codiconSpinner: () => new Node(), branchSearch: new Node(),
+		gateButton: () => ({}),
+		...extra,
 	};
 	(context as Record<string, unknown>).renderGitFlow = production('renderGitFlow', context);
 	(context as Record<string, unknown>).renderCommitRepos = production('renderCommitRepos', Object.assign(context, { gitRepoHead: new Node(), gitOtherRepos: new Node(), repoSummary: () => undefined, repoLine: () => '' }));
@@ -217,4 +219,46 @@ test('after the push, Create PR is the one next step', () => {
 	assert.match(card.textContent, /Pushed to origin\/feat/);
 	assert.deepEqual(buttons.map(b => b.textContent), ['Create PR']);
 	assert.equal(buttons[0].className, 'git-changes-commit primary');
+});
+
+/** Three repositories, two with changes: the run's button commits in both. */
+const several = (commitRepos?: unknown) => ({
+	state: { activeTab: 'chat', workdir: { repos: ['/w/api', '/w/web', '/w/docs'].map(path => ({ path, name: path.slice(3), kind: 'nested' })), ...(commitRepos ? { commitRepos } : {}) }, selection: { agent: 'codex', model: 'selected' }, agents: [{ id: 'codex', available: true, models: [{ id: 'selected' }] }], running: false },
+	gitRepoSummaries: [{ path: '/w/api', ahead: 0, behind: 0, changes: 2 }, { path: '/w/web', ahead: 0, behind: 0, changes: 0 }, { path: '/w/docs', ahead: 0, behind: 0, changes: 1 }],
+	gitFolder: '/w/api', repoLabel: () => 'repo',
+});
+
+test('with several repositories, Commit in N repositories posts one request for the tab', () => {
+	const posted: unknown[] = [];
+	const { footer, context } = panel(['a.txt'], [], true, undefined, several());
+	(context as Record<string, unknown>).post = (message: unknown) => posted.push(JSON.parse(JSON.stringify(message)));
+	const all = footerButtons(footer).find(b => b.className.includes('git-commit-repos'));
+	assert.ok(all);
+	assert.equal(all.textContent, 'Commit in 2 repositories');
+	all.click();
+	assert.deepEqual(posted, [{ type: 'gitCommitRepos', tabId: 'chat' }]);
+});
+
+test('the run is offered from a clean repository too, and a written message goes along', () => {
+	const posted: unknown[] = [];
+	const { footer, context } = panel([], [], true, 'chore: bump', several());
+	(context as Record<string, unknown>).post = (message: unknown) => posted.push(JSON.parse(JSON.stringify(message)));
+	const all = footerButtons(footer).find(b => b.className.includes('git-commit-repos'))!;
+	all.click();
+	assert.deepEqual(posted, [{ type: 'gitCommitRepos', tabId: 'chat', message: 'chore: bump' }]);
+});
+
+test('while the run goes, its progress replaces every commit button', () => {
+	const { footer } = panel(['a.txt'], [], true, undefined, several({ id: 'r', phase: 'running', total: 2, done: 1, current: 'docs', message: 'Committing in docs…' }));
+	assert.match(footer.textContent, /Committing in docs… \(2 of 2\)/);
+	assert.ok(footerButtons(footer).every(b => b.disabled || !b.className.includes('git-changes-commit')));
+	assert.ok(!footerButtons(footer).some(b => b.className.includes('git-commit-repos')));
+});
+
+test('one repository, or none with changes elsewhere, shows no such button', () => {
+	const one = panel(['a.txt'], []);
+	assert.ok(!footerButtons(one.footer).some(b => b.className.includes('git-commit-repos')));
+	const clean = { ...several(), gitRepoSummaries: [{ path: '/w/api', ahead: 0, behind: 0, changes: 0 }] };
+	const none = panel([], [], true, undefined, clean);
+	assert.ok(!footerButtons(none.footer).some(b => b.className.includes('git-commit-repos')));
 });

@@ -6930,7 +6930,8 @@ Asked for: a working folder whose subfolders hold their own repositories (clones
 - **Held back covers what is inside** (`_untrusted`: the folder or any held-back folder containing it). Every footer Git path takes `_gitDir`, so a repository nested in a fetched clone — or one an agent wrote there — otherwise ran its `pre-commit`/`pre-push` hooks and fetched with no trust asked.
 - **A push question names its repository** (`pushKey` takes the folder, and the view clears `remoteConfirm`, `publishRemoteChoice` and `pushAfterCommit` on any repository change): a yes given about `main` in one repository otherwise pushed `main` of the next tab picked.
 - **The repository list is looked for again only while the view is seen** (or a remote surface watches), and a pass that missed a repository whose `.git` is still there keeps it: the walk stops at its limits, and a slow pass would quietly move the footer off the pick.
-- **Not built yet**: the Branches window's "All repositories" mode (one table, switch or create a branch in several at once), "Commit in all", the pick kept with the conversation, and the Files tab's branch badge on a repository folder. Designed in the chat's mock-up; not run inside VS Code yet.
+- **Commit in all repositories** (asked for, after VS Code 1.150's multi-root sessions): with two or more repositories in the conversation, the Commit pane's footer has **Commit in N repositories** — every change of each repository that has some (`git add --all`, scope `all`), one commit each, one repository at a time, nothing pushed. `gitCommitRepos` → `_commitRepos` in `chatView.ts`: it reads each repository's `status` (at most 12, the summaries' bound), then runs `_commitWorkdir` per repository with `anyRepo` (the folder need only be one of the tab's repositories, `_isTabRepo`, not the one the window shows, and the tab need not be in front) and `quiet` (no per-commit toast; one summary at the end). So every repository gets the single commit's lock, checks, held-back hooks rule and error entry in the chat, and the agent writes a message per repository from its own diff; a message written by hand goes to all of them. A repository that fails is named and the rest still commit. Progress is `WorkdirState.commitRepos` (`GitCommitReposState`: running, done of total, the repository in hand), which also holds this repository's own buttons (`busyReason`); the result stays 10 s (`_clearCommitRepos`). Shown from a clean repository too, since another may have changes, and hidden once the summaries say none has. Editor-only (`gitCommitRepos: editor()` in `commands.ts`). Tested with real repositories (`commitRepos.test.ts`, the method lifted) and in `gitChanges.test.ts`. **Not run inside VS Code yet.**
+- **Not built yet**: the Branches window's "All repositories" mode (one table, switch or create a branch in several at once), the pick kept with the conversation, and the Files tab's branch badge on a repository folder. Designed in the chat's mock-up; not run inside VS Code yet.
 
 #### More than one folder in a conversation
 
@@ -7006,7 +7007,7 @@ the read-only GitHub references. `StoredChat.extraFolders`; `ChatTab.extraFolder
   once). The footer shows `path · +N`; the tooltip names them. `extraFolder` is editor-only.
 - Kept for a tab nothing was sent from in `openTabs.extraFolders`; New Chat, Clear and "Close
   this chat, start …" carry the list as they carry the folder.
-- **Not built:** Commit in every repository, a worktree for every folder, named folder sets
+- **Not built:** a worktree for every folder, named folder sets
   (`.code-workspace`), Gemini's `--include-directories`. **Not run inside VS Code yet.**
 
 #### A GitHub repository, three ways
@@ -8740,6 +8741,11 @@ button (`hoverdeck.chat.showWorkspaces`, `navigation@0`) that opens it. Code:
   asking in a modal while it runs — a decision, so a modal and not the strip's inline question.
 - **The chat (or terminal) in front is selected in the panel, a new one included** (asked for): `tabNode` builds
   the node from the summaries when the tree has not drawn the row yet, and a `reveal` that fails is tried again.
+- **Collapse All / Expand All is one toggle in the title bar** (asked for), in place of the tree's built-in Collapse All,
+  which can only collapse. Two commands (`hoverdeck.chat.workspaces.collapseAll` / `expandAll`) swapped by the
+  `hoverdeck.workspacesCollapsed` context key. A tree item's expansion is kept by VS Code under its `id`, so the toggle
+  gives every id a new generation suffix (`_id`, `#<n>`) and the expandable rows come back in the state asked for; rows
+  added later open the same way. Not run inside VS Code yet.
 - **With one project the "All workspaces" row is left out** (asked for): it would show the same
   chats as the folder below it.
 - **Close All Chats in a project's context menu** (`hoverdeck.chat.workspaces.closeProject`, asked
