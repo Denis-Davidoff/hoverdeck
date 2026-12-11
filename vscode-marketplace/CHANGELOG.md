@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+Commit in every repository of a conversation from the Git window; one Collapse All / Expand All toggle in the Workspaces panel.
+
 ## 1.2.1
 
 The Workspaces panel marks pinned chats in yellow with 📌, lists terminal tabs (under the chat they are pinned to, the rest in a Terminals group) to open or close from there, selects the chat in front at once, a new one included, and its icon counts the chats that are thinking.
