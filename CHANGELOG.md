@@ -1,5 +1,9 @@
 # Changelog
 
+**1.2.3** — Agents sign in with saved logins through one browser_sign_in call (every step; they stop for a captcha, consent or code, and never see a password), and browser_list_credentials lists the accounts they may use. Logins & passkeys lists logins by site and groups several accounts of one site. Renamed tools — update any permission rule naming an old one: browser_text_segments, browser_replace_text, browser_restore_text → browser_translate_read, browser_translate_write, browser_translate_undo; browser_inspect_element → browser_ask_user_to_pick_element; browser_selected_element → browser_picked_element; chat_pause, chat_resume → chat_hold_queue, chat_release_queue.
+
+**Chrome plugin 1.2.3** — Agents sign in with saved logins through one browser_sign_in call (every step; they stop for a captcha, consent or code, and never see a password), and browser_list_credentials lists the accounts they may use. Logins & passkeys lists logins by site and groups several accounts of one site. Renamed tools — update any permission rule naming an old one: browser_text_segments, browser_replace_text, browser_restore_text → browser_translate_read, browser_translate_write, browser_translate_undo; browser_inspect_element → browser_ask_user_to_pick_element; browser_selected_element → browser_picked_element; chat_pause, chat_resume → chat_hold_queue, chat_release_queue.
+
 **1.2.2** — Commit in every repository of a conversation from the Git window; one Collapse All / Expand All toggle in the Workspaces panel.
 
 **Chrome plugin 1.2.2** — Commit in every repository of a conversation from the Git window; one Collapse All / Expand All toggle in the Workspaces panel.

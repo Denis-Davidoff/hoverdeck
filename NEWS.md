@@ -33,6 +33,13 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.2.3 — 2026-12-12
+
+- **Agents sign in with your saved logins** — one `browser_sign_in` call takes the whole sign-in: username page, password page, account picker, "Stay signed in?", a code you give it. It stops for a captcha, a consent screen or a code it does not have, and never sees a password. `browser_list_credentials` shows the accounts an agent may use.
+- **Logins grouped by site** — Chat Settings → Logins & passkeys leads each row with the site, sorted by site, and gathers several accounts of one site under it.
+- **Clearer tool names** — `browser_text_segments`, `browser_replace_text` and `browser_restore_text` are now `browser_translate_read`, `browser_translate_write` and `browser_translate_undo`; `browser_inspect_element` is `browser_ask_user_to_pick_element`, `browser_selected_element` is `browser_picked_element`; `chat_pause` and `chat_resume` are `chat_hold_queue` and `chat_release_queue`. A permission rule in your agent's settings that names an old name no longer matches: update it.
+- **Better guidance for agents** — the server tells agents how to sign in, which reader to use for a page, how to translate one, and where the guides are; `browser_press` can send Enter or Tab in a filled password field.
+
 ## 1.2.1 — 2026-12-10
 
 - **Workspaces panel shows more** — pinned chats are marked in yellow with 📌, terminal tabs are listed (under the chat they are pinned to, the rest in a Terminals group) and can be opened or closed from there, the chat in front — a new one included — is selected at once, and the panel's icon counts the chats that are thinking.
