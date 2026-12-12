@@ -43,6 +43,22 @@ export function isSecretField(attributes: Readonly<Record<string, string | undef
 }
 
 /**
+ * Whether a `browser_press` key puts nothing into a field: Enter (which submits
+ * a sign-in form), Tab, Escape, the arrows and the like, with Shift at most. A
+ * protected field refuses typing, not these — refusing Enter in a filled
+ * password field left an agent no way to send the form. Any character, any
+ * Control/Alt/Meta chord (Ctrl+V would paste a value in) stays refused.
+ */
+export function keyTypesNothing(key: string): boolean {
+	const parts = key.split('+').map(p => p.trim());
+	const last = parts.pop() ?? '';
+	if (parts.some(m => m.toLowerCase() !== 'shift')) {
+		return false;
+	}
+	return /^(Enter|NumpadEnter|Tab|Escape|Esc|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/i.test(last);
+}
+
+/**
  * Whether an agent may not type into a field with these attributes
  * (`hoverdeck.security.protectSecretFields`): a secret by `isSecretField`, or a
  * payment card's number, security code or expiry — by autocomplete token or by

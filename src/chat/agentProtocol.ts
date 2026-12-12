@@ -1861,7 +1861,7 @@ function isBrowserServer(name: string): boolean {
  * the conversations beside it without a card. The names are `chatToolNames`
  * in `src/mcp/chatTools.ts`, written twice since a leaf may not import it.
  */
-export const chatControlTools: ReadonlySet<string> = new Set(['chat_keep_awake', 'chat_pause', 'chat_resume', 'chat_stop_agent', 'chat_create', 'chat_configure', 'chat_reset_context', 'chat_send_task', 'chat_stop_task']);
+export const chatControlTools: ReadonlySet<string> = new Set(['chat_keep_awake', 'chat_hold_queue', 'chat_release_queue', 'chat_stop_agent', 'chat_create', 'chat_configure', 'chat_reset_context', 'chat_send_task', 'chat_stop_task']);
 
 /**
  * Our `terminal_*` tools, `terminalInputToolNames` / `terminalReadToolNames` in
@@ -1887,10 +1887,10 @@ export const terminalReadTools: ReadonlySet<string> = new Set(['terminal_list', 
 const browserServerTools: ReadonlySet<string> = new Set([
 	'browser_annotations_add', 'browser_annotations_clear', 'browser_annotations_get', 'browser_annotations_list', 'browser_annotations_remove',
 	'browser_click', 'browser_close_tab', 'browser_console', 'browser_drag', 'browser_fill', 'browser_fill_form', 'browser_focus', 'browser_forms', 'browser_frames', 'browser_get_cookies', 'browser_hover', 'browser_html',
-	'browser_inspect_element', 'browser_navigate', 'browser_press',
+	'browser_ask_user_to_pick_element', 'browser_navigate', 'browser_press', 'browser_list_credentials', 'browser_sign_in',
 	'browser_recording_pause', 'browser_recording_resume', 'browser_recording_start', 'browser_recording_status', 'browser_recording_stop',
-	'browser_replace_text', 'browser_restore_text', 'browser_screenshot', 'browser_scroll', 'browser_select_tab', 'browser_selected_element',
-	'browser_set_cookies', 'browser_snapshot', 'browser_state', 'browser_tabs', 'browser_text', 'browser_text_segments', 'browser_type', 'browser_upload_file', 'browser_wait_for', 'browser_wait_for_login',
+	'browser_translate_write', 'browser_translate_undo', 'browser_screenshot', 'browser_scroll', 'browser_select_tab', 'browser_picked_element',
+	'browser_set_cookies', 'browser_snapshot', 'browser_state', 'browser_tabs', 'browser_text', 'browser_translate_read', 'browser_type', 'browser_upload_file', 'browser_wait_for', 'browser_wait_for_login',
 	'editor_context', 'editor_definition', 'editor_references', 'editor_reveal', 'editor_symbols',
 	// The chat's reads, which any token holder may make.
 	'chat_state', 'chat_agents', 'chat_usage', 'chat_present_html', 'chat_present_image', 'chat_present_file', 'chat_present_table', 'chat_present_sources', 'chat_present_audio', 'chat_present_video', 'chat_notify', 'chat_progress', 'chat_update_plan', 'chat_present_json', 'chat_present_result', 'chat_cite', 'chat_play_sound', 'chat_alert',

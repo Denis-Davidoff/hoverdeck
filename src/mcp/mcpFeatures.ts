@@ -9,7 +9,7 @@
  * for the webview; `mcpFeatures.test.ts` holds the two equal.
  */
 
-export const mcpFeatures = ['sounds', 'alerts', 'cards', 'keepAwake', 'chatControl', 'recording', 'annotations', 'cookies', 'editor', 'skills'] as const;
+export const mcpFeatures = ['sounds', 'alerts', 'cards', 'keepAwake', 'chatControl', 'recording', 'annotations', 'cookies', 'logins', 'editor', 'skills'] as const;
 export type McpFeature = typeof mcpFeatures[number];
 
 /** Which tools each feature covers: whole names, or a prefix ending in `_`. */
@@ -18,10 +18,11 @@ const featureTools: Readonly<Record<McpFeature, readonly string[]>> = {
 	alerts: ['chat_alert'],
 	cards: ['chat_notify', 'chat_progress', 'chat_update_plan', 'chat_present_result', 'chat_present_json', 'chat_cite'],
 	keepAwake: ['chat_keep_awake'],
-	chatControl: ['chat_pause', 'chat_resume', 'chat_stop_agent'],
+	chatControl: ['chat_hold_queue', 'chat_release_queue', 'chat_stop_agent'],
 	recording: ['browser_recording_'],
 	annotations: ['browser_annotations_'],
 	cookies: ['browser_get_cookies', 'browser_set_cookies'],
+	logins: ['browser_list_credentials', 'browser_sign_in'],
 	editor: ['editor_'],
 	skills: ['skill_'],
 };

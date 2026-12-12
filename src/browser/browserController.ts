@@ -13,7 +13,7 @@ import type { RemoteBrowserInput } from './remoteBrowserProtocol';
 import { extractElementData, renderElementMarkdown } from '../elements/elementContext';
 import { tabs as tabSource } from './tabSource';
 import { legacyMarkerRemoval, stripMarker, stripMarkerFromHtml } from './shareIndicator';
-import { cleanHtml, comparesFieldValue, isProtectedField, isSecretField, redactSecretValues } from '../logins/secretGuards';
+import { cleanHtml, comparesFieldValue, isProtectedField, isSecretField, keyTypesNothing, redactSecretValues } from '../logins/secretGuards';
 import { encodeJpeg } from './jpegEncode';
 import { decodePng, rowsOf } from './pngDecode';
 import { fitBands, modelJpegQuality, pixelRatios, planFullPage, planViewport, type Rect } from './screenshotFrames';
@@ -1538,7 +1538,7 @@ export class BrowserController implements vscode.Disposable {
 	 *
 	 * It was one field for the window, which crossed the boundary the whole
 	 * feature exists to draw: with Claude on one page and Codex on another,
-	 * `browser_selected_element` handed whichever of them asked the context
+	 * `browser_picked_element` handed whichever of them asked the context
 	 * picked on the *other* one — a page it was never given. Keyed by tab, the
 	 * lookup goes through the caller's own assignment, so there is nothing to
 	 * cross.
@@ -3131,7 +3131,7 @@ export class BrowserController implements vscode.Disposable {
 		const picked = tab ? this._selectedElements.get(tab) : undefined;
 		if (!picked) {
 			throw new Error(
-				'No element has been picked on your tab yet. Call `browser_inspect_element` after asking the user to '
+				'No element has been picked on your tab yet. Call `browser_ask_user_to_pick_element` after asking the user to '
 				+ 'click one.');
 		}
 		return picked;
@@ -3368,7 +3368,7 @@ export class BrowserController implements vscode.Disposable {
 	}
 
 	/**
-	 * The next batch of the page's text to translate — `browser_text_segments`.
+	 * The next batch of the page's text to translate — `browser_translate_read`.
 	 *
 	 * The page half is `translateScript.ts`, which says why a segment is a
 	 * distinct string rather than a node, and how a batch is settled.
@@ -3390,7 +3390,7 @@ export class BrowserController implements vscode.Disposable {
 	}
 
 	/**
-	 * Writes translations into the page — `browser_replace_text`.
+	 * Writes translations into the page — `browser_translate_write`.
 	 *
 	 * `segments` is checked before anything reaches the page, so a refusal is a
 	 * sentence the model reads rather than a page-side exception. The text goes
@@ -3405,7 +3405,7 @@ export class BrowserController implements vscode.Disposable {
 		caller: CallerIdentity,
 	): Promise<unknown> {
 		if (!documentId) {
-			throw new Error('`documentId` is required: pass the one browser_text_segments returned.');
+			throw new Error('`documentId` is required: pass the one browser_translate_read returned.');
 		}
 		requireLanguageCode(language);
 		return this._withNamedTab(caller, tabId, async session => {
@@ -3417,13 +3417,13 @@ export class BrowserController implements vscode.Disposable {
 				applied: result?.applied,
 				unknownIds: unknownIds.length > 0 ? unknownIds : undefined,
 				note: unknownIds.length > 0
-					? 'Some ids were never handed out on this page; only ids from browser_text_segments on the current document are accepted.'
+					? 'Some ids were never handed out on this page; only ids from browser_translate_read on the current document are accepted.'
 					: undefined,
 			};
 		});
 	}
 
-	/** Puts the page's own text back — `browser_restore_text`. A reload does the same. */
+	/** Puts the page's own text back — `browser_translate_undo`. A reload does the same. */
 	public async restoreText(tabId: string | undefined, caller: CallerIdentity): Promise<unknown> {
 		return this._withNamedTab(caller, tabId, session =>
 			evaluate(session, `${translatorSource}.restore()`));
@@ -4249,7 +4249,11 @@ export class BrowserController implements vscode.Disposable {
 		return this._withSession(caller, async (session, tab) => {
 			// A key is typed text too: one press per character would get past the
 			// guard `type` and `fill` apply, so `press` asks the same question.
-			await refuseProtectedField(session.actions, selector, frameId, signal);
+			// Keys that type nothing (Enter, Tab, Escape, arrows) are not that, and Enter
+			// is how a filled sign-in form is sent.
+			if (!keyTypesNothing(key)) {
+				await refuseProtectedField(session.actions, selector, frameId, signal);
+			}
 			return this._onScrollGate(tab, () => session.actions.keyboardAction(selector, frameId, { key }, signal));
 		});
 	}
@@ -4596,7 +4600,9 @@ export class BrowserController implements vscode.Disposable {
 			return {
 				...value,
 				nextSteps: count
-					? 'Fill the fields with browser_fill_form in one call. Fields marked protected (passwords, one-time codes, cards) are the user\'s to type. Ask before pressing a submit button.'
+					? 'Fill the fields with browser_fill_form in one call. Fields marked protected (passwords, one-time codes, cards) are not yours: '
+						+ 'to sign in, call browser_sign_in, which fills and submits the sign-in itself; '
+						+ 'anything else the user types. Ask before pressing a submit button.'
 					: 'No form fields here. If the form is inside a frame, call browser_frames and pass its frameId.',
 			};
 		});
@@ -4674,7 +4680,8 @@ export class BrowserController implements vscode.Disposable {
 			const started = Date.now();
 			let sawForm = false;
 			const how = await this._poll(session, check, timeoutMs, frameId, signal,
-				'Timed out waiting for the sign-in. Ask the user whether they finished; do not sign in yourself.', value => {
+				'Timed out waiting for the sign-in. Ask the user whether they finished. Do not type credentials yourself; if they want you to sign in '
+				+ 'with a saved login, call browser_sign_in.', value => {
 					if (value === 'form') {
 						sawForm = true;
 					}
@@ -4814,7 +4821,9 @@ async function refuseProtectedField(actions: NativeActions, selector: string, fr
 	}`, [], signal) as Record<string, string> | undefined;
 	if (attributes && isProtectedField(attributes)) {
 		throw new Error('This is a password or payment field, and agents do not type into those: a page that asks for it '
-			+ 'would get the value. Ask the user to click the field and type it themselves, then carry on. (The user can allow it in Chat '
+			+ 'would get the value. To sign in, call browser_sign_in: the extension fills the '
+			+ 'username and password of a saved login and submits every step itself, so do not fill this field yourself; do what the next it returns says. Without a saved login, ask the user '
+			+ 'to click the field and type it themselves, then carry on. (The user can allow typing in Chat '
 			+ 'Settings → Security, setting hoverdeck.security.protectSecretFields.)');
 	}
 }

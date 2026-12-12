@@ -706,12 +706,12 @@ export const translatorSource = String.raw`(() => {
 		replace(id, lang, pairs) {
 			if (id !== documentId()) {
 				throw new Error('This page has reloaded, navigated, been put back or switched to another language since '
-					+ 'browser_text_segments was called, so these segment ids no longer apply. Call '
-					+ 'browser_text_segments again and translate what it returns.');
+					+ 'browser_translate_read was called, so these segment ids no longer apply. Call '
+					+ 'browser_translate_read again and translate what it returns.');
 			}
 			if (lang && target && !sameLanguage(lang, target)) {
 				throw new Error('This page is now being translated into ' + target + ', not ' + lang + '. Call '
-					+ 'browser_text_segments with the language you are translating into.');
+					+ 'browser_translate_read with the language you are translating into.');
 			}
 			start();
 			const unknownIds = [];

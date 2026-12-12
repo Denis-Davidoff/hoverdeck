@@ -9,7 +9,7 @@ import { CDPClient } from '../core/cdp';
 import { loginFormSource, loginsApiName, loginsBinding, loginsWorld } from './loginFormScript';
 import { loginSuggestApiName, loginSuggestSource } from './loginSuggestScript';
 import {
-	readFormMessage, type FieldsMessage, type FillResult, type FormMessage, type PageLogin, type SubmitMessage,
+	readFormMessage, type FieldsMessage, type FillResult, type FormMessage, type PageLogin, type SignInPageStage, type SubmitMessage,
 } from './loginMessages';
 import {
 	passkeyBinding, passkeyGateSource, passkeyStateKey,
@@ -658,17 +658,24 @@ export class WatchedTab implements vscode.Disposable {
 	 * When nothing was filled anywhere, the first frame's reason is returned,
 	 * so the user hears "this is a sign-up form" rather than "no fields".
 	 */
-	public async fill(username: string, password: string, origins: ReadonlySet<string>, onlyEmpty = false): Promise<FillResult> {
+	public async fill(username: string, password: string, origins: ReadonlySet<string>, onlyEmpty = false, submit = false): Promise<FillResult> {
 		let refusal: FillResult | undefined;
 		const meant = [...origins];
 		for (const context of this._loginContexts(origins)) {
 			if (!this._stillCurrent(context)) {
 				continue;
 			}
+			// The list under the field is taken down around the fill, or the fill's
+			// own focus moves open it over the sign-in button.
 			const result = await this._call(context.id,
-				'function (u, p, e, o, n) { const api = globalThis[n]; return api ? api.fill(u, p, e, o) : undefined; }',
-				[username, password, onlyEmpty, meant, loginsApiName(this._owner)]) as FillResult | undefined;
+				'function (u, p, e, o, n, q, s) { const sug = globalThis[q]; if (sug && sug.quiet) { sug.quiet(); } '
+				+ 'const api = globalThis[n]; const r = api ? api.fill(u, p, e, o, s) : undefined; '
+				+ 'if (sug && sug.quiet) { sug.quiet(); } return r; }',
+				[username, password, onlyEmpty, meant, loginsApiName(this._owner), loginSuggestApiName(this._owner), submit]) as FillResult | undefined;
 			if (result && (result.username || result.password)) {
+				if (result.submitted === 'enter') {
+					await this.pressEnter();
+				}
 				return result;
 			}
 			if (result?.reason && result.reason !== 'noFields') {
@@ -706,6 +713,75 @@ export class WatchedTab implements vscode.Disposable {
 		await this._call(context.id,
 			'function (c, l, n) { const api = globalThis[n]; if (api) { api.setChoices(c, l); } }',
 			[choices, labels, loginSuggestApiName(this._owner)]);
+	}
+
+	// --- an agent's sign-in, step by step (browser_sign_in) ---
+
+	/** The main frame's context in the logins world, if its document has one yet. */
+	private _mainLoginsContext(): Context | undefined {
+		return [...this._contexts.values()].find(c => c.world === 'logins' && c.frameId === this._mainFrameId);
+	}
+
+	/**
+	 * What the page in front shows now, read in the main frame: the form
+	 * script's view (a username or password form) and the sign-in steps the
+	 * suggestion script reads (a code, a captcha, consent, an account picker,
+	 * "stay signed in?"). `undefined` while the document has no logins world yet
+	 * (between documents): the caller waits and asks again.
+	 */
+	public async signInStage(usernames: readonly string[]): Promise<SignInPageStage | undefined> {
+		const context = this._mainLoginsContext();
+		const page = this.pageOrigin;
+		if (!context || !page || context.origin !== page) {
+			return undefined;
+		}
+		const read = await this._call(context.id,
+			'function (o, n, q, u) { const f = globalThis[n]; const s = globalThis[q]; '
+			+ 'return { form: f && f.stage ? f.stage(o) : null, other: s && s.signIn ? s.signIn.stage(u) : null, url: location.href }; }',
+			[[page], loginsApiName(this._owner), loginSuggestApiName(this._owner), [...usernames]]).catch(() => undefined) as SignInPageStage | undefined;
+		return read && this._stillCurrent(context) ? { ...read, origin: page } : undefined;
+	}
+
+	/** One action of a sign-in step, run by the suggestion script in the main frame. */
+	private async _signInAction(method: 'pickAccount' | 'answerStaySignedIn' | 'fillCode', argument: unknown): Promise<unknown> {
+		const context = this._mainLoginsContext();
+		if (!context || context.origin !== this.pageOrigin) {
+			return undefined;
+		}
+		return this._call(context.id,
+			'function (q, m, a) { const s = globalThis[q]; if (s && s.quiet) { s.quiet(); } return s && s.signIn ? s.signIn[m](a) : undefined; }',
+			[loginSuggestApiName(this._owner), method, argument]);
+	}
+
+	public async pickAccount(usernames: readonly string[]): Promise<boolean> {
+		return await this._signInAction('pickAccount', [...usernames]) === true;
+	}
+
+	public async answerStaySignedIn(yes: boolean): Promise<boolean> {
+		return await this._signInAction('answerStaySignedIn', yes) === true;
+	}
+
+	/** A one-time code the user gave, into the code field(s); submitted. */
+	public async fillCode(code: string): Promise<{ filled: boolean; reason?: string }> {
+		const result = await this._signInAction('fillCode', code) as { filled?: boolean; reason?: string; submitted?: string } | undefined;
+		if (result?.filled && result.submitted === 'enter') {
+			await this.pressEnter();
+		}
+		return { filled: result?.filled === true, ...(result?.reason ? { reason: result.reason } : {}) };
+	}
+
+	/**
+	 * Enter in whatever has focus — the field a fill left it in — as a real key
+	 * press: a form with no button the page script could find still submits on
+	 * it (implicit submission, or the page's own key handler).
+	 */
+	public async pressEnter(): Promise<void> {
+		// Bounded: a page that opens an alert() on the key holds the event's answer.
+		const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+		await withTimeout(this._send('Input.dispatchKeyEvent', { type: 'keyDown', ...key, text: '\r', unmodifiedText: '\r' }), 3_000, 'The page did not take the Enter key')
+			.catch(() => undefined);
+		await withTimeout(this._send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }), 3_000, 'The page did not take the Enter key')
+			.catch(() => undefined);
 	}
 
 	/** The save offer as a card at the top of the page, in the main frame. `undefined` takes it down. */

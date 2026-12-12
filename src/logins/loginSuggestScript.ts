@@ -330,7 +330,145 @@ function showOffer(offer) {
   view.shownAt = performance.now();
 }
 
+// ---- the steps of a sign-in an agent asked for (browser_sign_in) ----
+// Read by the host between steps; the host decides what to do with them. Only
+// what is on screen counts: an IdP keeps the next step's markup hidden in the
+// page. Words are matched whole and short, the click capture's rule (#307).
+const onScreen = (node) => node instanceof Element && node.isConnected && visible(node)
+  && getComputedStyle(node).visibility !== 'hidden' && !node.closest('[hidden], [aria-hidden="true"]');
+const words = (node) => [node.textContent, attr(node, 'value'), attr(node, 'aria-label'), attr(node, 'title')]
+  .join(' ').replace(/\s+/g, ' ').trim().slice(0, 300);
+const pressables = () => [...document.querySelectorAll(
+  'button, input[type=submit], input[type=button], [role=button], [role=link], [role=option], [role=listitem], a, li[tabindex], div[tabindex]')]
+  .filter(n => onScreen(n) && !n.disabled);
+const fieldHints = (n) => [attr(n, 'name'), attr(n, 'id'), attr(n, 'aria-label'), attr(n, 'placeholder'), attr(n, 'autocomplete')].join(' ');
+// A field is a one-time code by its autocomplete token or a word that says so;
+// a bare "code" or "pin" only on a short numeric field, and never a promo,
+// postal or phone code — those outrank a sign-in form, so a false one would
+// stop the sign-in or take the user's code.
+const strongCode = /one-time-code|\botp\b|one.?time|totp|\b2fa\b|\bmfa\b|verif\w*.?code|security.?code|auth\w*.?code|passcode|код подтверждения|одноразов/i;
+const weakCode = /\bcode\b|\bpin\b|(^|\s)код(\s|$)/i;
+const notACode = /promo|coupon|voucher|gift|discount|referr|invit|postal|zip|post.?code|country|area|phone|tel.?code|dial|индекс|промо|купон/i;
+function codeFields() {
+  const inputs = [...document.querySelectorAll('input')].filter(n => onScreen(n) && !n.disabled && !n.readOnly);
+  // Six (or four, or eight) one-character boxes side by side.
+  const boxes = inputs.filter(n => n.maxLength === 1 && /^(text|tel|number|password|)$/i.test(attr(n, 'type')) && !notACode.test(fieldHints(n)));
+  if (boxes.length >= 4 && boxes.length <= 10) return boxes;
+  const numeric = n => /^(numeric|tel)$/i.test(attr(n, 'inputmode')) || /^(tel|number)$/i.test(attr(n, 'type'));
+  const single = inputs.find(n => /\bone-time-code\b/i.test(attr(n, 'autocomplete')))
+    || inputs.find(n => /^(text|tel|number|)$/i.test(attr(n, 'type')) && !notACode.test(fieldHints(n))
+      && (strongCode.test(fieldHints(n)) || (weakCode.test(fieldHints(n)) && numeric(n) && n.maxLength >= 4 && n.maxLength <= 10)));
+  return single ? [single] : [];
+}
+const captchaSources = /recaptcha\/(api2|enterprise)\/(anchor|bframe)|hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs|funcaptcha|geetest/i;
+const hasCaptcha = () => [...document.querySelectorAll('iframe')]
+  .some(f => onScreen(f) && captchaSources.test(f.src || '') && !/size=invisible/i.test(f.src || ''));
+const bodyText = () => ((document.body && document.body.innerText) || '').slice(0, 20000);
+const consentText = /permissions? requested|wants? (to )?access|would like (to )?access|is requesting access|requesting permission|grant .{0,40}access|запрашивает (доступ|разрешени)|просит доступ/i;
+const acceptWords = /^(accept|allow|authori[sz]e|grant access|разрешить|принять|предоставить доступ)$/i;
+const stayText = /stay signed in|keep me signed in|remain signed in|stay logged in|keep me logged in|остаться в системе|не выходить из системы/i;
+const yesWords = /^(yes|да|ja|oui|sí|si)$/i;
+const noWords = /^(no|нет|nein|non)$/i;
+const errorShown = () => [...document.querySelectorAll('[role=alert], [aria-live=assertive], [aria-invalid=true]')]
+  .some(n => onScreen(n) && (n.localName === 'input' || words(n).length > 0));
+// Each label source on its own: a button whose aria-label repeats its text
+// ("No" and "No") joined into "No No", which no anchored word matches.
+const labelSources = (node) => [node.textContent, attr(node, 'value'), attr(node, 'aria-label'), attr(node, 'title')]
+  .map(t => (t || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+const findPress = (pattern) => pressables().find(n => labelSources(n).some(t => pattern.test(t)));
+/**
+ * The account tile naming one of these usernames as a whole: "user@x.com" in
+ * "User Name user@x.com", not "user" inside "Users". The host passes only the
+ * usernames filled earlier in this sign-in (and a full email the agent named),
+ * and acts on a tile only on a site where no password was submitted yet, so a
+ * signed-in page's own links are never taken for an account picker.
+ */
+const escapeForRegExp = (text) => text.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+function accountTile(usernames) {
+  const wanted = (Array.isArray(usernames) ? usernames : []).map(u => String(u).trim()).filter(u => u.length >= 3);
+  if (!wanted.length) return null;
+  const patterns = wanted.map(u => new RegExp('(^|[^\\p{L}\\p{N}._@+-])' + escapeForRegExp(u) + '($|[^\\p{L}\\p{N}._@+-])', 'iu'));
+  // Text nodes joined with spaces: textContent runs "User Name" and the email
+  // in the next element together ("Nameuser@x.com"), and no boundary holds.
+  const spaced = (n) => {
+    const parts = [];
+    const walker = document.createTreeWalker(n, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t && parts.length < 50; t = walker.nextNode()) parts.push(t.data);
+    return [parts.join(' '), attr(n, 'aria-label'), attr(n, 'title'), attr(n, 'data-email'), attr(n, 'data-identifier')].join(' ');
+  };
+  // A link that goes somewhere, or a control that signs out, switches or removes
+  // an account, is never an account tile, whatever name it carries.
+  const leaves = (n) => (n.localName === 'a' && /^(https?:|\/)/i.test(attr(n, 'href')))
+    || /sign ?out|log ?out|switch|remove|forget|another account|other account|выйти|выход|сменить|другой/i.test(words(n));
+  const hits = pressables().filter(n => { if (leaves(n)) return false; const t = spaced(n); return patterns.some(p => p.test(t)); });
+  hits.sort((a, b) => words(a).length - words(b).length);
+  return hits[0] || null;
+}
+const typedInputs = () => [...document.querySelectorAll('input')]
+  .filter(n => onScreen(n) && /^(text|email|tel|password|)$/i.test(attr(n, 'type')));
+function signInStage(usernames) {
+  const text = bodyText();
+  const noFields = typedInputs().length === 0;
+  return {
+    captcha: hasCaptcha(),
+    code: codeFields().length > 0,
+    consent: noFields && consentText.test(text) && !!findPress(acceptWords),
+    staySignedIn: noFields && stayText.test(text) && !!findPress(yesWords) && !!findPress(noWords),
+    account: noFields && !!accountTile(usernames),
+    error: errorShown(),
+  };
+}
+const nativeInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+function typeValue(field, value) {
+  field.focus({ preventScroll: true });
+  nativeInputValue.call(field, value);
+  field.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText', data: value }));
+  field.dispatchEvent(new Event('change', { bubbles: true }));
+}
+const submitWordsHere = /(?<![\p{L}\p{N}])(?:log ?in|sign ?in|submit|continue|next|verify|confirm|войти|вход|далее|продолжить|подтвердить|anmelden|weiter|connexion|entrar)(?![\p{L}\p{N}])/iu;
+const awayWordsHere = /forgot|reset|recover|trouble|help|resend|another|different|other|sign ?up|create|back|cancel|забыл|восстанов|другой|повтор|назад|отмен/i;
+/**
+ * Sends the step the way its own button would; 'enter' leaves it to the host's
+ * Enter key. Only the field's own form counts: a field outside any form takes
+ * no button that belongs to one (a header's search form), and a button that
+ * leads elsewhere is never pressed. A button after the field wins.
+ */
+function submitStep(field) {
+  const form = field && field.form;
+  const scope = form || document;
+  const after = n => !field || (field.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const all = [...scope.querySelectorAll('button, input[type=submit], input[type=image], [role=button]')]
+    .filter(n => onScreen(n) && !n.disabled && (form || !n.form) && !awayWordsHere.test(words(n)));
+  const explicit = all.filter(n => /^(submit|image)$/i.test(attr(n, 'type')));
+  const worded = all.filter(n => submitWordsHere.test(words(n)));
+  // Without a form, nothing before the field: that is a header's own button
+  // (the "Sign in" that opened this modal), and Enter is the safer guess.
+  const button = explicit.find(after) || worded.find(after) || (form ? explicit[0] || worded[0] : undefined);
+  if (button) { button.click(); return 'clicked'; }
+  if (form) { try { form.requestSubmit(); return 'requested'; } catch (e) { /* the host presses Enter */ } }
+  return 'enter';
+}
+const signInApi = {
+  stage: signInStage,
+  pickAccount(usernames) { const tile = accountTile(usernames); if (!tile) return false; tile.click(); return true; },
+  answerStaySignedIn(yes) { const button = findPress(yes ? yesWords : noWords); if (!button) return false; button.click(); return true; },
+  fillCode(code) {
+    const fields = codeFields();
+    const value = String(code).replace(/\s+/g, '');
+    if (!fields.length || !value) return { filled: false };
+    if (fields.length > 1) {
+      if (value.length !== fields.length) return { filled: false, reason: 'length' };
+      fields.forEach((f, i) => typeValue(f, value[i]));
+    } else {
+      if (fields[0].maxLength > 0 && value.length > fields[0].maxLength) return { filled: false, reason: 'length' };
+      typeValue(fields[0], value);
+    }
+    return { filled: true, submitted: submitStep(fields[fields.length - 1]) };
+  },
+};
+
 const api = {
+  signIn: signInApi,
   setChoices(next, nextLabels) {
     choices = Array.isArray(next) ? next.slice(0, 20).map(c => ({
       id: String(c.id), username: String(c.username).slice(0, 200), detail: String(c.detail || '').slice(0, 200),
@@ -341,6 +479,12 @@ const api = {
     if (list && anchor) showList(anchor);
     else if (focused && isLoginField(focused) && dismissedFor !== focused && !justPicked()) showList(focused);
   },
+  /**
+   * The host is about to fill (or has just filled) for an agent: take the list
+   * down and keep it down through the fill's own focus moves, so it does not
+   * cover the sign-in button the form is submitted with.
+   */
+  quiet() { pickedAt = performance.now(); dismissedFor = document.activeElement; hideList(); },
   showOffer(offer) { showOffer(offer); },
   hideOffer() { hideOffer(); },
   uninstall(who) {

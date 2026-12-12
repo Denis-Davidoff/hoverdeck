@@ -5,7 +5,7 @@
 
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { cleanHtml, comparesFieldValue, isProtectedField, isSecretField, redactSecretValues } from './secretGuards.ts';
+import { cleanHtml, comparesFieldValue, isProtectedField, isSecretField, keyTypesNothing, redactSecretValues } from './secretGuards.ts';
 
 suite('comparesFieldValue', () => {
 
@@ -256,4 +256,13 @@ test('cleanHtml stays linear on long whitespace and odd input', () => {
 	assert.ok(Date.now() - started < 2000);
 	assert.strictEqual(cleanHtml('<b>open'), '<b>open');
 	assert.strictEqual(cleanHtml('a < b'), 'a < b');
+});
+
+test('keys that type nothing may be pressed in a protected field; characters and chords may not', () => {
+	for (const key of ['Enter', 'Tab', 'Shift+Tab', 'Escape', 'ArrowDown', 'NumpadEnter']) {
+		assert.ok(keyTypesNothing(key), key);
+	}
+	for (const key of ['a', '1', 'Space', 'Control+v', 'Meta+v', 'Alt+Enter', 'Control+Enter', 'Backspace', 'Shift+A']) {
+		assert.ok(!keyTypesNothing(key), key);
+	}
 });

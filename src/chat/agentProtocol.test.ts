@@ -1218,7 +1218,7 @@ suite('Gemini CLI', () => {
 		const claude = (tool: string) => claudeApproval('r', { tool_name: `mcp__ai-browser__${tool}`, input: {} }, '/w').what;
 		const codexMcp = { threadId: 't', turnId: 'u', serverName: 'ai-browser', mode: 'form', _meta: { codex_approval_kind: 'mcp_tool_call', tool_title: 'Pause' }, requestedSchema: {} };
 		const codex = (message: string) => codexApproval('1', 'mcpServer/elicitation/request', { ...codexMcp, message })?.what;
-		for (const tool of ['chat_keep_awake', 'chat_pause', 'chat_resume', 'chat_stop_agent']) {
+		for (const tool of ['chat_keep_awake', 'chat_hold_queue', 'chat_release_queue', 'chat_stop_agent']) {
 			assert.strictEqual(claude(tool), 'chat', tool);
 			assert.strictEqual(gemini(tool), 'chat', tool);
 			assert.strictEqual(codex(`Allow the ai-browser MCP server to run tool "${tool}"?`), 'chat', tool);
@@ -1232,7 +1232,7 @@ suite('Gemini CLI', () => {
 		// A Codex question whose tool cannot be read takes the stricter category.
 		assert.strictEqual(codex('Allow this tool?'), 'chat');
 		// Another server's tool of the same name is that server's.
-		assert.strictEqual(claudeApproval('r', { tool_name: 'mcp__team__chat_pause', input: {} }, '/w').what, 'mcp');
+		assert.strictEqual(claudeApproval('r', { tool_name: 'mcp__team__chat_hold_queue', input: {} }, '/w').what, 'mcp');
 	});
 
 	test('the acting tools are the same list in chatTools.ts', () => {

@@ -104,7 +104,7 @@ export function browserPrompts(port: PromptPort): Prompt[] {
 				'',
 				'1. Call browser_forms to list the fields.',
 				'2. Fill them in one call with browser_fill_form, and check what each field now reads.',
-				'3. Do not type passwords, one-time codes or card numbers — leave those fields for me.',
+				'3. Do not type passwords, one-time codes or card numbers — leave those fields for me. For a sign-in form, call browser_sign_in instead: it signs in with a saved login.',
 				'4. Do not submit: tell me what is filled and wait for my go-ahead.',
 				'',
 				dataNote,
@@ -113,15 +113,21 @@ export function browserPrompts(port: PromptPort): Prompt[] {
 		{
 			name: 'log-in',
 			title: 'Sign in',
-			description: 'Get the open page signed in: you type the credentials, the agent waits and then carries on.',
-			arguments: [{ name: 'then', description: 'What to do once signed in.', required: false }, tabArg],
+			description: 'Get the open page signed in: with a saved login you shared with agents, every step at once, or you sign in yourself; the agent then carries on.',
+			arguments: [
+				{ name: 'account', description: 'Which account to use: a username, part of one, or the login\'s name.', required: false },
+				{ name: 'then', description: 'What to do once signed in.', required: false }, tabArg,
+			],
 			get: (args, caller) => [
 				`Help me sign in on the web page open in ${port.product}. ${prefixNote(port.server)}`,
 				pageLine(port, port.page(args.tabId, caller)),
 				'',
-				'1. Do not type my password or a one-time code — I will. Tell me which tab to sign in to.',
-				'2. Call browser_wait_for_login and wait until the sign-in has finished.',
-				args.then?.trim() ? `3. Then: ${args.then.trim()}` : '3. Then tell me where the page ended up.',
+				'1. Never type my password or a one-time code yourself (browser_fill and browser_type refuse those fields).',
+				args.account?.trim()
+					? `2. Call browser_sign_in once with account ${JSON.stringify(port.plain(args.account.trim(), 200))}. It goes through every step of the sign-in itself; do not fill or submit any step yourself.`
+					: '2. Call browser_sign_in once. It goes through every step of the sign-in itself; do not fill or submit any step yourself.',
+				'3. If it returns signedIn: false, do exactly what its next says: for a code, ask me for it and call browser_sign_in({ code }); when it says I sign in myself, tell me which tab and call browser_wait_for_login; if I declined, stop.',
+				args.then?.trim() ? `4. Then: ${args.then.trim()}` : '4. Then tell me where the page ended up.',
 				'',
 				dataNote,
 			].join('\n'),

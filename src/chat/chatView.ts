@@ -10445,7 +10445,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				const changed = tab.pause('an agent');
 				const notes = [
 					...(changed ? [] : ['The queue was paused already.']),
-					...(tab.running ? ['The turn running goes on to its end; nothing queued goes out until chat_resume.'] : []),
+					...(tab.running ? ['The turn running goes on to its end; nothing queued goes out until chat_release_queue.'] : []),
 				];
 				return { ...queueOf(tab), running: tab.running, ...(notes.length ? { note: notes.join(' ') } : {}) };
 			},

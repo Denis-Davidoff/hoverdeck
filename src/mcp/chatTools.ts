@@ -41,7 +41,7 @@ import { guideDocument, guideSummaries } from './browserGuides';
 import type { TerminalGrants } from './terminalGrants';
 
 /** Tools that act; `chatControlTools` in `agentProtocol.ts` is the same list, written twice. */
-export const chatToolNames = ['chat_keep_awake', 'chat_pause', 'chat_resume', 'chat_stop_agent', 'chat_create', 'chat_configure', 'chat_reset_context', 'chat_send_task', 'chat_stop_task'] as const;
+export const chatToolNames = ['chat_keep_awake', 'chat_hold_queue', 'chat_release_queue', 'chat_stop_agent', 'chat_create', 'chat_configure', 'chat_reset_context', 'chat_send_task', 'chat_stop_task'] as const;
 
 /** A keep-awake choice as the tool takes it; `ChatControl.keepAwake` maps it onto `SleepChoice`. */
 export type KeepAwakeRequest =
@@ -321,16 +321,16 @@ export function chatTools(port: ChatControlPort): Tool[] {
 			},
 		},
 		{
-			name: 'chat_pause', title: 'Pause your chat tab\'s queue',
-			description: 'Holds your own tab\'s queue: the turn running goes on to its end, and nothing queued — messages, a toolbar '
-				+ 'skill\'s next prompts, a skill queued for after the turn — goes out until chat_resume or the user resumes it. '
+			name: 'chat_hold_queue', title: 'Hold your chat tab\'s queue',
+			description: 'Holds your own tab\'s message queue (it does not pause you, and it is not a way to wait): the turn running goes on to its end, and nothing queued — messages, a toolbar '
+				+ 'skill\'s next prompts, a skill queued for after the turn — goes out until chat_release_queue or the user resumes it. '
 				+ 'Nothing is stopped or lost. The chat\'s own agents only; asked unless allowed.',
 			inputSchema: schema({}),
 			run: async (_args, caller) => control(port).pause(requireOwnTab(port, caller, 'pause a chat')),
 		},
 		{
-			name: 'chat_resume', title: 'Resume your chat tab\'s queue',
-			description: 'Releases your own tab\'s queue held by chat_pause: what is queued goes out, one message at a time, once '
+			name: 'chat_release_queue', title: 'Release your chat tab\'s queue',
+			description: 'Releases your own tab\'s queue held by chat_hold_queue: what is queued goes out, one message at a time, once '
 				+ 'the tab is idle. The chat\'s own agents only; asked unless allowed.',
 			inputSchema: schema({}),
 			run: async (_args, caller) => control(port).resume(requireOwnTab(port, caller, 'resume a chat')),

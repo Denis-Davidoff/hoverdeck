@@ -154,8 +154,8 @@ export async function extractElementData(
 			// Computed styles are a bonus; the matched rules are already useful.
 		}
 
-		// Not upstream: the markup goes to an assistant — `browser_inspect_element`,
-		// `browser_selected_element`, the Copy and Add Element reports — and on a
+		// Not upstream: the markup goes to an assistant — `browser_ask_user_to_pick_element`,
+		// `browser_picked_element`, the Copy and Add Element reports — and on a
 		// React page a password field carries its value as an attribute.
 		return { outerHTML: redactSecretValues(outerHTML), computedStyle, ancestors, dimensions: { top, left, width, height } };
 	} finally {

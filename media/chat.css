@@ -6000,7 +6000,7 @@ button.sched-card:disabled { opacity: .55; cursor: default; }
 
 .receiving-chat-tab .tab-strip { box-shadow: inset 0 -2px var(--accent); }
 
-/* `chat_pause` holds the tab's queue: the row says so and lets the user release it. */
+/* `chat_hold_queue` holds the tab's queue: the row says so and lets the user release it. */
 .pending-note.queue-paused {
 	margin: 4px 2px;
 	color: var(--vscode-editorWarning-foreground, var(--fg-2));
@@ -9895,25 +9895,189 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 .composer-github .cl-chip.gh-conflict .codicon { font-size: 11px; margin-right: 2px; }
 
 /* Chat Settings → Logins & passkeys. */
-.logins-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
-.logins-actions .soft-button { display: inline-flex; align-items: center; gap: 5px; }
+/* Built from the keep-awake popup's pieces: a hero with the count, one grouped list with
+   hairlines, tinted tiles, chips and segments instead of dropdowns. A row's actions show on hover
+   (always where there is no hover); only a shared login's agent chip and "…" stay. */
+.logins-settings { --lg-line: color-mix(in srgb, var(--vscode-foreground) 10%, transparent); --lg-fill: color-mix(in srgb, var(--vscode-foreground) 4%, transparent); --lg-fill-hover: color-mix(in srgb, var(--vscode-foreground) 8%, transparent); }
+.logins-hero {
+	display: flex; flex-direction: column; gap: 12px; margin: 0 0 6px; padding: 14px;
+	border: 1px solid var(--lg-line); border-radius: 12px;
+	background: radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 14%, transparent), transparent 62%), var(--lg-fill);
+}
+.logins-hero.shared { background: radial-gradient(120% 160% at 0% 0%, color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 16%, transparent), transparent 62%), var(--lg-fill); }
+.logins-hero-top { display: flex; align-items: center; gap: 13px; min-width: 0; }
+.logins-hero-icon {
+	flex: none; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
+	color: var(--vscode-charts-yellow, #cca700); background: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 16%, transparent);
+}
+.logins-hero-icon .codicon { font-size: 22px; }
+.logins-hero-text { display: flex; flex-direction: column; min-width: 0; }
+.logins-hero-heading { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-3); }
+.logins-hero-big { font-size: 20px; font-weight: 650; line-height: 1.25; letter-spacing: -.01em; }
+.logins-hero-status { font-size: 12px; color: var(--fg-3); overflow-wrap: anywhere; }
+.logins-hero-status:empty { display: none; }
+.logins-hero-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+button.logins-pill {
+	display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px;
+	border: 1px solid var(--lg-line); border-radius: 999px; background: var(--vscode-editorWidget-background, var(--surface));
+	color: var(--vscode-foreground); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+	transition: background-color .12s, border-color .12s;
+}
+.logins-pill .codicon { font-size: 13px; color: var(--fg-3); }
+.logins-pill:hover:not(:disabled) { background: var(--lg-fill-hover); border-color: color-mix(in srgb, var(--vscode-foreground) 22%, transparent); }
+.logins-pill:disabled { opacity: .5; cursor: default; }
+.logins-pill:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+
 .logins-settings .inline-search { margin: 4px 0 8px; }
+.logins-settings .inline-search[hidden] { display: none; }
 .logins-list {
-	display: flex; flex-direction: column; margin: 4px 0 12px;
-	border-radius: 9px; overflow: hidden;
-	border: 1px solid color-mix(in srgb, var(--vscode-foreground) 11%, transparent);
-	background: color-mix(in srgb, var(--vscode-foreground) 3%, transparent);
+	display: flex; flex-direction: column; margin: 6px 0 12px;
+	border-radius: 10px; overflow: hidden;
+	border: 1px solid var(--lg-line, color-mix(in srgb, var(--vscode-foreground) 11%, transparent));
+	background: var(--lg-fill, color-mix(in srgb, var(--vscode-foreground) 3%, transparent));
 }
 .logins-list:has(> .security-sites-empty:only-child) { border: 0; background: none; }
 .logins-list > .security-sites-empty, .logins-list > .feature-settings-note { padding: 8px 14px; margin: 0; }
-.logins-item { display: flex; align-items: center; gap: 10px; padding: 8px 10px 8px 14px; min-width: 0; }
-.logins-item + .logins-item { border-top: 1px solid color-mix(in srgb, var(--vscode-foreground) 9%, transparent); }
-.logins-item:hover { background: color-mix(in srgb, var(--vscode-foreground) 5%, transparent); }
+.logins-item { position: relative; display: flex; align-items: center; gap: 11px; padding: 8px 8px 8px 12px; min-width: 0; transition: background-color .12s; }
+.logins-item + .logins-item::before,
+.logins-item-group + .logins-item::before,
+.logins-item + .logins-item-group > .logins-item::before,
+.logins-item-group + .logins-item-group > .logins-item::before { content: ''; position: absolute; top: 0; left: 51px; right: 0; border-top: 1px solid var(--lg-line, color-mix(in srgb, var(--vscode-foreground) 9%, transparent)); }
+.logins-item:hover { background: var(--lg-fill-hover, color-mix(in srgb, var(--vscode-foreground) 5%, transparent)); }
+/* Favorites rows lead with a 16px star, not the 28px site tile: their separator starts at their text (12 + 16 + 11). */
+.favorites-item + .favorites-item::before { left: 39px; }
 .logins-item-icon { flex: none; color: var(--vscode-charts-yellow); display: inline-flex; }
+.logins-mono {
+	--tone: var(--vscode-charts-blue, #3794ff);
+	flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px;
+	font-size: 13px; font-weight: 700; color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, transparent);
+}
+.logins-mono .codicon { font-size: 15px; }
+.logins-settings .tone-blue { --tone: var(--vscode-charts-blue, #3794ff); }
+.logins-settings .tone-green { --tone: var(--vscode-charts-green, #388a34); }
+.logins-settings .tone-yellow { --tone: var(--vscode-charts-yellow, #cca700); }
+.logins-settings .tone-orange { --tone: var(--vscode-charts-orange, #d18616); }
+.logins-settings .tone-purple { --tone: var(--vscode-charts-purple, #b180d7); }
+.logins-settings .tone-red { --tone: var(--vscode-charts-red, #f14c4c); }
+.logins-settings .tone-gray { --tone: var(--fg-3); }
 .logins-item-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.logins-item-text strong { font-size: 13px; font-weight: 600; }
 .logins-item-text strong, .logins-item-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.logins-item-meta { font-size: 11px; color: var(--vscode-descriptionForeground); }
+.logins-item-meta { font-size: 11.5px; color: var(--vscode-descriptionForeground); }
 .logins-item-actions { flex: none; display: inline-flex; align-items: center; gap: 2px; }
+.logins-hover-acts { display: inline-flex; gap: 2px; }
+button.logins-act {
+	display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 6px;
+	background: transparent; color: var(--fg-3); cursor: pointer; transition: background-color .12s, color .12s, opacity .12s;
+}
+.logins-act:hover { background: var(--lg-fill-hover); color: var(--vscode-foreground); }
+.logins-act:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.logins-act .codicon { font-size: 15px; }
+/* the quiet actions appear with the row */
+.logins-item .logins-hover-acts, .logins-item .logins-act.hover-only { opacity: 0; }
+.logins-item:hover .logins-hover-acts, .logins-item:focus-within .logins-hover-acts, .logins-item.open .logins-hover-acts,
+.logins-item:hover .logins-act.hover-only, .logins-item:focus-within .logins-act.hover-only, .logins-item.open .logins-act.hover-only { opacity: 1; }
+@media (hover: none) { .logins-item .logins-hover-acts, .logins-item .logins-act.hover-only { opacity: 1; } }
+.logins-item.open .logins-act.hover-only, .logins-item.open .logins-agent-chip { color: var(--vscode-charts-blue); }
+button.logins-agent-chip {
+	display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px 0 6px; margin: 0 4px 0 2px;
+	border: 1px solid color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 40%, transparent); border-radius: 999px;
+	background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 12%, transparent);
+	color: var(--vscode-charts-blue, #3794ff); font: inherit; font-size: 11px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.logins-agent-chip .codicon { font-size: 13px; }
+.logins-agent-chip:not(.live) { border-style: dashed; }
+.logins-agent-chip:hover { background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 20%, transparent); }
+.logins-agent-chip:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.logins-item-group.editing { background: color-mix(in srgb, var(--vscode-charts-blue, #3794ff) 5%, transparent); }
+.logins-item-group.editing > .logins-item:hover { background: transparent; }
+/* a site with several accounts: a heading, and the accounts under it on a guide line */
+.logins-site { position: relative; display: flex; flex-direction: column; }
+.logins-site::before { content: none; }
+.logins-list > :is(.logins-item, .logins-item-group, .logins-site) + .logins-site > .logins-site-head::before,
+.logins-site + .logins-item::before,
+.logins-site + .logins-item-group > .logins-item::before { content: ''; position: absolute; top: 0; left: 51px; right: 0; border-top: 1px solid var(--lg-line, color-mix(in srgb, var(--vscode-foreground) 9%, transparent)); }
+/* The guide line runs down the middle of the site's tile (x = 12 + 28 / 2) and through the account
+   marks, which sit on it: drawn as short segments per row, between the tile and the marks, so it
+   never shows through a mark's tint. Each segment stops 2px short of a mark. */
+.logins-list .logins-site .logins-account::before,
+.logins-list .logins-site .logins-account::after,
+.logins-site:not(.folded) > .logins-site-head::after {
+	content: ''; position: absolute; left: 25.5px; width: 1px; border: 0; pointer-events: none;
+	background: color-mix(in srgb, var(--vscode-foreground) 16%, transparent);
+}
+.logins-list .logins-site .logins-account::before { top: 0; height: calc(50% - 12px); }
+.logins-list .logins-site .logins-account::after { top: calc(50% + 12px); bottom: 0; }
+.logins-list .logins-site > .logins-account:last-child::after,
+.logins-list .logins-site > .logins-item-group:last-child > .logins-account::after,
+.logins-list .logins-site > .logins-item-group > .logins-account::after { content: none; }
+.logins-site:not(.folded) > .logins-site-head::after { top: calc(50% + 16px); bottom: 0; }
+.logins-site-head { cursor: pointer; }
+.logins-site-head.searching { cursor: default; }
+.logins-item.logins-account { gap: 15px; padding: 5px 8px 5px 16px; }
+.logins-account .logins-item-text strong { font-size: 12.5px; font-weight: 500; }
+.logins-account-mark {
+	--tone: var(--vscode-charts-blue, #3794ff);
+	flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+	font-size: 10.5px; font-weight: 700; color: var(--tone); background: color-mix(in srgb, var(--tone) 14%, transparent);
+}
+.logins-account-mark .codicon { font-size: 12px; }
+.logins-site-fold .codicon { font-size: 14px; }
+
+/* the agent access editor under a row */
+.logins-access { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px 51px; }
+.logins-access-head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--vscode-charts-blue, #3794ff); }
+.logins-access-head .codicon { font-size: 13px; }
+.logins-chip-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.logins-chip-label { flex: none; width: 38px; font-size: 11px; color: var(--fg-3); }
+.logins-chips { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
+button.logins-chip {
+	display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px;
+	border: 1px solid var(--lg-line); border-radius: 999px; background: var(--vscode-editorWidget-background, var(--surface));
+	color: var(--vscode-foreground); font: inherit; font-size: 12px; cursor: pointer; transition: background-color .12s, border-color .12s, opacity .12s;
+}
+.logins-chip .codicon { font-size: 12px; }
+.logins-chip:hover { background: var(--lg-fill-hover); }
+.logins-chip.dimmed { opacity: .5; }
+.logins-chip.selected, .logins-chip.selected:hover {
+	background: var(--vscode-button-background); border-color: var(--vscode-button-background); color: var(--vscode-button-foreground);
+}
+.logins-chip:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.logins-perm { border: 1px solid var(--lg-line); border-radius: 10px; background: var(--vscode-editorWidget-background, var(--surface)); overflow: hidden; }
+.logins-perm-head { display: flex; align-items: center; gap: 10px; padding: 9px 10px; flex-wrap: wrap; }
+.logins-perm-icon { --tone: var(--vscode-charts-blue); flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, transparent); }
+.logins-perm-icon .codicon { font-size: 14px; }
+.logins-perm.off .logins-perm-icon { --tone: var(--fg-3); }
+.logins-perm-text { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.logins-perm-text strong { font-size: 12.5px; font-weight: 600; }
+.logins-perm-note { font-size: 11.5px; line-height: 1.35; color: var(--fg-3); }
+.logins-segs { flex: none; display: inline-flex; padding: 2px; border-radius: 8px; background: var(--lg-fill-hover); }
+button.logins-seg {
+	height: 24px; padding: 0 10px; border: none; border-radius: 6px; background: transparent;
+	color: var(--fg-3); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background-color .12s, color .12s;
+}
+.logins-seg:hover { color: var(--vscode-foreground); }
+.logins-seg.on { background: var(--vscode-editorWidget-background, var(--surface)); color: var(--vscode-foreground); box-shadow: 0 1px 3px rgba(0, 0, 0, .25); }
+.logins-seg.ask.on { color: var(--vscode-charts-yellow, #cca700); }
+.logins-seg.allow.on { color: var(--vscode-charts-green, #388a34); }
+.logins-seg:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.logins-perm-more { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px 10px; border-top: 1px solid var(--lg-line); background: var(--lg-fill); }
+.logins-settings :is(.logins-perm-more, .logins-chip-row, button)[hidden] { display: none; }
+.logins-access-buttons { display: flex; align-items: center; gap: 6px; }
+.logins-access-spacer { flex: 1; }
+button.logins-primary, button.logins-quiet {
+	display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+}
+button.logins-primary { border: 1px solid var(--vscode-button-background); background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+.logins-primary:hover { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
+button.logins-quiet { border: 1px solid var(--lg-line); background: transparent; color: var(--vscode-foreground); }
+.logins-quiet:hover { background: var(--lg-fill-hover); }
+.logins-quiet.danger { color: var(--bad); }
+.logins-quiet.danger:hover { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.logins-primary:focus-visible, .logins-quiet:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+	.logins-item, .logins-act, .logins-chip, .logins-seg, .logins-pill { transition: none; }
+}
 
 /* The composer's Terminal tab: the conversation's own terminal in the message box's place, no toolbar
    (asked for: "just a terminal"). Its `.terminal-main` lives inside the panel, so the rules that hide

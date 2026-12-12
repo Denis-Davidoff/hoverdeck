@@ -7,8 +7,14 @@ import { productName } from '../core/flavor';
 import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import { loginsFromCsv, loginsToCsv } from './loginCsv';
-import type { FillResult } from './loginMessages';
-import { setLoginsManager, type LoginOperation, type LoginsAction, type LoginsManager, type LoginsView } from './loginsManager';
+import type { FillResult, SignInPageStage } from './loginMessages';
+import {
+	agentPermissionFor, grantFromRequest, liveAgentAccess, matchAccount, readAgentAccessStore, setAgentLogins, setLoginsManager, signInNext,
+	spendAgentPermission, type AgentLogin, type AgentLoginsPort, type SignInReason, type SignInRequest, type SignInResult, type SignInStage, type AgentPermissionKind, type LoginAgentAccess, type LoginOperation, type LoginsAction,
+	type LoginsManager, type LoginsView,
+} from './loginsManager';
+import { assistantName } from '../browser/shareRegistry';
+import type { ClientKind } from '../mcp/mcpProtocol';
 import { LoginVault } from './loginVault';
 import {
 	LoginWatcher, type FrameFields, type OfferCard, type PageFrame, type PasskeyDecision, type PasskeyRequest,
@@ -53,6 +59,83 @@ const exportCommand = 'hoverdeck.logins.export';
 
 /** How long an unanswered save offer stays. The password is held in memory until then, and no longer. */
 const offerLifetimeMs = 5 * 60_000;
+
+/** What agents may do with each saved login, by login id (`loginsManager.ts`). Not a secret: no password is in it. */
+const agentAccessKey = 'hoverdeck.logins.agentAccess';
+
+/** How long "Allow for 1 hour" in an agent's question lasts. Held in memory only. */
+const agentAllowHourMs = 60 * 60_000;
+
+// --- an agent's sign-in, step by step (`browser_sign_in`) ---
+
+/** How often the page is looked at while a step is awaited. */
+const signInPollMs = 300;
+/** How long a new step must hold still before it is acted on: a document draws its form after a moment. */
+const signInSettleMs = 700;
+/** How long "no sign-in step at all" must hold before it reads as signed in: longer, since a spinner looks the same. */
+const signInSettleNoneMs = 2_000;
+
+type SignInLook = SignInPageStage;
+/** What the page shows, in the order a step is decided by: a captcha or a code field outranks the form beside it. */
+type SignInKind = 'captcha' | 'code' | 'password' | 'username' | 'newPassword' | 'consent' | 'staySignedIn' | 'account' | 'none';
+
+/** What one `browser_sign_in` call has done so far. */
+interface SignInRun {
+	readonly steps: SignInStage[];
+	/** Usernames filled so far: an account picker on the identity provider names one of them. */
+	readonly used: string[];
+	/** Logins the user agreed to (or picked) in this call: asked once, not on every step. */
+	readonly consented: Set<string>;
+	/** Logins whose `allow` use was counted in this call. */
+	readonly spent: Set<string>;
+	/** `origin\nkind` steps already submitted: the same step coming back is a refusal. */
+	readonly acted: Set<string>;
+	/** Sites a password was submitted to in this call: an "account tile" there is the signed-in page. */
+	readonly passwordSent: Set<string>;
+	current?: { readonly entry: LoginEntry; readonly mode: 'ask' | 'allow' | 'allowedForAnHour'; readonly mayName: boolean };
+	codeUsed?: boolean;
+}
+
+function signInKind(look: SignInLook): SignInKind {
+	const other = look.other;
+	if (other?.captcha) { return 'captcha'; }
+	if (other?.code) { return 'code'; }
+	if (look.form) { return look.form.kind; }
+	if (other?.consent) { return 'consent'; }
+	if (other?.staySignedIn) { return 'staySignedIn'; }
+	if (other?.account) { return 'account'; }
+	return 'none';
+}
+
+/**
+ * What tells one step from the next: the site, the address without its
+ * fragment, the kind — and an error that has appeared, so a form drawn again
+ * with "wrong password" under it reads as a change (and then as a refusal).
+ */
+function signInSignature(look: SignInLook, kind: SignInKind): string {
+	return `${look.origin}\n${look.url.replace(/#.*$/, '')}\n${kind}${look.other?.error ? '\nerror' : ''}`;
+}
+
+/**
+ * Sites whose account picker may be the first thing a sign-in meets (the app
+ * sent the user straight there). Anywhere else a tile naming the account is
+ * acted on only after an earlier step of the same sign-in.
+ */
+const identityProviders = /^https:\/\/(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|login\.microsoft\.com|appleid\.apple\.com|github\.com|gitlab\.com|auth0\.com|[a-z0-9-]+\.auth0\.com|[a-z0-9-]+\.okta\.com|[a-z0-9-]+\.onelogin\.com)$/i;
+function isIdentityProvider(origin: string): boolean {
+	return identityProviders.test(origin);
+}
+
+function stageOf(kind: SignInKind): SignInStage {
+	switch (kind) {
+		case 'captcha': case 'code': case 'password': case 'username': case 'consent': case 'staySignedIn': case 'account':
+			return kind;
+		case 'newPassword':
+			return 'password';
+		case 'none':
+			return 'done';
+	}
+}
 
 /** How long a copied password stays on the clipboard. */
 const clipboardClearMs = 45_000;
@@ -130,7 +213,8 @@ export function registerLogins(context: vscode.ExtensionContext): { setManagerOp
 	const feature = new LoginsFeature(context);
 	context.subscriptions.push(feature);
 	setLoginsManager(feature.manager);
-	context.subscriptions.push({ dispose: () => setLoginsManager(undefined) });
+	setAgentLogins(feature.agentPort);
+	context.subscriptions.push({ dispose: () => { setLoginsManager(undefined); setAgentLogins(undefined); } });
 	return { setManagerOpener: open => { feature.openManager = open; } };
 }
 
@@ -147,6 +231,15 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 
 	private readonly _vault: LoginVault;
 	private readonly _watcher: LoginWatcher;
+	private readonly _state: vscode.Memento;
+	/** Fires when an agent's access to a login changes, so Chat Settings redraws. */
+	private readonly _accessChanged = new vscode.EventEmitter<void>();
+	/** "Allow for 1 hour" given in a question: `<login id>\n<agent>\n<list|fill>` → until. Memory only. */
+	private readonly _agentAllowed = new Map<string, number>();
+	/** One agent question at a time: a second would stack modals the user cannot tell apart. */
+	private _agentQuestion = false;
+	/** Edits of the stored grants, in order: two quick changes must not write over each other. */
+	private _accessWrites: Promise<unknown> = Promise.resolve();
 	private readonly _disposables: vscode.Disposable[] = [];
 	private _offer: Offer | undefined;
 	/**
@@ -171,6 +264,7 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 		onDidChange: listener => {
 			const subs = [
 				this._vault.onDidChange(listener),
+				this._accessChanged.event(listener),
 				vscode.workspace.onDidChangeConfiguration(e => {
 					if (e.affectsConfiguration('hoverdeck.logins') || e.affectsConfiguration('hoverdeck.passkeys')) { listener(); }
 				}),
@@ -179,8 +273,16 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 		},
 	};
 
+	/** What the MCP tools reach: the accounts an agent may see, and a sign-in it may ask for. Never a password. */
+	public readonly agentPort: AgentLoginsPort = {
+		list: (agent, site) => this._agentList(agent, site),
+		signIn: (agent, request, tab, signal) => this._agentSignIn(agent, request, tab, signal),
+	};
+
 	constructor(context: vscode.ExtensionContext) {
+		this._state = context.globalState;
 		this._vault = new LoginVault(context.secrets, context.globalStorageUri, context.globalState);
+		this._disposables.push(this._accessChanged);
 		this._watcher = new LoginWatcher(this, () => settings());
 		this._disposables.push(this._vault, this._watcher);
 
@@ -1048,6 +1150,524 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 		});
 	}
 
+	// --- agents -------------------------------------------------------------------
+
+	/**
+	 * The stored grants, with the permissions past their time taken away —
+	 * written back only when one went. **Grants are never pruned against this
+	 * window's vault**: the store is shared by every window (`globalState`),
+	 * while a vault read can come back empty here and full elsewhere (Linux
+	 * without a keyring keeps secrets per window; a lost vault reads as empty),
+	 * and pruning on that read took every window's grants away. A login's grant
+	 * goes when the login is deleted (`_forgetAccess`); a grant whose login is
+	 * not in the vault is simply never matched.
+	 */
+	private async _liveAccess(): Promise<Map<string, LoginAgentAccess>> {
+		const now = Date.now();
+		const prune = (store: Map<string, LoginAgentAccess>): boolean => {
+			let changed = false;
+			for (const [id, access] of [...store]) {
+				const kept = liveAgentAccess(access, now);
+				if (!kept) {
+					store.delete(id);
+					changed = true;
+				} else if (!kept.list !== !access.list || !kept.fill !== !access.fill) {
+					store.set(id, kept);
+					changed = true;
+				}
+			}
+			return changed;
+		};
+		const live = readAgentAccessStore(this._state.get(agentAccessKey));
+		if (prune(live)) {
+			await this._editAccess(store => { prune(store); }, false);
+		}
+		return live;
+	}
+
+	/** A deleted login's grant, and any hour allowed for it, go with it. */
+	private _forgetAccess(id: string): void {
+		for (const key of [...this._agentAllowed.keys()]) {
+			if (key.startsWith(`${id}\n`)) {
+				this._agentAllowed.delete(key);
+			}
+		}
+		if (readAgentAccessStore(this._state.get(agentAccessKey)).has(id)) {
+			void this._editAccess(store => { store.delete(id); });
+		}
+	}
+
+	/** Changes the stored grants under one chain, so two quick edits cannot write over each other. */
+	private _editAccess(change: (store: Map<string, LoginAgentAccess>) => void, announce = true): Promise<void> {
+		const run = this._accessWrites.then(async () => {
+			const store = readAgentAccessStore(this._state.get(agentAccessKey));
+			change(store);
+			await this._state.update(agentAccessKey, store.size ? Object.fromEntries(store) : undefined);
+			if (announce) {
+				this._accessChanged.fire();
+			}
+		});
+		this._accessWrites = run.catch(() => undefined);
+		return run.catch(err => refuse(vscode.l10n.t("Agent access was not changed: {0}", errorText(err))));
+	}
+
+	/** What an agent may do now, the hour allowed in a question counted. */
+	private _agentMode(access: LoginAgentAccess | undefined, loginId: string, agent: string, kind: AgentPermissionKind): 'off' | 'ask' | 'allow' | 'allowedForAnHour' {
+		const mode = agentPermissionFor(access, agent, kind);
+		if (mode === 'ask' && (this._agentAllowed.get(`${loginId}\n${agent}\n${kind}`) ?? 0) > Date.now()) {
+			return 'allowedForAnHour';
+		}
+		return mode;
+	}
+
+	/** One use of an `allow` made without asking: spent from its count, if it has one. */
+	private _spend(ids: readonly string[], kind: AgentPermissionKind): void {
+		if (!ids.length) {
+			return;
+		}
+		void this._editAccess(store => {
+			for (const id of ids) {
+				const access = store.get(id);
+				if (access) {
+					store.set(id, spendAgentPermission(access, kind));
+				}
+			}
+		});
+	}
+
+	/**
+	 * Asks the user, in a modal: a decision, which is what a dialog over the page
+	 * may be (`notify.ts`). The question is ours, so no CLI rule, hook or Auto
+	 * mode answers it. `once` / `hour` / undefined (declined).
+	 */
+	private async _askAgent(question: string, detail: string, onceLabel: string): Promise<'once' | 'hour' | undefined> {
+		if (this._agentQuestion) {
+			throw new Error('The user is already being asked about a saved login. Wait for that answer, then try again.');
+		}
+		this._agentQuestion = true;
+		try {
+			const hour = vscode.l10n.t("Allow for 1 Hour");
+			const answer = await vscode.window.showWarningMessage(question, { modal: true, detail }, onceLabel, hour);
+			return answer === onceLabel ? 'once' : answer === hour ? 'hour' : undefined;
+		} finally {
+			this._agentQuestion = false;
+		}
+	}
+
+	/** `browser_list_credentials`: the accounts this agent may see, for a site or for all. Never a password. */
+	private async _agentList(agent: string, site: string | undefined): Promise<{ site?: string; logins: AgentLogin[]; declined?: boolean; hidden?: number }> {
+		if (!settings().enabled) {
+			throw new Error('Saved logins are turned off in this editor (hoverdeck.logins.enabled). Do not try again unless the user turns them on.');
+		}
+		const vault = await this._vault.read();
+		const access = await this._liveAccess();
+		const origin = site === undefined ? undefined : originOf(site) ?? originOf(`https://${site}`);
+		if (site !== undefined && !origin) {
+			throw new Error('site must be a web address or an origin such as https://example.com.');
+		}
+		const candidates: { entry: LoginEntry; match?: 'exact' | 'sameHost' }[] = origin
+			? matchLogins(vault, origin).map(m => ({ entry: m.entry, match: m.kind }))
+			: vault.logins.map(entry => ({ entry }));
+		const modes = candidates.map(c => ({ ...c, mode: this._agentMode(access.get(c.entry.id), c.entry.id, agent, 'list') }))
+			.filter(c => c.mode !== 'off');
+		const asking = modes.filter(c => c.mode === 'ask');
+		let declined = false;
+		if (asking.length) {
+			const name = assistantName(agent as ClientKind);
+			const where = origin ? plainInLabel(hostOf(origin) ?? origin) : vscode.l10n.t("all sites");
+			const answer = await this._askAgent(
+				asking.length === 1
+					? vscode.l10n.t("Let {0} see your saved account for {1}?", name, where)
+					: vscode.l10n.t("Let {0} see {1} saved accounts for {2}?", name, asking.length, where),
+				[
+					vscode.l10n.t("It sees the site, the username and the name you gave the login — never the password."),
+					'',
+					...asking.slice(0, 10).map(c => `${shownUsername(c.entry.username)} — ${plainInLabel(c.entry.origin)}`),
+					...(asking.length > 10 ? [vscode.l10n.t("…and {0} more", asking.length - 10)] : []),
+					'',
+					vscode.l10n.t("Change what agents may do in Chat Settings → Logins & passkeys."),
+				].join('\n'),
+				vscode.l10n.t("Show Once"));
+			if (answer === 'hour') {
+				const until = Date.now() + agentAllowHourMs;
+				for (const c of asking) { this._agentAllowed.set(`${c.entry.id}\n${agent}\nlist`, until); }
+			}
+			if (!answer) {
+				declined = true;
+				refuse(vscode.l10n.t("$(shield) Blocked: {0} wanted to see saved accounts for {1}", name, where));
+			}
+		}
+		const shown = modes.filter(c => c.mode !== 'ask' || !declined);
+		this._spend(shown.filter(c => c.mode === 'allow').map(c => c.entry.id), 'list');
+		// Logins for the site that browser_sign_in may use but this list may not
+		// show: counted, never named, so an empty list does not read as "nothing to
+		// sign in with" — the reason agents stopped before a sign-in that would work.
+		const hidden = origin
+			? candidates.filter(c => !shown.some(s => s.entry.id === c.entry.id)
+				&& this._agentMode(access.get(c.entry.id), c.entry.id, agent, 'fill') !== 'off').length
+			: 0;
+		const fillMode = (entry: LoginEntry): AgentLogin['fill'] => {
+			const mode = this._agentMode(access.get(entry.id), entry.id, agent, 'fill');
+			return mode === 'allowedForAnHour' ? 'allow' : mode;
+		};
+		return {
+			...(origin ? { site: origin } : {}),
+			logins: shown.map(({ entry, match }) => ({
+				id: entry.id, origin: entry.origin, username: entry.username,
+				...(entry.title ? { title: entry.title } : {}), ...(match ? { match } : {}),
+				fill: fillMode(entry),
+			})),
+			...(declined ? { declined } : {}),
+			...(hidden ? { hidden } : {}),
+		};
+	}
+
+	/**
+	 * `browser_sign_in`: signs the agent's tab in with a saved login, through
+	 * every step of the sign-in — a username page, a password page, a redirect
+	 * to an identity provider (whose own saved login is taken there), an account
+	 * picker, "stay signed in?" — filling and submitting each, and stopping where
+	 * the user is needed (a code, a captcha, an app asking for access). One call,
+	 * because the agent sees the page only between calls and a step left for it
+	 * is a step easily dropped. A second call on a half-done sign-in resumes at
+	 * the step the page is on. The password goes from the vault into the page's
+	 * field; the answer never carries it, and the username only where the agent
+	 * may see the account (or named it). Only into the login's own site
+	 * (`matchLogins`: the same origin, or the same host on another port).
+	 */
+	private async _agentSignIn(agent: string, request: SignInRequest, rawTab: unknown, signal?: AbortSignal): Promise<SignInResult> {
+		if (!settings().enabled) {
+			throw new Error('Saved logins are turned off in this editor (hoverdeck.logins.enabled). Ask the user to sign in themselves, then call browser_wait_for_login.');
+		}
+		const tab = rawTab as vscode.BrowserTab | undefined;
+		if (!tab) {
+			throw new Error('No browser tab to sign in. Open the sign-in page with browser_navigate first.');
+		}
+		if (!isBrowserApiGranted() || !(vscode.window.browserTabs ?? []).includes(tab)) {
+			throw new Error('browser_sign_in works only in VS Code\'s own browser tabs, not in Google Chrome. Ask the user to sign in there themselves, then call browser_wait_for_login.');
+		}
+		const watched = await this._watcher.ensure(tab);
+		if (!watched || !watched.pageOrigin) {
+			throw new Error('browser_sign_in works only on http and https pages.');
+		}
+		const name = assistantName(agent as ClientKind);
+		const run: SignInRun = { steps: [], used: [], consented: new Set(), spent: new Set(), acted: new Set(), passwordSent: new Set() };
+		const finish = (stage: SignInStage, reason?: SignInReason): SignInResult => {
+			const current = run.current;
+			const host = hostOf(watched.pageOrigin ?? '') ?? watched.pageOrigin ?? 'this site';
+			if (!reason && current) {
+				confirm(vscode.l10n.t("$(key) {0} signed in as {1} on {2}", name, shownUsername(current.entry.username), plainInLabel(host)));
+			}
+			return {
+				signedIn: !reason, stage, ...(reason ? { reason } : {}),
+				...(current?.mayName ? { username: current.entry.username } : {}),
+				...(tab.url ? { url: tab.url } : {}),
+				steps: [...run.steps],
+				next: signInNext(stage, reason, host),
+			};
+		};
+		let previous: string | undefined;
+		let lastKind: SignInKind | undefined;
+		for (let round = 0; round < 14; round++) {
+			const { look, timedOut } = await this._nextSignInStage(watched, run, request, previous, signal);
+			if (!look) {
+				return finish(stageOf(lastKind ?? 'username'), 'timeout');
+			}
+			const kind = signInKind(look);
+			if (timedOut) {
+				// Nothing moved after what was done last: the page kept its step.
+				const refused = look.other?.error === true || look.form?.passwordEmpty === true;
+				if (lastKind === 'username' && kind === 'none' && !refused) {
+					return finish('username', 'needs_user');
+				}
+				if (lastKind === 'password' || lastKind === 'username') {
+					return finish(lastKind, refused ? 'rejected' : 'timeout');
+				}
+				if (lastKind === 'code') {
+					return finish('code', refused ? 'wrong_code' : 'timeout');
+				}
+				return finish(stageOf(kind), 'timeout');
+			}
+			previous = signInSignature(look, kind);
+			switch (kind) {
+				case 'none':
+					// Signed in only once something that signs in was done: after a
+					// username alone the page may be a password page still loading, or
+					// "check your email". Wait for it to move; a timeout then says so.
+					if (run.steps.some(step => step !== 'username')) {
+						return finish('done');
+					}
+					if (run.steps.length) {
+						continue;
+					}
+					return finish('username', 'no_form');
+				case 'captcha':
+					return finish('captcha', 'needs_user');
+				case 'consent':
+					return finish('consent', 'needs_user');
+				case 'newPassword':
+					// A sign-up or change form: no saved password belongs in it.
+					return run.steps.length ? finish('password', 'needs_user') : finish('password', 'no_form');
+				case 'code': {
+					if (!request.code || run.codeUsed) {
+						return finish('code', run.codeUsed ? 'wrong_code' : 'needs_code');
+					}
+					run.codeUsed = true;
+					const filled = await watched.fillCode(request.code);
+					if (!filled.filled) {
+						return finish('code', filled.reason === 'length' ? 'wrong_code' : 'needs_user');
+					}
+					run.steps.push('code');
+					break;
+				}
+				case 'staySignedIn':
+					if (!await watched.answerStaySignedIn(request.staySignedIn)) {
+						return finish('staySignedIn', 'needs_user');
+					}
+					run.steps.push('staySignedIn');
+					break;
+				case 'account':
+					// A tile naming the account on a site this call already sent a password
+					// to is the signed-in page (a header with the user's email), not a
+					// picker: nothing is clicked there.
+					// And as the first thing seen, only on an identity provider's own site:
+					// a page that is already signed in shows its user's email too.
+					// Once a password went anywhere in this call, a tile is the signed-in
+					// app's own header (after an identity provider sent the user back to
+					// it): it was clicked — "Sign out user@…" among them.
+					if (run.passwordSent.size > 0 || (!run.steps.length && !isIdentityProvider(look.origin))) {
+						return run.steps.length ? finish('done') : finish('username', 'no_form');
+					}
+					if (!await watched.pickAccount(this._signInUsernames(run, request))) {
+						return finish('account', 'needs_user');
+					}
+					run.steps.push('account');
+					break;
+				case 'username':
+				case 'password': {
+					// The same step again on the same site after it was submitted: the
+					// site drew its form back, which is a refusal, never a cue to retry.
+					const actedKey = `${look.origin}\n${kind}`;
+					if (run.acted.has(actedKey)) {
+						return finish(kind, 'rejected');
+					}
+					const pick = await this._signInLogin(agent, look.origin, request, run, tab);
+					if ('reason' in pick) {
+						return finish(kind, pick.reason);
+					}
+					// A question can stand open for a long time: a call cancelled meanwhile
+					// fills nothing, whatever the answer.
+					if (signal?.aborted) {
+						throw new Error('Cancelled.');
+					}
+					if (watched.isClosed || watched.pageOrigin !== look.origin) {
+						previous = undefined;
+						continue;
+					}
+					const current = (await this._vault.read()).logins.find(e => e.id === pick.entry.id);
+					if (!current) {
+						return finish(kind, 'no_login');
+					}
+					const result = await watched.fill(current.username, current.password, new Set([look.origin, current.origin]), false, true);
+					if (!result.username && !result.password) {
+						return finish(kind, result.reason === 'newPasswordOnly' ? 'needs_user' : 'no_form');
+					}
+					run.acted.add(actedKey);
+					if (result.password) {
+						run.passwordSent.add(look.origin);
+					}
+					this._markUsed(current.id);
+					if (pick.mode === 'allow' && !run.spent.has(current.id)) {
+						run.spent.add(current.id);
+						this._spend([current.id], 'fill');
+					}
+					if (!run.used.includes(current.username)) {
+						run.used.push(current.username);
+					}
+					if (result.username && kind === 'password' && !run.steps.includes('username')) {
+						run.steps.push('username');
+					}
+					run.steps.push(result.password ? 'password' : 'username');
+					break;
+				}
+			}
+			lastKind = kind;
+		}
+		return finish(stageOf(lastKind ?? 'username'), 'timeout');
+	}
+
+	/**
+	 * Usernames an account picker may show for this sign-in: those filled earlier
+	 * in it, and the agent's hint only when it is a whole email address — "admin"
+	 * or "user" would name a link on any page.
+	 */
+	private _signInUsernames(run: SignInRun, request: SignInRequest): string[] {
+		const hint = request.account?.trim();
+		return [...run.used, ...(hint && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(hint) ? [hint] : [])];
+	}
+
+	/**
+	 * Waits for the page's next step: a look whose signature differs from
+	 * `previous` and holds still for a moment (a new document often shows a
+	 * spinner, or nothing, before its form; "nothing" must hold longer before it
+	 * reads as signed in). `timedOut` with the last look when nothing moved.
+	 */
+	private async _nextSignInStage(watched: WatchedTab, run: SignInRun, request: SignInRequest, previous: string | undefined, signal?: AbortSignal):
+		Promise<{ look?: SignInLook; timedOut: boolean }> {
+		const deadline = Date.now() + request.timeoutMs;
+		let candidate: { look: SignInLook; signature: string; since: number } | undefined;
+		let last: SignInLook | undefined;
+		// An error that goes away (a "required" hint cleared by the fill) is no new
+		// step; one that appears is.
+		const base = (signature: string) => signature.replace(/\nerror$/, '');
+		const moved = (signature: string) => previous === undefined || base(signature) !== base(previous)
+			|| (signature.endsWith('\nerror') && !previous.endsWith('\nerror'));
+		while (Date.now() < deadline) {
+			if (signal?.aborted) {
+				throw new Error('Cancelled.');
+			}
+			if (watched.isClosed) {
+				throw new Error('The browser tab closed during the sign-in.');
+			}
+			const look = await watched.signInStage(this._signInUsernames(run, request));
+			if (look) {
+				last = look;
+				const kind = signInKind(look);
+				const signature = signInSignature(look, kind);
+				if (moved(signature)) {
+					if (candidate?.signature !== signature) {
+						candidate = { look, signature, since: Date.now() };
+					} else if (Date.now() - candidate.since >= (kind === 'none' ? signInSettleNoneMs : signInSettleMs)) {
+						return { look, timedOut: false };
+					}
+				} else {
+					candidate = undefined;
+				}
+			}
+			await new Promise(resolve => setTimeout(resolve, signInPollMs));
+		}
+		return { look: last, timedOut: true };
+	}
+
+	/**
+	 * The login for this step's site: the one already in use when it belongs
+	 * here (a password page after its username page), else one saved for this
+	 * origin — by `id`, by the agent's `account` hint, by the username used on an
+	 * earlier step (the identity provider's login for the same person), or the
+	 * user picks. Asks where the grant says to ask, once per login per call.
+	 */
+	private async _signInLogin(agent: string, origin: string, request: SignInRequest, run: SignInRun, tab: vscode.BrowserTab):
+		Promise<{ entry: LoginEntry; mode: 'ask' | 'allow' | 'allowedForAnHour' } | { reason: SignInReason }> {
+		const vault = await this._vault.read();
+		const access = await this._liveAccess();
+		const matched = matchLogins(vault, origin).map(m => m.entry);
+		if (run.current && matched.some(e => e.id === run.current!.entry.id)) {
+			return { entry: run.current.entry, mode: run.current.mode };
+		}
+		const fillable = matched
+			.map(entry => ({ entry, mode: this._agentMode(access.get(entry.id), entry.id, agent, 'fill') }))
+			.filter((c): c is { entry: LoginEntry; mode: 'ask' | 'allow' | 'allowedForAnHour' } => c.mode !== 'off');
+		if (!fillable.length) {
+			return { reason: matched.length ? 'not_allowed' : 'no_login' };
+		}
+		const name = assistantName(agent as ClientKind);
+		const host = plainInLabel(hostOf(origin) ?? origin);
+		let options = fillable;
+		// The agent's id and account name the login it starts with; on a later
+		// site (an identity provider) the login is the one for the username used
+		// so far. A stale id or a hint that matches nothing is said as such, never
+		// read as "any login" — that would sign in as somebody else.
+		const hint = request.account?.trim();
+		if (!run.current && request.id) {
+			options = fillable.filter(c => c.entry.id === request.id);
+			if (!options.length) {
+				return { reason: 'no_account_match' };
+			}
+		} else if (!run.current && hint) {
+			// A part of a name matches only logins the agent may see: among hidden
+			// ones a whole username or login name is needed, or an instant
+			// "no_account_match" would let it guess hidden usernames a letter at a time.
+			const sees = (id: string) => {
+				const mode = this._agentMode(access.get(id), id, agent, 'list');
+				return mode === 'allow' || mode === 'allowedForAnHour';
+			};
+			const exact = fillable.filter(c => c.entry.username.toLowerCase() === hint.toLowerCase() || (c.entry.title ?? '').toLowerCase() === hint.toLowerCase());
+			options = exact.length ? exact
+				: matchAccount(fillable.filter(c => sees(c.entry.id)).map(c => ({ ...c, username: c.entry.username, title: c.entry.title })), hint);
+			if (!options.length) {
+				return { reason: 'no_account_match' };
+			}
+		} else if (run.used.length) {
+			const same = fillable.filter(c => run.used.some(u => u.toLowerCase() === c.entry.username.toLowerCase()));
+			options = same.length ? same : fillable;
+		}
+		let chosen = options.length === 1 ? options[0] : undefined;
+		let pickedByUser = false;
+		if (!chosen) {
+			// Several: the user picks, and picking is the consent. Another question
+			// standing open is no answer from the user: the agent waits and retries.
+			if (this._agentQuestion) {
+				throw new Error('The user is already being asked about a saved login. Wait for that answer, then call browser_sign_in again.');
+			}
+			this._agentQuestion = true;
+			try {
+				const picked = await vscode.window.showQuickPick(options.map(c => ({
+					label: `$(account) ${shownUsername(c.entry.username)}`,
+					description: plainInLabel(c.entry.title ?? c.entry.origin),
+					value: c,
+				})), {
+					title: vscode.l10n.t("{0} wants to sign in on {1} — which login?", name, host),
+					placeHolder: vscode.l10n.t("Pick a login to sign in with, or press Escape to refuse"),
+					ignoreFocusOut: true,
+				});
+				chosen = picked?.value;
+			} finally {
+				this._agentQuestion = false;
+			}
+			if (!chosen) {
+				refuse(vscode.l10n.t("$(shield) Blocked: {0} wanted to sign in on {1}", name, host));
+				return { reason: 'user_declined' };
+			}
+			pickedByUser = true;
+			run.consented.add(chosen.entry.id);
+		}
+		if (chosen.mode === 'ask' && !pickedByUser && !run.consented.has(chosen.entry.id)) {
+			const answer = await this._askAgent(
+				vscode.l10n.t("Let {0} sign in as {1} on {2}?", name, shownUsername(chosen.entry.username), host),
+				[
+					vscode.l10n.t("The username and password go into the sign-in form of the page {0} is working on, and the form is submitted. {0} does not see the password.", name),
+					'',
+					vscode.l10n.t("Page: {0}", plainInLabel(tab.url ?? origin)),
+					'',
+					vscode.l10n.t("Change what agents may do in Chat Settings → Logins & passkeys."),
+				].join('\n'),
+				vscode.l10n.t("Sign In"));
+			if (!answer) {
+				refuse(vscode.l10n.t("$(shield) Blocked: {0} wanted to sign in as {1} on {2}", name, shownUsername(chosen.entry.username), host));
+				return { reason: 'user_declined' };
+			}
+			if (answer === 'hour') {
+				this._agentAllowed.set(`${chosen.entry.id}\n${agent}\nfill`, Date.now() + agentAllowHourMs);
+			}
+			run.consented.add(chosen.entry.id);
+		}
+		// The username goes back only where seeing the account needs no question
+		// now (`ask`, or an `allow` whose uses are spent, is the user's word that
+		// they decide each time), or where the agent named the account itself.
+		const listMode = this._agentMode(access.get(chosen.entry.id), chosen.entry.id, agent, 'list');
+		if (listMode === 'allow') {
+			this._spend([chosen.entry.id], 'list');
+		}
+		run.current = {
+			entry: chosen.entry, mode: chosen.mode,
+			// Naming the account means naming it whole: a fragment ("a", "@") that
+			// happened to match is no claim to know it (`list` off stays off).
+			mayName: listMode === 'allow' || listMode === 'allowedForAnHour' || (!!hint
+				&& (chosen.entry.username.toLowerCase() === hint.toLowerCase() || (chosen.entry.title ?? '').toLowerCase() === hint.toLowerCase())),
+		};
+		return { entry: chosen.entry, mode: chosen.mode };
+	}
+
 	// --- managing -------------------------------------------------------------
 
 	private async _managerView(): Promise<LoginsView> {
@@ -1062,11 +1682,16 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 		} catch (err) {
 			return { logins: [], passkeys: [], neverSave: [], unreadable: 0, settings: shownSettings, error: errorText(err) };
 		}
+		const access = await this._liveAccess();
 		return {
-			logins: vault.logins.map(e => ({
-				id: e.id, origin: e.origin, username: e.username, updated: e.updated,
-				...(e.title ? { title: e.title } : {}), ...(e.lastUsed ? { lastUsed: e.lastUsed } : {}),
-			})),
+			logins: vault.logins.map(e => {
+				const granted = access.get(e.id);
+				return {
+					id: e.id, origin: e.origin, username: e.username, updated: e.updated,
+					...(e.title ? { title: e.title } : {}), ...(e.lastUsed ? { lastUsed: e.lastUsed } : {}),
+					...(granted ? { agentAccess: granted } : {}),
+				};
+			}),
 			passkeys: vault.passkeys.map(e => ({ id: e.id, rpId: e.rpId, userName: e.userName || e.userDisplayName || '', created: e.created })),
 			neverSave: [...vault.neverSave],
 			unreadable: (vault.unreadable?.logins.length ?? 0) + (vault.unreadable?.passkeys.length ?? 0),
@@ -1086,6 +1711,47 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 					refuse(vscode.l10n.t("The setting was not changed: {0}", errorText(err)));
 				}
 				return;
+			case 'agentAccess': {
+				const vault = await this._read();
+				if (!vault) {
+					return;
+				}
+				if (!vault.logins.some(e => e.id === action.id)) {
+					refuse(vscode.l10n.t("That login was deleted in the meantime."));
+					return;
+				}
+				await this._editAccess(store => {
+					const now = Date.now();
+					const old = store.get(action.id);
+					const keep = (kind: AgentPermissionKind) => {
+						const request = action[kind];
+						if (request !== 'keep') {
+							// The uses left as they are now, not as the editor saw them.
+							const left = old?.[kind]?.mode === 'allow' ? old[kind]!.uses : undefined;
+							return request.keepUses && left !== undefined ? { ...request, uses: left } : request;
+						}
+						const kept = old?.[kind];
+						// Kept as it is: its time and its uses are what they were.
+						return kept && (kept.until === undefined || now < kept.until)
+							? { mode: kept.mode, ...(kept.until !== undefined ? { durationMs: kept.until - now } : {}), ...(kept.uses !== undefined ? { uses: kept.uses } : {}) }
+							: { mode: 'off' as const };
+					};
+					const list = keep('list');
+					const fill = keep('fill');
+					const next = grantFromRequest(action.agents, list, fill, now);
+					if (next && (next.agents === 'all' || next.agents.length)) {
+						store.set(action.id, next);
+					} else {
+						store.delete(action.id);
+					}
+					for (const key of [...this._agentAllowed.keys()]) {
+						if (key.startsWith(`${action.id}\n`)) {
+							this._agentAllowed.delete(key);
+						}
+					}
+				});
+				return;
+			}
 			case 'offerAgain':
 				if (await this._write(vault => vault.neverSave.includes(action.origin) ? { vault: setNeverSave(vault, action.origin, false), result: true } : undefined)) {
 					confirm(vscode.l10n.t("Saving will be offered on {0} again", plainInLabel(action.origin)));
@@ -1282,6 +1948,7 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 					vscode.l10n.t("Delete the login {0} for {1}?", entry.username || vscode.l10n.t("(no username)"), entry.origin),
 					{ modal: true }, remove);
 				if (answer === remove && await this._write(vault => ({ vault: removeLogin(vault, entry.id), result: true }))) {
+					this._forgetAccess(entry.id);
 					confirm(vscode.l10n.t("Login deleted"));
 				}
 				return;

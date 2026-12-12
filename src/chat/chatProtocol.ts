@@ -952,7 +952,7 @@ export interface ChatViewState {
 	 * sent when the turn ends (`queue`).
 	 */
 	readonly pendingSends: readonly PendingSend[];
-	/** The tab's queue is held (`chat_pause`): nothing queued goes out until it is resumed. */
+	/** The tab's queue is held (`chat_hold_queue`): nothing queued goes out until it is resumed. */
 	readonly queuePaused?: { readonly by: string };
 	/** The approval menu: each category's mode, and the MCP servers an agent has asked about. Per workspace. */
 	readonly approvals: { readonly policy: ApprovalPolicy; readonly servers: readonly string[] };
@@ -1616,7 +1616,7 @@ export interface SecuritySiteApproval {
 
 /** The `hoverdeck.security.*` switches, written here too: the webview may not import the vscode-side module. */
 /** What Chat Settings → MCP can switch off. Written twice: `mcpFeatures` in `src/mcp/mcpFeatures.ts`; `mcpFeatures.test.ts` holds them equal. */
-export type McpFeatureId = 'sounds' | 'alerts' | 'cards' | 'keepAwake' | 'chatControl' | 'recording' | 'annotations' | 'cookies' | 'editor' | 'skills';
+export type McpFeatureId = 'sounds' | 'alerts' | 'cards' | 'keepAwake' | 'chatControl' | 'recording' | 'annotations' | 'cookies' | 'logins' | 'editor' | 'skills';
 
 export type SecurityGuardId = 'confirmNewSites' | 'protectSecretFields' | 'hideOtherChromeTabs' | 'confirmCookies' | 'confirmUploads' | 'markPageContent';
 

@@ -1143,7 +1143,7 @@ Rich chat tools: chat_notify({id?,text,level?:"info"|"warning"|"error",reason?,r
 	 * The queue is held: the turn running goes on to its end, and nothing queued
 	 * — messages, a skill's next prompts, a skill queued for after the turn —
 	 * goes out until `resume`. A CLI has no pause, only Stop, so this is the
-	 * pause that loses nothing. Set from `chat_pause` or the queue's own row.
+	 * pause that loses nothing. Set from `chat_hold_queue` or the queue's own row.
 	 */
 	private _paused: { readonly by: string; readonly at: number } | undefined;
 

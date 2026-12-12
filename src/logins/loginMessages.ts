@@ -83,6 +83,23 @@ export interface FillResult {
 	readonly username: boolean;
 	readonly password: boolean;
 	readonly reason?: 'noFields' | 'newPasswordOnly' | 'tooLong' | 'notEmpty';
+	/** Asked to submit after filling: how the page did it; `enter` leaves it to the host's Enter key. */
+	readonly submitted?: 'clicked' | 'requested' | 'enter';
+}
+
+/**
+ * One look at the page during an agent's sign-in (`browser_sign_in`): the form
+ * script's view and the other steps the suggestion script reads. Flags only;
+ * the page can stage any of them for itself, and that misleads no one but it.
+ */
+export interface SignInPageStage {
+	readonly form: { readonly kind: 'password' | 'username' | 'newPassword'; readonly passwordEmpty?: boolean } | null;
+	readonly other: {
+		readonly captcha: boolean; readonly code: boolean; readonly consent: boolean;
+		readonly staySignedIn: boolean; readonly account: boolean; readonly error: boolean;
+	} | null;
+	readonly url: string;
+	readonly origin: string;
 }
 
 /** The fields' current values, for "save the login on this page". */

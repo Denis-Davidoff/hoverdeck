@@ -977,7 +977,40 @@ function setValue(el, value) {
  * page cannot redefine either.
  */
 const here = origins => Array.isArray(origins) && origins.includes(self.origin);
-function fill(username, password, onlyEmpty, origins) {
+/**
+ * After an agent's sign-in fill, the form's own sign-in control, or the way to
+ * send the form when it has none. Not ported from Firefox: an extension
+ * addition, kept here because it needs the form the fill just found. The form's
+ * explicit submit button, then a button inside the form root that reads as a
+ * sign-in (the click capture's own word lists), then requestSubmit on a real
+ * form; failing all three the host presses Enter in the field the fill left
+ * focused. A navigating link is never pressed.
+ */
+function submitAfterFill(found, field) {
+  const root = found.form.rootElement;
+  const scope = root instanceof Element ? root : document.documentElement;
+  // A formless sign-in's root is the whole document: a button that belongs to
+  // another form there (a header's search) is not this form's, and a submit
+  // button is still read by its words, so "Forgot password?" is never pressed.
+  const isForm = root instanceof HTMLFormElement;
+  const usable = el => el instanceof HTMLElement && !el.disabled && isRendered(el)
+    && !(el.localName === 'a' && navigates(el)) && (isForm || !el.form) && !leadsAway.test(labelOf(el));
+  const declared = el => (el.getAttribute('type') || '').toLowerCase();
+  const all = [...scope.querySelectorAll('button, input[type=submit], input[type=image], [role=button]')].filter(usable);
+  const explicit = all.filter(el => (el.localName === 'button' && declared(el) === 'submit')
+    || (el.localName === 'input' && (declared(el) === 'submit' || declared(el) === 'image')));
+  const after = el => !field || (field.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const worded = all.filter(el => declared(el) !== 'reset' && submitWords.test(labelOf(el)));
+  // On a formless root nothing before the field: that is the header's "Sign in"
+  // (often what opened this modal), and the host's Enter is the safer guess.
+  const button = explicit.find(after) || worded.find(after) || (isForm ? explicit[0] || worded[0] : undefined);
+  if (button) { button.click(); return 'clicked'; }
+  if (root instanceof HTMLFormElement) {
+    try { root.requestSubmit(); return 'requested'; } catch (e) { /* invalid fields: the host presses Enter */ }
+  }
+  return 'enter';
+}
+function fill(username, password, onlyEmpty, origins, submit) {
   if (!here(origins)) return { username: false, password: false, reason: 'noFields' };
   const found = target();
   if (!found) return { username: false, password: false, reason: 'noFields' };
@@ -1005,7 +1038,24 @@ function fill(username, password, onlyEmpty, origins) {
     if (passwordField.value !== password) setValue(passwordField, password);
     filledPassword = true;
   }
+  if (submit && (filledUsername || filledPassword)) {
+    const submitted = submitAfterFill(found, filledPassword ? passwordField : usernameField);
+    return { username: filledUsername, password: filledPassword, submitted };
+  }
   return { username: filledUsername, password: filledPassword };
+}
+/**
+ * Which sign-in step the page is on, for an agent's browser_sign_in: a form
+ * with a current password, a username-only first step, or a sign-up/change
+ * form (nothing to fill). An extension addition, as submitAfterFill is.
+ */
+function stage(origins) {
+  if (!here(origins)) return null;
+  const found = target();
+  if (!found) return null;
+  if (found.newPasswordOnly) return { kind: 'newPassword' };
+  if (found.password) return { kind: 'password', passwordEmpty: !found.password.value };
+  return found.username ? { kind: 'username' } : null;
 }
 function read(origins) {
   if (!here(origins)) return undefined;
@@ -1029,7 +1079,7 @@ function uninstall(who) {
   watchGeneration++;
   for (const off of teardown.splice(0)) off();
 }
-Object.defineProperty(globalThis, '__hoverdeckLogins_' + OWNER, { value: Object.freeze({ fill, read, uninstall }), configurable: true });
+Object.defineProperty(globalThis, '__hoverdeckLogins_' + OWNER, { value: Object.freeze({ fill, read, stage, uninstall }), configurable: true });
 registry.push(() => uninstall());
 })();`;
 }

@@ -19,7 +19,7 @@ import {
 /*
  * Translate Page: pick a language, get a prompt on the clipboard, paste it into
  * an assistant. The assistant does the translating through
- * `browser_text_segments` / `browser_replace_text`.
+ * `browser_translate_read` / `browser_translate_write`.
  *
  * **Why a prompt and not a translation.** An MCP server cannot start work in a
  * client: tools are called by the model, and the one server-to-client request

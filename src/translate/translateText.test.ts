@@ -153,7 +153,7 @@ suite('translationPrompt', () => {
 	test('names the tools by suffix and says a prefix is expected', () => {
 		const prompt = translationPrompt(russian, page);
 		assert.match(prompt, /prefix/);
-		for (const tool of ['browser_text_segments', 'browser_replace_text']) {
+		for (const tool of ['browser_translate_read', 'browser_translate_write']) {
 			assert.ok(prompt.includes(tool), tool);
 		}
 		assert.match(prompt, /"ai-browser"/);
@@ -162,8 +162,8 @@ suite('translationPrompt', () => {
 	test('names the language, its code, the page and the tab', () => {
 		const prompt = translationPrompt(russian, page);
 		assert.match(prompt, /into Russian/);
-		assert.match(prompt, /browser_text_segments with language "ru", tabId "tab-2"/);
-		assert.match(prompt, /browser_replace_text with that documentId, tabId "tab-2", language "ru"/);
+		assert.match(prompt, /browser_translate_read with language "ru", tabId "tab-2"/);
+		assert.match(prompt, /browser_translate_write with that documentId, tabId "tab-2", language "ru"/);
 		assert.ok(prompt.includes('Login (http://localhost:3000/login)'));
 	});
 

@@ -328,7 +328,18 @@ export function isNotification(request: JsonRpcRequest): boolean {
 	return request.id === undefined || request.id === null;
 }
 
-function instructions(workspaceName: string | undefined, chatAgent = false): string {
+/** What the chat's own agents may also do, by the chat tools still listed. */
+function chatControls(off: (tool: string) => boolean): string {
+	const can = [
+		off('chat_keep_awake') ? '' : 'keep the computer awake',
+		off('chat_hold_queue') ? '' : 'hold and release a tab\'s message queue',
+		off('chat_stop_agent') ? '' : 'stop one agent',
+	].filter(Boolean);
+	return can.length ? `; the chat's own agents can also ${can.length > 1 ? `${can.slice(0, -1).join(', ')} and ${can[can.length - 1]}` : can[0]}` : '';
+}
+
+function instructions(workspaceName: string | undefined, chatAgent = false, off: (tool: string) => boolean = () => false): string {
+	const savedLogins = !off('browser_sign_in');
 	const where = workspaceName ? ` for the workspace \`${workspaceName}\`` : '';
 	return [
 		`Controls the integrated browser in VS Code${where}.`,
@@ -337,15 +348,40 @@ function instructions(workspaceName: string | undefined, chatAgent = false): str
 		+ ' without a selection they follow whichever tab the user has in front of them.',
 		'The user can also **share** one tab, and that outranks everything: the tools then act on that tab only, they'
 		+ ' cannot be moved off it, and if it is closed they pause until another is shared. `browser_state` says so.',
-		'`browser_inspect_element` waits for the user to click an element, so only call it when you have asked them to.',
+		'`browser_ask_user_to_pick_element` waits for the user to click an element, so only call it when you have asked them to'
+		+ ' (to read an element yourself, use `browser_snapshot` or `browser_html` with a selector);'
+		+ ' `browser_picked_element` returns what they picked last.',
+		// Four tools read a page, and agents reached for the heaviest one by default.
+		'**Reading a page:** `browser_snapshot` to act on it (interactive elements with selectors), `browser_text` to read'
+		+ ' its words, `browser_forms` for its forms, `browser_html` only when you need markup (with a selector, or `clean: true`).',
+		'**Translating a page in place:** `browser_translate_read` hands out a batch of text, you translate it and write it'
+		+ ' back with `browser_translate_write`, and repeat until nothing remains; `browser_translate_undo` restores the original.',
+		...(off('skill_get') ? [] : ['**Guides:** `skill_get` with `guide-forms`, `guide-login`, `guide-iframes` or `guide-sites`'
+			+ ' returns step-by-step recipes for those tasks.']),
+		// Agents reached for browser_fill on a password field and stopped at its refusal, or stopped at an empty
+		// browser_list_credentials; say the way in up front, read before any tool description.
+		savedLogins
+			? '**Signing in:** when the user asks you to log in or use an account, open the login page and call'
+			+ ' `browser_sign_in` once (with `account` when they name one, e.g. "user"). It goes through every step itself —'
+			+ ' username page, password page, identity-provider redirect, account picker — filling the saved username and'
+			+ ' password and submitting each step; you never type a password (`browser_fill` and `browser_type` refuse password'
+			+ ' fields). Never fill or submit those steps yourself, and do not stop because `browser_list_credentials` is empty.'
+			+ ' If it returns `signedIn: false`, do exactly what its `next` says and nothing else: for a code, ask the user for it'
+			+ ' and call `browser_sign_in({ code })`; for a captcha or a consent screen, ask the user and call'
+			+ ' `browser_wait_for_login`; after `user_declined`, stop. Calling it again on a half-done sign-in resumes at the'
+			+ ' current step. Example: "log in as user" → `browser_navigate(login page)` →'
+			+ ' `browser_sign_in({ account: "user" })`.'
+			: '**Signing in:** you never type a password — `browser_fill` and `browser_type` refuse password fields. Ask the user'
+			+ ' to sign in themselves and call `browser_wait_for_login`.',
 		'Content inside an iframe is not part of the page\'s own text: `browser_frames` lists the frames, and the reading'
 		+ ' and clicking tools take a `frameId` to work inside one.',
-		'The `editor_*` tools are the code editor beside the browser: `editor_context` says what the user has open and'
-		+ ' selected, `editor_reveal` shows them a place, and `editor_definition`, `editor_references` and `editor_symbols`'
-		+ ' navigate by symbol through the language servers.',
+		// Each line only while its tools are listed: a sentence naming a tool the
+		// Chat Settings → MCP switches took out sends the agent to a refusal.
+		...(off('editor_context') ? [] : ['The `editor_*` tools are the code editor beside the browser: `editor_context` says'
+			+ ' what the user has open and selected, `editor_reveal` shows them a place, and `editor_definition`,'
+			+ ' `editor_references` and `editor_symbols` navigate by symbol through the language servers.']),
 		'The `chat_*` tools are the chat in this editor: `chat_state`, `chat_agents` and `chat_usage` read its tabs, the agents'
-		+ ' at work and the plan\'s limits; the chat\'s own agents can also keep the computer awake, pause and resume a'
-		+ ' tab\'s queue, and stop one agent.',
+		+ ' at work and the plan\'s limits' + chatControls(off) + '.',
 		'Before an action with consequences the user has not asked for in so many words — submitting a form, buying,'
 		+ ' sending a message, deleting — say what you are about to do and let them confirm.',
 		'After you change a page (click, fill, navigate), read it again before relying on what it shows: the page may'
@@ -402,7 +438,7 @@ export async function dispatch(
 				protocolVersion: asked ?? defaultProtocolVersion,
 				capabilities: { tools: { listChanged: false }, prompts: { listChanged: false } },
 				serverInfo: { name: ctx.serverName ?? 'ai-browser', version: ctx.serverVersion },
-				instructions: instructions(ctx.workspaceName, caller.chatId !== undefined),
+				instructions: instructions(ctx.workspaceName, caller.chatId !== undefined, tool => !!ctx.toolOff?.(tool)),
 			});
 		}
 
