@@ -33,6 +33,11 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.2.4 — 2026-12-15
+
+- **Agent downloads** — `browser_download` saves a file from a link, button or URL. Downloads ask for approval by default and go to a temporary project folder or a folder you choose. Duplicate names get a numbered suffix.
+- **Saved accounts and permissions** — When several logins match, `browser_sign_in` can offer accounts the agent is permitted to see. Logins & passkeys makes it easier to manage each agent’s access and groups `www` and bare hostnames together.
+
 ## 1.2.3 — 2026-12-12
 
 - **Agents sign in with your saved logins** — one `browser_sign_in` call takes the whole sign-in: username page, password page, account picker, "Stay signed in?", a code you give it. It stops for a captcha, a consent screen or a code it does not have, and never sees a password. `browser_list_credentials` shows the accounts an agent may use.

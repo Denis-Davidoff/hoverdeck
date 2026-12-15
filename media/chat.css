@@ -9896,7 +9896,7 @@ details[open] > summary.json-line > .codicon-chevron-right { transform: rotate(9
 
 /* Chat Settings → Logins & passkeys. */
 /* Built from the keep-awake popup's pieces: a hero with the count, one grouped list with
-   hairlines, tinted tiles, chips and segments instead of dropdowns. A row's actions show on hover
+   hairlines, tinted tiles, chips and compact permission controls. A row's actions show on hover
    (always where there is no hover); only a shared login's agent chip and "…" stay. */
 .logins-settings { --lg-line: color-mix(in srgb, var(--vscode-foreground) 10%, transparent); --lg-fill: color-mix(in srgb, var(--vscode-foreground) 4%, transparent); --lg-fill-hover: color-mix(in srgb, var(--vscode-foreground) 8%, transparent); }
 .logins-hero {
@@ -9936,6 +9936,7 @@ button.logins-pill {
 	border: 1px solid var(--lg-line, color-mix(in srgb, var(--vscode-foreground) 11%, transparent));
 	background: var(--lg-fill, color-mix(in srgb, var(--vscode-foreground) 3%, transparent));
 }
+.logins-optional[hidden] { display: none; }
 .logins-list:has(> .security-sites-empty:only-child) { border: 0; background: none; }
 .logins-list > .security-sites-empty, .logins-list > .feature-settings-note { padding: 8px 14px; margin: 0; }
 .logins-item { position: relative; display: flex; align-items: center; gap: 11px; padding: 8px 8px 8px 12px; min-width: 0; transition: background-color .12s; }
@@ -10025,11 +10026,17 @@ button.logins-agent-chip {
 .logins-site-fold .codicon { font-size: 14px; }
 
 /* the agent access editor under a row */
-.logins-access { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px 51px; }
-.logins-access-head { display: flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--vscode-charts-blue, #3794ff); }
-.logins-access-head .codicon { font-size: 13px; }
-.logins-chip-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.logins-chip-label { flex: none; width: 38px; font-size: 11px; color: var(--fg-3); }
+.logins-access {
+	display: grid; gap: 12px; margin: 0 8px 8px; padding: 12px;
+	border: 1px solid var(--lg-line); border-radius: 9px;
+	background: var(--vscode-editor-background, var(--surface));
+}
+.logins-access-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.logins-access-head { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; font-size: 13px; }
+.logins-access-head .codicon { color: var(--vscode-charts-blue, #3794ff); font-size: 15px; }
+.logins-access-hint { color: var(--fg-3); font-size: 11px; }
+.logins-agent-picker { display: grid; gap: 6px; min-width: 0; }
+.logins-agent-label { font-size: 11px; font-weight: 600; color: var(--fg-3); }
 .logins-chips { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; }
 button.logins-chip {
 	display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px;
@@ -10038,18 +10045,15 @@ button.logins-chip {
 }
 .logins-chip .codicon { font-size: 12px; }
 .logins-chip:hover { background: var(--lg-fill-hover); }
-.logins-chip.dimmed { opacity: .5; }
 .logins-chip.selected, .logins-chip.selected:hover {
 	background: var(--vscode-button-background); border-color: var(--vscode-button-background); color: var(--vscode-button-foreground);
 }
 .logins-chip:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
-.logins-perm { border: 1px solid var(--lg-line); border-radius: 10px; background: var(--vscode-editorWidget-background, var(--surface)); overflow: hidden; }
-.logins-perm-head { display: flex; align-items: center; gap: 10px; padding: 9px 10px; flex-wrap: wrap; }
-.logins-perm-icon { --tone: var(--vscode-charts-blue); flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, transparent); }
-.logins-perm-icon .codicon { font-size: 14px; }
-.logins-perm.off .logins-perm-icon { --tone: var(--fg-3); }
-.logins-perm-text { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.logins-perm-text strong { font-size: 12.5px; font-weight: 600; }
+.logins-permissions { border-block: 1px solid var(--lg-line); }
+.logins-perm + .logins-perm { border-top: 1px solid var(--lg-line); }
+.logins-perm-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 9px 0; }
+.logins-perm-text { flex: 1 1 150px; min-width: 0; display: grid; gap: 2px; }
+.logins-perm-text strong { font-size: 12px; font-weight: 600; }
 .logins-perm-note { font-size: 11.5px; line-height: 1.35; color: var(--fg-3); }
 .logins-segs { flex: none; display: inline-flex; padding: 2px; border-radius: 8px; background: var(--lg-fill-hover); }
 button.logins-seg {
@@ -10061,20 +10065,20 @@ button.logins-seg {
 .logins-seg.ask.on { color: var(--vscode-charts-yellow, #cca700); }
 .logins-seg.allow.on { color: var(--vscode-charts-green, #388a34); }
 .logins-seg:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-.logins-perm-more { display: flex; flex-direction: column; gap: 7px; padding: 9px 10px 10px; border-top: 1px solid var(--lg-line); background: var(--lg-fill); }
-.logins-settings :is(.logins-perm-more, .logins-chip-row, button)[hidden] { display: none; }
-.logins-access-buttons { display: flex; align-items: center; gap: 6px; }
-.logins-access-spacer { flex: 1; }
-button.logins-primary, button.logins-quiet {
-	display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 12px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+.logins-seg:disabled { opacity: .55; cursor: default; }
+.logins-perm-more { display: flex; flex-wrap: wrap; gap: 6px 12px; padding: 0 0 9px; }
+.logins-limit { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--fg-3); font-size: 11px; }
+.logins-settings .logins-limit-select { width: auto; height: 26px; font-size: 12px; }
+.logins-settings :is(.logins-perm-more, .logins-limit, button)[hidden] { display: none; }
+.logins-access-actions { display: flex; justify-content: flex-end; }
+button.logins-quiet {
+	display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 10px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
 }
-button.logins-primary { border: 1px solid var(--vscode-button-background); background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-.logins-primary:hover { background: var(--vscode-button-hoverBackground, var(--vscode-button-background)); }
 button.logins-quiet { border: 1px solid var(--lg-line); background: transparent; color: var(--vscode-foreground); }
 .logins-quiet:hover { background: var(--lg-fill-hover); }
 .logins-quiet.danger { color: var(--bad); }
 .logins-quiet.danger:hover { background: color-mix(in srgb, var(--bad) 12%, transparent); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
-.logins-primary:focus-visible, .logins-quiet:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.logins-limit-select:focus-visible, .logins-quiet:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) {
 	.logins-item, .logins-act, .logins-chip, .logins-seg, .logins-pill { transition: none; }
 }

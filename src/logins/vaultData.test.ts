@@ -7,7 +7,7 @@ import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
 import {
 	countConflicts, decideSave, emptyVault, matchLogins, mergeVault, newRevision, originOf, parseVault, passkeysFor,
-	revisionTime,
+	revisionTime, siteOf,
 	putLogin, rpIdMatchesHost, serializeVault, setNeverSave, toStandardBase64, UsernameSteps,
 	type LoginEntry, type PasskeyEntry, type Vault,
 } from './vaultData.ts';
@@ -44,6 +44,23 @@ suite('matchLogins', () => {
 			['http://localhost:3000', 'exact'],
 			['http://localhost:5173', 'sameHost'],
 		]);
+	});
+
+	test('www. and the bare host are one site, on any port', () => {
+		const vault = vaultOf(
+			login('https://www.example.com', 'w', 'a'),
+			login('https://example.com:8443', 'p', 'b'),
+			login('https://www.com', 'other', 'c'),
+		);
+		assert.deepStrictEqual(matchLogins(vault, 'https://example.com/login').map(m => [m.entry.username, m.kind]), [
+			['w', 'sameHost'],
+			['p', 'sameHost'],
+		]);
+		assert.deepStrictEqual(matchLogins(vault, 'https://www.example.com/').map(m => m.kind), ['exact', 'sameHost']);
+		// `www.com` is a domain of its own, not `www.` in front of `com`.
+		assert.deepStrictEqual(matchLogins(vault, 'https://com/'), []);
+		assert.strictEqual(siteOf('https://www.com'), 'www.com');
+		assert.strictEqual(siteOf('http://www.localhost.test:3000'), 'localhost.test');
 	});
 
 	test('never a login of a lookalike or a subdomain', () => {

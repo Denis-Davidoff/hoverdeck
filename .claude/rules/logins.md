@@ -354,7 +354,13 @@ provenance was still per form; the per-value guard is what makes it true, not th
 
 ### Filling
 
-**Matching is exact origin, then the same host on another port or scheme — nothing wider.** The
+**Matching is exact origin, then the same site — the hostname on any port or scheme, a leading
+`www.` folded (`siteOf` in `vaultData.ts`) — nothing wider.** `www.example.com` and `example.com`
+always have one owner, so folding it widens nothing; `www.com` is not folded (the regex needs a dot
+after the rest). The
+manager in Chat Settings groups by the same key (`loginSiteKey` in `chat.ts`, written twice), so the
+accounts of `localhost:3000` and `localhost:5173` sit under one `localhost` heading, each row naming
+its address, and the list under a field offers all of them (asked for, 2026-12-13). The
 matching rule *is* the phishing protection: subdomain matching would need the Public Suffix List
 to be safe (`a.github.io` and `b.github.io` are different parties), and approximating it is how
 it goes wrong. An https login is never offered on an http page except on a local host. A login of
@@ -736,7 +742,8 @@ step". So:
     username used on the earlier step. `id` and `account` choose the login the sign-in *starts*
     with (`matchAccount`, a leaf under test: exact username, exact login name, a username prefix or
     local part, a substring — the last two only from two characters); several on the best tier, or
-    none named and several saved, go to a QuickPick, which is the consent. **An `id` or `account`
+    none named and several saved, return `choose_account` with the fillable matches the agent may
+    see without prompting. The agent chooses an id and retries in the same tab. **An `id` or `account`
     that matches nothing is `no_account_match`**, never "any login": a stale id fell through to the
     only allowed login and signed in as somebody else.
     `ask` asks once per login per call ("Let … sign in as … on …? … the form is submitted").
@@ -785,7 +792,7 @@ step". So:
     that matched by substring once returned the username to an agent with `list` off. **A fragment matches only logins the
     agent may see**; a hidden one needs its whole username or name, or the instant `no_account_match` would let an agent
     guess a hidden username a letter at a time.
-  - **Known and left:** a call cancelled while its modal or picker is open leaves the question up; an "Allow for 1 Hour"
+  - **Known and left:** a call cancelled while its approval modal is open leaves the question up; an "Allow for 1 Hour"
     answered after that still sets the hour (the fill itself does not happen).
   - **The in-page list is taken down around every fill** (`quiet()` on the suggestion script,
     before and after): the fill's own focus moves opened it over the sign-in button, and
@@ -844,7 +851,7 @@ step". So:
   login, agent and permission (`_agentAllowed`), never stored, cleared when the grant is edited.
   One question at a time (`_agentQuestion`); a decline goes to the status bar and tells the model
   not to ask again.
-- **Only into the login's own site** (`matchLogins`: the origin, or the same host on another port),
+- **Only into the login's own site** (`matchLogins`: the origin, or the same site on another port or scheme, `www.` folded),
   never across origins — the user's own "another site" path asks with both addresses, an agent
   has none. Only in VS Code's own browser tabs (the watcher does not reach Chrome). The page is
   checked again after the question; the form is submitted by the extension, step by step.
@@ -856,14 +863,14 @@ step". So:
   / Export as pills, the logins first (a site monogram tile, its colour hashed from the host), the
   page switches last. **The site leads a row, not the account** (asked for): the host is the bold
   line and the username, title and date the small one under it, and the list is sorted by site
-  (`loginSiteKey`: host without scheme or `www.`), then username; passkeys the same, by `rpId`.
+  (`loginSiteKey`: hostname without scheme, port or `www.`), then username; passkeys the same, by `rpId`.
   The search still matches the site, the username and the title. **Several accounts on one site
   are grouped under it** (asked for; `siteGroup` in `createLoginsSettings`, keyed by
   `loginSiteKey`): a heading row — the site's tile, the host, "3 accounts · 1 shared with agents",
   Open and a fold chevron (a click on the row folds too) — then one row per account, led by the
   username, with a small circle of its first letter in the site's colour (`loginAccountMark`),
-  sitting on a guide line from the tile. An account whose address differs from the first one
-  (`http://`, another port, `www.`) names it in its small line. A folded site lists its usernames
+  sitting on a guide line from the tile. When the accounts' addresses differ (`http://`, another
+  port, `www.`) every account names its own in its small line, and the heading names the site. A folded site lists its usernames
   in the heading's line; the fold is kept for this opening of the tab only (`foldedSites`), and a
   search or an open agent-access editor unfolds it. A site with one account stays a plain row. The
   guide line is drawn as segments per row (`::before` / `::after`), not one line over the group, so

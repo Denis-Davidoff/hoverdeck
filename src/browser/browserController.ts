@@ -29,6 +29,8 @@ import { isLanguageCode, maxSingleSegment, pageTitle, type Replacement } from '.
 import { plainInLabel } from '../core/notifyText';
 import { guardEnabled } from '../core/securitySettings';
 import { formatBytes, isSensitiveFile, maxUploadBytes, uploadPathsArgument, uploadVerdict, type UploadPolicy } from './fileUpload';
+import { chooseDownloadName, downloadFolderSetting, downloadTimeout, nameFromContentDisposition, placeDownload, readDownloadPolicy } from './fileDownload';
+import { projectTempDirectory } from '../core/safeFiles';
 import { mainRoot, outsideProject } from '../chat/agentProtocol';
 import * as nodeFs from 'fs';
 import * as nodePath from 'path';
@@ -87,6 +89,19 @@ interface FrameScope {
 	readonly sessionId: string;
 	readonly contextId: number;
 }
+
+/** What a download left in its staging folder, before it is moved to its name. */
+interface DownloadedFile {
+	readonly file: string;
+	readonly suggested?: string;
+	readonly url: string;
+	readonly mimeType?: string;
+	/** Other downloads the same click started, kept rather than dropped. */
+	readonly extras: { readonly file: string; readonly suggested?: string; readonly url?: string }[];
+}
+
+/** The most `browser_download` with a `url` writes; a click's download is the browser's and has no cap here. */
+const maxFetchedDownloadBytes = 2 * 1024 * 1024 * 1024;
 
 function hostOfAddress(address: string): string {
 	try { return new URL(address).hostname || address; } catch { return address; }
@@ -3800,6 +3815,358 @@ export class BrowserController implements vscode.Disposable {
 			const result = await this._onScrollGate(now, () => session.actions.setFiles(selector, frameId, files.map(f => f.path), signal));
 			return { uploaded: result.files, site: host };
 		});
+	}
+
+	/** One download at a time: the download behaviour is set for the whole browser profile, not for one tab. */
+	private _downloadBusy = false;
+	private _downloadQuestion = false;
+	/** Callers the user let download without asking, by `callerKey`. In memory: a reload asks again. */
+	private readonly _downloadApprovals = new Set<string>();
+
+	/**
+	 * Where downloads go: the user's `hoverdeck.downloads.folder`, or a
+	 * temporary folder of the conversation's project under `~/.ai-browser`.
+	 * Read from the user's settings only (application scope, like the guards):
+	 * a cloned repository must not choose where a page's files are written.
+	 */
+	private async _downloadFolder(caller: CallerIdentity): Promise<{ folder: string; temporary: boolean }> {
+		const raw = vscode.workspace.getConfiguration('hoverdeck.downloads').inspect<string>('folder')?.globalValue;
+		const fixed = downloadFolderSetting(raw, nodeOs.homedir());
+		if (fixed) {
+			await nodeFs.promises.mkdir(fixed, { recursive: true });
+			const stat = await nodeFs.promises.stat(fixed);
+			if (!stat.isDirectory()) {
+				throw new Error(`The download folder ${fixed} (hoverdeck.downloads.folder) is not a folder.`);
+			}
+			return { folder: fixed, temporary: false };
+		}
+		const chat = caller.chatId ? this.uploadPolicy?.(caller.chatId) : undefined;
+		const project = mainRoot(chat?.projectRoot) ?? vscode.workspace.workspaceFolders?.find(f => f.uri.scheme === 'file')?.uri.fsPath;
+		return { folder: await projectTempDirectory(project, 'downloads'), temporary: true };
+	}
+
+	/**
+	 * `browser_download`: saves a file from the page without the save dialog.
+	 *
+	 * The built-in browser has no download handler: Electron's default opens a
+	 * save dialog for every download, which an agent cannot answer. So for the
+	 * length of one download the tab's session sets `Page.setDownloadBehavior`
+	 * (`allowAndName`, into a staging folder inside the destination), and puts
+	 * it back to `default` afterwards. `Browser.setDownloadBehavior` would be the
+	 * modern spelling, and VS Code's CDP proxy answers it with `{}` and does
+	 * nothing; the `Page.` one goes through to Electron.
+	 *
+	 * Two ways to start one: `selector`, a native click on the element that
+	 * starts it (a link, a button that builds a blob), or `url`, fetched by the
+	 * extension host with the cookies the tab would send. The `url` route is a
+	 * request the agent addresses, so it goes past the new-site question first,
+	 * as `browser_navigate` does: an address carrying what the agent read is the
+	 * same leak either way.
+	 *
+	 * `hoverdeck.downloads.agentDownloads` decides: deny, ask (our own modal,
+	 * which no CLI rule answers; "Allow in This Conversation" stops it for the
+	 * caller until reload), or allow.
+	 */
+	public async download(input: { selector?: string; url?: string; frameId?: string; filename?: string; timeoutMs?: number }, caller: CallerIdentity, signal?: AbortSignal): Promise<unknown> {
+		const { selector, url, frameId, filename } = input;
+		if (!!selector === !!url) {
+			throw new Error('Pass exactly one of `selector` (the link or button that starts the download) or `url` (the address of the file).');
+		}
+		refuseValueProbe(selector);
+		requireFrameId(frameId);
+		if (url && frameId !== undefined) {
+			throw new Error('`frameId` goes with `selector`; a `url` is fetched on its own.');
+		}
+		const timeoutMs = downloadTimeout(input.timeoutMs);
+		const who = assistantName(caller.kind);
+		const policy = readDownloadPolicy(vscode.workspace.getConfiguration('hoverdeck.downloads').inspect<string>('agentDownloads')?.globalValue);
+		let target: URL | undefined;
+		if (url) {
+			try { target = new URL(url); } catch { throw new Error(`"${url}" is not an address.`); }
+			if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+				throw new Error('Only http and https addresses can be downloaded.');
+			}
+		}
+		if (policy === 'deny') {
+			refuse(vscode.l10n.t('$(shield) Blocked: {0} wanted to download a file', who));
+			throw new Error('Downloads by agents are turned off (hoverdeck.downloads.agentDownloads is "deny"). Ask the user to download the file, or to change that setting.');
+		}
+		if (target) {
+			await this._confirmSite(target, false, caller);
+		}
+		const { tab, host } = await this._withSession(caller, async (session, tab) => ({
+			tab, host: target ? hostOfAddress(target.toString()) : await uploadSite(session, tab, frameId),
+		}));
+		const { folder, temporary } = await this._downloadFolder(caller);
+		const key = callerKey(caller);
+		if (policy === 'ask' && !this._downloadApprovals.has(key)) {
+			if (this._downloadQuestion) {
+				throw new Error('The user is already being asked about a download. Wait for that answer.');
+			}
+			this._downloadQuestion = true;
+			const once = vscode.l10n.t('Download');
+			const always = vscode.l10n.t('Allow in This Conversation');
+			let answer: string | undefined;
+			try {
+				answer = await vscode.window.showWarningMessage(
+					vscode.l10n.t('Let {0} download a file from {1}?', who, plainInLabel(host)),
+					{
+						modal: true,
+						detail: [
+							target
+								? vscode.l10n.t('Address: {0}', addressForQuestion(target.toString()))
+								: vscode.l10n.t('By clicking: {0}', plainInLabel(selector!.slice(0, 300))),
+							vscode.l10n.t('Saved to: {0}', folder),
+							'',
+							vscode.l10n.t('The file is saved, never opened. "Allow in This Conversation" lasts until the window reloads; the rule itself is the setting hoverdeck.downloads.agentDownloads.'),
+						].join('\n'),
+					},
+					once, always,
+				);
+			} finally {
+				this._downloadQuestion = false;
+			}
+			if (answer === always) {
+				this._downloadApprovals.add(key);
+			} else if (answer !== once) {
+				refuse(vscode.l10n.t('$(shield) Blocked: {0} wanted to download a file from {1}', who, plainInLabel(host)));
+				throw new Error('The user declined this download. Do not ask again unless they say so.');
+			}
+		}
+		if (this._downloadBusy) {
+			throw new Error('Another download is in progress. Wait for it to finish, then try again.');
+		}
+		this._downloadBusy = true;
+		const staging = await nodeFs.promises.mkdtemp(nodePath.join(folder, '.hoverdeck-download-'));
+		try {
+			const done = await this._withSession(caller, async (session, now) => {
+				if (now !== tab || (target ? false : await uploadSite(session, now, frameId) !== host)) {
+					throw new Error('The tab or its site changed while the user was asked; nothing was downloaded.');
+				}
+				return target
+					? this._fetchDownload(session, now, target, staging, timeoutMs, signal)
+					: this._clickDownload(session, now, selector!, frameId, staging, timeoutMs, signal);
+			});
+			const name = chooseDownloadName(filename, done.suggested, done.url);
+			const saved = await placeDownload(done.file, folder, name);
+			const also: string[] = [];
+			for (const extra of done.extras) {
+				also.push(await placeDownload(extra.file, folder, chooseDownloadName(undefined, extra.suggested, extra.url)).catch(() => extra.file));
+			}
+			const size = (await nodeFs.promises.stat(saved)).size;
+			confirm(vscode.l10n.t('$(cloud-download) {0} saved {1}', who, nodePath.basename(saved)));
+			return {
+				saved,
+				name: nodePath.basename(saved),
+				size,
+				folder,
+				temporary,
+				site: host,
+				...(done.url ? { url: done.url } : {}),
+				...(done.mimeType ? { mimeType: done.mimeType } : {}),
+				...(also.length ? { alsoSaved: also } : {}),
+				...(!done.suggested && !done.url && !filename ? { note: 'The download started in another tab, so its name was not reported; pass `filename` next time to name it.' } : {}),
+				nextSteps: 'The file is on disk at `saved`; read it from there. It was not opened.',
+			};
+		} finally {
+			this._downloadBusy = false;
+			// Removed only when empty: a download someone else started in these seconds lands here too.
+			await nodeFs.promises.rmdir(staging).catch(() => undefined);
+		}
+	}
+
+	/**
+	 * A click that starts a download, with the behaviour set around it. Every
+	 * download of the browser profile goes to `staging` while it is set, so the
+	 * wait is for the first one this tab reports after the click; any other
+	 * download this tab starts meanwhile is kept and reported, not dropped.
+	 */
+	private async _clickDownload(session: TabSession, tab: vscode.BrowserTab, selector: string, frameId: string | undefined, staging: string, timeoutMs: number, signal?: AbortSignal): Promise<DownloadedFile> {
+		const begun = new Map<string, { suggested?: string; url?: string }>();
+		const states = new Map<string, string>();
+		let first: string | undefined;
+		let wake: (() => void) | undefined;
+		const poke = () => { wake?.(); };
+		const subscriptions = [
+			session.client.on('Page.downloadWillBegin', (params: any) => {
+				if (typeof params?.guid !== 'string') { return; }
+				begun.set(params.guid, { suggested: params.suggestedFilename, url: params.url });
+				first ??= params.guid;
+				poke();
+			}),
+			session.client.on('Page.downloadProgress', (params: any) => {
+				if (typeof params?.guid === 'string' && typeof params.state === 'string') {
+					states.set(params.guid, params.state);
+					poke();
+				}
+			}),
+			// A download never commits a document; a click that does opened a page instead.
+			session.client.on('Page.frameNavigated', (params: any, from) => {
+				if ((from === undefined || from === session.sessionId) && params?.frame && !params.frame.parentId) {
+					navigatedTo ??= typeof params.frame.url === 'string' ? params.frame.url : '';
+					navigatedAt ??= Date.now();
+				}
+			}),
+		];
+		let navigatedTo: string | undefined;
+		let navigatedAt: number | undefined;
+		const deadline = Date.now() + timeoutMs;
+		const startBy = Math.min(deadline, Date.now() + 15_000);
+		const pause = (ms: number) => new Promise<void>(resolve => {
+			const timer = setTimeout(() => { wake = undefined; resolve(); }, ms);
+			wake = () => { clearTimeout(timer); wake = undefined; resolve(); };
+		});
+		const fileOf = (guid: string) => nodePath.join(staging, guid);
+		// A file that is there and no longer growing, for a host that sends no progress events.
+		// Used only for a download that has had no progress event at all: a stalled
+		// transfer looks exactly like a finished one on disk, so an event, when
+		// there is one, is the only word on "completed".
+		const sizes = new Map<string, { size: number; same: number }>();
+		const settledOnDisk = async (guid: string): Promise<boolean> => {
+			if (states.has(guid)) { return false; }
+			const size = await nodeFs.promises.stat(fileOf(guid)).then(s => s.isFile() ? s.size : -1, () => -1);
+			const partial = await nodeFs.promises.stat(`${fileOf(guid)}.crdownload`).then(() => true, () => false);
+			const before = sizes.get(guid);
+			const same = before && before.size === size ? before.same + 1 : 0;
+			sizes.set(guid, { size, same });
+			return size >= 0 && !partial && same >= 4;
+		};
+		try {
+			await withTimeout(session.client.send('Page.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: staging }, session.sessionId),
+				5_000, 'Setting the download folder');
+			await this._onScrollGate(tab, () => session.actions.pointerAction('click', selector, frameId, undefined, signal));
+			while (!first) {
+				if (signal?.aborted) { throw new Error('The download was cancelled.'); }
+				// A download this tab's session never reports — a link with
+				// target=_blank downloads from a new tab, whose events go to that
+				// tab's own target — still lands here, since the behaviour is the
+				// profile's. Adopted by its file; its name is not known.
+				const unseen = (await nodeFs.promises.readdir(staging).catch(() => [] as string[]))
+					.map(entry => entry.replace(/\.crdownload$/, '')).find(entry => !begun.has(entry));
+				if (unseen) {
+					begun.set(unseen, {});
+					first = unseen;
+					break;
+				}
+				if (navigatedAt !== undefined && Date.now() - navigatedAt > 1_500) {
+					throw new Error(`The click opened a page instead of starting a download${navigatedTo ? ` (${navigatedTo})` : ''}. `
+						+ 'Read the page again: the download may be one more click away.');
+				}
+				if (Date.now() >= startBy) {
+					throw new Error('The click did not start a download within 15 seconds. Read the page again: it may have opened a new page or a dialog, '
+						+ 'or the link may need another click. If you know the file\'s address, pass it as `url` instead.');
+				}
+				await pause(250);
+			}
+			const guid = first;
+			for (;;) {
+				const state = states.get(guid);
+				if (state === 'completed' || await settledOnDisk(guid)) {
+					break;
+				}
+				if (state === 'canceled') {
+					throw new Error('The browser cancelled the download (the server may have refused it, or the page aborted it).');
+				}
+				if (signal?.aborted) { throw new Error('The download was cancelled.'); }
+				if (Date.now() >= deadline) {
+					throw new Error(`The download did not finish within ${Math.round(timeoutMs / 1000)} seconds. A big file needs a larger timeoutMs; `
+						+ 'a download the browser holds back (a blocked file type, too many downloads at once) never finishes — ask the user to look at the page.');
+				}
+				await pause(500);
+			}
+			const extras: DownloadedFile['extras'] = [];
+			for (const [other, info] of begun) {
+				if (other !== guid && (states.get(other) === 'completed' || await settledOnDisk(other))) {
+					extras.push({ file: fileOf(other), suggested: info.suggested, url: info.url });
+				}
+			}
+			const info = begun.get(guid)!;
+			return { file: fileOf(guid), suggested: info.suggested, url: info.url ?? '', extras };
+		} catch (error) {
+			// What this call started and did not finish; anything else in the folder is left for its owner.
+			if (first && states.get(first) !== 'completed') {
+				await nodeFs.promises.rm(fileOf(first), { force: true }).catch(() => undefined);
+				await nodeFs.promises.rm(`${fileOf(first)}.crdownload`, { force: true }).catch(() => undefined);
+			}
+			throw error;
+		} finally {
+			for (const subscription of subscriptions) { subscription.dispose(); }
+			await withTimeout(session.client.send('Page.setDownloadBehavior', { behavior: 'default' }, session.sessionId), 5_000, 'Resetting the download folder')
+				.catch(() => undefined);
+		}
+	}
+
+	/**
+	 * A file at an address, fetched by the extension host with the cookies the
+	 * tab holds for it, the tab's user agent and the page as referrer — what the
+	 * browser would send for a typed address. Streamed to `staging`, at most
+	 * `maxFetchedDownloadBytes`.
+	 */
+	private async _fetchDownload(session: TabSession, tab: vscode.BrowserTab, target: URL, staging: string, timeoutMs: number, signal?: AbortSignal): Promise<DownloadedFile> {
+		const send = (method: string, params?: object) => withTimeout(session.client.send(method, params ?? {}, session.sessionId), 5_000, method);
+		const cookies: { name: string; value: string }[] = (await send('Network.getCookies', { urls: [target.toString()] }).catch(() => undefined))?.cookies ?? [];
+		const userAgent = (await send('Runtime.evaluate', { expression: 'navigator.userAgent', returnByValue: true }).catch(() => undefined))?.result?.value;
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), timeoutMs);
+		const onAbort = () => controller.abort();
+		signal?.addEventListener('abort', onAbort, { once: true });
+		const file = nodePath.join(staging, 'fetched');
+		try {
+			const headers: Record<string, string> = {};
+			if (cookies.length) { headers.Cookie = cookies.map(c => `${c.name}=${c.value}`).join('; '); }
+			if (typeof userAgent === 'string') { headers['User-Agent'] = userAgent; }
+			if (tab.url && /^https?:/.test(tab.url)) { headers.Referer = tab.url; }
+			let response: Response;
+			try {
+				response = await fetch(target, { headers, redirect: 'follow', signal: controller.signal });
+			} catch (error) {
+				throw new Error(controller.signal.aborted
+					? (signal?.aborted ? 'The download was cancelled.' : `The download did not finish within ${Math.round(timeoutMs / 1000)} seconds.`)
+					: `The request failed: ${error instanceof Error ? error.message : String(error)}`);
+			}
+			if (!response.ok || !response.body) {
+				throw new Error(`The server answered ${response.status} ${response.statusText}; nothing was saved.`);
+			}
+			const declared = Number(response.headers.get('content-length'));
+			if (Number.isFinite(declared) && declared > maxFetchedDownloadBytes) {
+				throw new Error(`The file is ${formatBytes(declared)}; at most ${formatBytes(maxFetchedDownloadBytes)} can be downloaded this way.`);
+			}
+			const out = await nodeFs.promises.open(file, 'wx', 0o600);
+			let written = 0;
+			try {
+				const reader = response.body.getReader();
+				for (;;) {
+					let chunk: Awaited<ReturnType<typeof reader.read>>;
+					try {
+						chunk = await reader.read();
+					} catch {
+						throw new Error(signal?.aborted ? 'The download was cancelled.' : `The download did not finish within ${Math.round(timeoutMs / 1000)} seconds.`);
+					}
+					if (chunk.done) { break; }
+					written += chunk.value.byteLength;
+					if (written > maxFetchedDownloadBytes) {
+						controller.abort();
+						throw new Error(`The file is larger than ${formatBytes(maxFetchedDownloadBytes)}; nothing was saved.`);
+					}
+					await out.write(chunk.value);
+				}
+			} finally {
+				await out.close();
+			}
+			return {
+				file,
+				suggested: nameFromContentDisposition(response.headers.get('content-disposition')),
+				url: response.url || target.toString(),
+				mimeType: response.headers.get('content-type')?.split(';')[0].trim() || undefined,
+				extras: [],
+			};
+		} catch (error) {
+			await nodeFs.promises.rm(file, { force: true }).catch(() => undefined);
+			throw error;
+		} finally {
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', onAbort);
+		}
 	}
 
 	/**

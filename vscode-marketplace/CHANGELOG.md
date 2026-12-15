@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.4
+
+HoverDeck 1.2.4 adds agent downloads with approval and a configurable destination, improves saved account selection, and makes per-agent login permissions easier to manage.
+
 ## 1.2.3
 
 Agents sign in with saved logins through one browser_sign_in call (every step; they stop for a captcha, consent or code, and never see a password), and browser_list_credentials lists the accounts they may use. Logins & passkeys lists logins by site and groups several accounts of one site. Renamed tools — update any permission rule naming an old one: browser_text_segments, browser_replace_text, browser_restore_text → browser_translate_read, browser_translate_write, browser_translate_undo; browser_inspect_element → browser_ask_user_to_pick_element; browser_selected_element → browser_picked_element; chat_pause, chat_resume → chat_hold_queue, chat_release_queue.

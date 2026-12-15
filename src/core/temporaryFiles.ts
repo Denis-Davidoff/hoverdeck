@@ -121,7 +121,9 @@ export async function temporaryStorage(options: {
   if (!await realDirectory(owner)) { continue; }
   candidates.push({ directory: path.join(owner, 'captures'), pattern: /\.png$|^[a-f0-9-]+\.(mp4|webm)$|^voice-[a-f0-9-]+\.m4a$/i },
    { directory: path.join(owner, 'reports'), pattern: /^(element|chat)-[a-z0-9-]+\.md$/ },
-   { directory: path.join(owner, 'files'), pattern: /./, trackedOnly: true });
+   { directory: path.join(owner, 'files'), pattern: /./, trackedOnly: true },
+   // browser_download's temporary folder: an agent may read a file later, so nothing sweeps it; manual cleanup only.
+   { directory: path.join(owner, 'downloads'), pattern: /^[^.]/ });
  }
  for (let index = firstCandidate; index < candidates.length; index++) { candidates[index].base = root; }
  }

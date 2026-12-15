@@ -1198,10 +1198,10 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 	}
 
 	/** Changes the stored grants under one chain, so two quick edits cannot write over each other. */
-	private _editAccess(change: (store: Map<string, LoginAgentAccess>) => void, announce = true): Promise<void> {
+	private _editAccess(change: (store: Map<string, LoginAgentAccess>) => void | Promise<void>, announce = true): Promise<void> {
 		const run = this._accessWrites.then(async () => {
 			const store = readAgentAccessStore(this._state.get(agentAccessKey));
-			change(store);
+			await change(store);
 			await this._state.update(agentAccessKey, store.size ? Object.fromEntries(store) : undefined);
 			if (announce) {
 				this._accessChanged.fire();
@@ -1333,7 +1333,7 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 	 * the step the page is on. The password goes from the vault into the page's
 	 * field; the answer never carries it, and the username only where the agent
 	 * may see the account (or named it). Only into the login's own site
-	 * (`matchLogins`: the same origin, or the same host on another port).
+	 * (`matchLogins`: the same origin, or the same site — any port or scheme, `www.` folded).
 	 */
 	private async _agentSignIn(agent: string, request: SignInRequest, rawTab: unknown, signal?: AbortSignal): Promise<SignInResult> {
 		if (!settings().enabled) {
@@ -1352,7 +1352,7 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 		}
 		const name = assistantName(agent as ClientKind);
 		const run: SignInRun = { steps: [], used: [], consented: new Set(), spent: new Set(), acted: new Set(), passwordSent: new Set() };
-		const finish = (stage: SignInStage, reason?: SignInReason): SignInResult => {
+		const finish = (stage: SignInStage, reason?: SignInReason, accounts?: SignInResult['accounts']): SignInResult => {
 			const current = run.current;
 			const host = hostOf(watched.pageOrigin ?? '') ?? watched.pageOrigin ?? 'this site';
 			if (!reason && current) {
@@ -1363,7 +1363,8 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 				...(current?.mayName ? { username: current.entry.username } : {}),
 				...(tab.url ? { url: tab.url } : {}),
 				steps: [...run.steps],
-				next: signInNext(stage, reason, host),
+				...(accounts?.length ? { accounts } : {}),
+				next: signInNext(stage, reason, host, !!accounts?.length),
 			};
 		};
 		let previous: string | undefined;
@@ -1453,7 +1454,7 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 					}
 					const pick = await this._signInLogin(agent, look.origin, request, run, tab);
 					if ('reason' in pick) {
-						return finish(kind, pick.reason);
+						return finish(kind, pick.reason, pick.accounts);
 					}
 					// A question can stand open for a long time: a call cancelled meanwhile
 					// fills nothing, whatever the answer.
@@ -1554,10 +1555,11 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 	 * here (a password page after its username page), else one saved for this
 	 * origin — by `id`, by the agent's `account` hint, by the username used on an
 	 * earlier step (the identity provider's login for the same person), or the
-	 * user picks. Asks where the grant says to ask, once per login per call.
+	 * agent chooses from the visible matches. Asks where the grant says to
+	 * ask, once per login per call.
 	 */
 	private async _signInLogin(agent: string, origin: string, request: SignInRequest, run: SignInRun, tab: vscode.BrowserTab):
-		Promise<{ entry: LoginEntry; mode: 'ask' | 'allow' | 'allowedForAnHour' } | { reason: SignInReason }> {
+		Promise<{ entry: LoginEntry; mode: 'ask' | 'allow' | 'allowedForAnHour' } | { reason: SignInReason; accounts?: SignInResult['accounts'] }> {
 		const vault = await this._vault.read();
 		const access = await this._liveAccess();
 		const matched = matchLogins(vault, origin).map(m => m.entry);
@@ -1601,37 +1603,21 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 			const same = fillable.filter(c => run.used.some(u => u.toLowerCase() === c.entry.username.toLowerCase()));
 			options = same.length ? same : fillable;
 		}
-		let chosen = options.length === 1 ? options[0] : undefined;
-		let pickedByUser = false;
-		if (!chosen) {
-			// Several: the user picks, and picking is the consent. Another question
-			// standing open is no answer from the user: the agent waits and retries.
-			if (this._agentQuestion) {
-				throw new Error('The user is already being asked about a saved login. Wait for that answer, then call browser_sign_in again.');
-			}
-			this._agentQuestion = true;
-			try {
-				const picked = await vscode.window.showQuickPick(options.map(c => ({
-					label: `$(account) ${shownUsername(c.entry.username)}`,
-					description: plainInLabel(c.entry.title ?? c.entry.origin),
-					value: c,
-				})), {
-					title: vscode.l10n.t("{0} wants to sign in on {1} — which login?", name, host),
-					placeHolder: vscode.l10n.t("Pick a login to sign in with, or press Escape to refuse"),
-					ignoreFocusOut: true,
-				});
-				chosen = picked?.value;
-			} finally {
-				this._agentQuestion = false;
-			}
-			if (!chosen) {
-				refuse(vscode.l10n.t("$(shield) Blocked: {0} wanted to sign in on {1}", name, host));
-				return { reason: 'user_declined' };
-			}
-			pickedByUser = true;
-			run.consented.add(chosen.entry.id);
+		if (options.length > 1) {
+			const visible = options.map(({ entry }) => ({
+				entry, mode: this._agentMode(access.get(entry.id), entry.id, agent, 'list'),
+			})).filter(c => c.mode === 'allow' || c.mode === 'allowedForAnHour');
+			this._spend(visible.filter(c => c.mode === 'allow').map(c => c.entry.id), 'list');
+			return {
+				reason: 'choose_account',
+				accounts: visible.map(({ entry }) => ({
+					id: entry.id, origin: entry.origin, username: entry.username,
+					...(entry.title ? { title: entry.title } : {}),
+				})),
+			};
 		}
-		if (chosen.mode === 'ask' && !pickedByUser && !run.consented.has(chosen.entry.id)) {
+		const [chosen] = options;
+		if (chosen.mode === 'ask' && !run.consented.has(chosen.entry.id)) {
 			const answer = await this._askAgent(
 				vscode.l10n.t("Let {0} sign in as {1} on {2}?", name, shownUsername(chosen.entry.username), host),
 				[
@@ -1712,23 +1698,25 @@ class LoginsFeature implements WatcherHandlers, vscode.Disposable {
 				}
 				return;
 			case 'agentAccess': {
-				const vault = await this._read();
-				if (!vault) {
-					return;
-				}
-				if (!vault.logins.some(e => e.id === action.id)) {
-					refuse(vscode.l10n.t("That login was deleted in the meantime."));
-					return;
-				}
-				await this._editAccess(store => {
+				await this._editAccess(async store => {
+					const vault = await this._vault.read();
+					if (!vault.logins.some(e => e.id === action.id)) {
+						throw new Error(vscode.l10n.t("That login was deleted in the meantime."));
+					}
 					const now = Date.now();
 					const old = store.get(action.id);
 					const keep = (kind: AgentPermissionKind) => {
 						const request = action[kind];
 						if (request !== 'keep') {
 							// The uses left as they are now, not as the editor saw them.
-							const left = old?.[kind]?.mode === 'allow' ? old[kind]!.uses : undefined;
-							return request.keepUses && left !== undefined ? { ...request, uses: left } : request;
+							const kept = old?.[kind];
+							const left = kept?.mode === 'allow' ? kept.uses : undefined;
+							const remaining = kept?.until !== undefined ? Math.max(1, kept.until - now) : undefined;
+							return {
+								...request,
+								...(request.keepUses && left !== undefined ? { uses: left } : {}),
+								...(request.keepDuration && remaining !== undefined ? { durationMs: remaining } : {}),
+							};
 						}
 						const kept = old?.[kind];
 						// Kept as it is: its time and its uses are what they were.

@@ -2438,3 +2438,11 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
      `signedIn: true`. Only a step that signs in (a password, a code, an account tile, "stay
      signed in?") makes an empty page a success; after a username the loop waits, and a timeout
      there is `needs_user`.
+624. **`Browser.setDownloadBehavior` through VS Code's CDP proxy** → the proxy answers it with `{}`
+     and does nothing (a `Browser.*` handler of its own, `mainImpl.js`, VS Code 1.150), so the
+     download still opens Electron's save dialog and the agent waits on a dialog it cannot answer.
+     `browser_download` sends `Page.setDownloadBehavior` on the page session, which the proxy
+     forwards to Electron's debugger. See [Downloading files](special-cases.md#downloading-files-from-a-page-browser_download).
+625. **A download behaviour left set** → it is the browser profile's, not the tab's, so every later
+     download in every browser tab — the user's own — goes silently into a staging folder named by
+     GUID. `_clickDownload` resets it to `default` in a `finally`, bounded, on every exit.

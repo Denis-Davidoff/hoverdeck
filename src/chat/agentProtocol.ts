@@ -1890,7 +1890,7 @@ const browserServerTools: ReadonlySet<string> = new Set([
 	'browser_ask_user_to_pick_element', 'browser_navigate', 'browser_press', 'browser_list_credentials', 'browser_sign_in',
 	'browser_recording_pause', 'browser_recording_resume', 'browser_recording_start', 'browser_recording_status', 'browser_recording_stop',
 	'browser_translate_write', 'browser_translate_undo', 'browser_screenshot', 'browser_scroll', 'browser_select_tab', 'browser_picked_element',
-	'browser_set_cookies', 'browser_snapshot', 'browser_state', 'browser_tabs', 'browser_text', 'browser_translate_read', 'browser_type', 'browser_upload_file', 'browser_wait_for', 'browser_wait_for_login',
+	'browser_set_cookies', 'browser_snapshot', 'browser_state', 'browser_tabs', 'browser_text', 'browser_translate_read', 'browser_type', 'browser_upload_file', 'browser_download', 'browser_wait_for', 'browser_wait_for_login',
 	'editor_context', 'editor_definition', 'editor_references', 'editor_reveal', 'editor_symbols',
 	// The chat's reads, which any token holder may make.
 	'chat_state', 'chat_agents', 'chat_usage', 'chat_present_html', 'chat_present_image', 'chat_present_file', 'chat_present_table', 'chat_present_sources', 'chat_present_audio', 'chat_present_video', 'chat_notify', 'chat_progress', 'chat_update_plan', 'chat_present_json', 'chat_present_result', 'chat_cite', 'chat_play_sound', 'chat_alert',

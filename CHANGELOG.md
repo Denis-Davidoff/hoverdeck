@@ -1,5 +1,9 @@
 # Changelog
 
+**1.2.4** — Agents can save files from a browser link, button or URL with `browser_download`. Downloads ask for approval by default and go to a temporary project folder or a folder you choose. Duplicate names get a numbered suffix. When several saved logins match, `browser_sign_in` offers the accounts the agent is permitted to see. Logins & passkeys has clearer per-agent access controls and groups `www` and bare hostnames together.
+
+**Chrome plugin 1.2.4** — The side panel shares the updated Logins & passkeys controls when connected to HoverDeck.
+
 **1.2.3** — Agents sign in with saved logins through one browser_sign_in call (every step; they stop for a captcha, consent or code, and never see a password), and browser_list_credentials lists the accounts they may use. Logins & passkeys lists logins by site and groups several accounts of one site. Renamed tools — update any permission rule naming an old one: browser_text_segments, browser_replace_text, browser_restore_text → browser_translate_read, browser_translate_write, browser_translate_undo; browser_inspect_element → browser_ask_user_to_pick_element; browser_selected_element → browser_picked_element; chat_pause, chat_resume → chat_hold_queue, chat_release_queue.
 
 **Chrome plugin 1.2.3** — Agents sign in with saved logins through one browser_sign_in call (every step; they stop for a captcha, consent or code, and never see a password), and browser_list_credentials lists the accounts they may use. Logins & passkeys lists logins by site and groups several accounts of one site. Renamed tools — update any permission rule naming an old one: browser_text_segments, browser_replace_text, browser_restore_text → browser_translate_read, browser_translate_write, browser_translate_undo; browser_inspect_element → browser_ask_user_to_pick_element; browser_selected_element → browser_picked_element; chat_pause, chat_resume → chat_hold_queue, chat_release_queue.

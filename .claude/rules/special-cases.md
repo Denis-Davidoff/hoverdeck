@@ -312,6 +312,57 @@ permissions already allow. `browser_upload_file` (selector, `paths` — one path
 - Not in Chat Settings → MCP's feature groups (it is a browser tool); not in the toolbar's
   Insert. **Not run inside VS Code yet.**
 
+### Downloading files from a page: `browser_download`
+
+Asked for (2026-12-13): "VS Code asks for a folder; give a rule forbidden / ask / allowed and a fixed
+folder — or even a temporary one". `browser_download` in `mcpServer.ts` (`longRunning`),
+`BrowserController.download` with `_clickDownload` / `_fetchDownload`, the rules in the leaf
+[src/browser/fileDownload.ts](../../src/browser/fileDownload.ts) (under test). Decisions:
+
+- **Why there was a dialog**: the integrated browser's view has no `will-download` handler at all
+  (the only one in VS Code 1.150's `mainImpl.js` is the web page loader's), so Electron's default
+  runs — a save dialog for every download.
+- **`Page.setDownloadBehavior`, set for one download and put back.** `allowAndName` into a staging
+  folder (`.hoverdeck-download-*`) made inside the destination, so the final move is a link in the
+  same file system. `Browser.setDownloadBehavior` is swallowed by the proxy (breaks-silently #624);
+  the `Page.` one is forwarded to Electron's debugger. **The behaviour belongs to the browser
+  profile**, so it is reset to `default` in a `finally` (#625), and one download runs at a time
+  (`_downloadBusy`). A download the user starts in another tab during those seconds lands in staging
+  too; staging is removed only when empty, so it is never lost.
+- **Two ways in.** `selector`: a native click (`pointerAction`, `>>>` and `frameId` as for every
+  action), then the first `Page.downloadWillBegin` of the tab's session, then `downloadProgress`
+  `completed`. A download that only shows up as a file (a `target=_blank` link downloads from a new
+  tab whose events go to that tab's target) is adopted from the staging folder, its name unknown —
+  the result says so. A click that commits a document (`Page.frameNavigated` of the main frame —
+  a download never commits one) fails after 1.5 s instead of 15. `url`: fetched by the extension host
+  with the cookies the tab holds for it (`Network.getCookies`), the page's user agent and the page as
+  referrer, streamed, at most 2 GB. **It goes through `_confirmSite` first**, as `browser_navigate`
+  does: an address the agent writes is the same exfiltration route either way.
+- **Disk completion is a fallback only for a download with no progress event at all**: a stalled
+  transfer looks finished on disk, so once an event has come only `completed` counts; the fallback
+  needs no `.crdownload` and the same size over four polls (2 s).
+- **The rule** is `hoverdeck.downloads.agentDownloads` (`deny` / `ask` / `allow`, default `ask`), the
+  **folder** `hoverdeck.downloads.folder` (absolute or `~`, created if missing; empty = a temporary
+  folder, `projectTempDirectory(project, 'downloads')` under `~/.ai-browser`, listed in Chat Settings →
+  Temporary files and swept by nothing automatically — an agent may read it later). Both are
+  `application`-scoped and read with `inspect().globalValue`: a cloned repository must choose neither
+  where a page's files land nor whether agents may download. Deny refuses (status bar `refuse`), Ask
+  is our own modal naming the site, the address or the clicked selector, and the folder, with
+  **Download** and **Allow in This Conversation** (`_downloadApprovals` by `callerKey`, in memory).
+- **The agent never names a path**: `filename` is reduced to one segment (`safeFileName`:
+  separators and control/bidi characters out, no leading dot, Windows device names prefixed, 180
+  characters with the extension kept), a name without an extension takes the download's, and
+  `placeDownload` never replaces a file (`link` then `copyFile(COPYFILE_EXCL)`, `name (n).ext`).
+  The file is never opened.
+- Not in Chat Settings → MCP's groups (a browser tool, like uploads); in `browserServerTools`.
+- **Measured** in headless Chrome 153 with the compiled `_clickDownload` / `_fetchDownload`: a link,
+  a slow 1 MB download (1.5 s), a `target=_blank` link, a timeout (partial file removed), a click that
+  navigates (refused in 1.8 s), `url` with the tab's cookie and a 403. **A `blob:` download built by a
+  script** left a `.crdownload` that never finished in headless Chrome, with no event in either
+  domain — the timeout message says a held download never finishes. **Not run inside VS Code yet**:
+  check on a real download (and a blob one) that Electron honours `Page.setDownloadBehavior` with no
+  dialog.
+
 ### Native page actions inspired by Stagehand
 
 `src/browser/nativeActions.ts` independently implements the useful deterministic parts of

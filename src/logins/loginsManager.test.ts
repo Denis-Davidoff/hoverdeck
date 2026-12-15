@@ -80,7 +80,7 @@ test('an account hint picks the closest tier of logins, case aside', () => {
 	];
 	assert.deepStrictEqual(matchAccount(logins, 'USER@picto.com').map(l => l.id), ['u']);
 	assert.deepStrictEqual(matchAccount(logins, 'admin').map(l => l.id), ['a'], 'a login name wins over a substring');
-	assert.deepStrictEqual(matchAccount(logins, 'user').map(l => l.id), ['u', 'u2'], 'a username prefix: both, the user picks');
+	assert.deepStrictEqual(matchAccount(logins, 'user').map(l => l.id), ['u', 'u2'], 'a username prefix returns both matches for agent selection');
 	assert.deepStrictEqual(matchAccount(logins, 'second').map(l => l.id), ['u2']);
 	assert.deepStrictEqual(matchAccount(logins, 'nobody'), []);
 	assert.deepStrictEqual(matchAccount(logins, '  ').map(l => l.id), ['a', 'u', 'u2']);
@@ -88,7 +88,7 @@ test('an account hint picks the closest tier of logins, case aside', () => {
 });
 
 test('every way a sign-in stops names a next step, and the risky ones say what not to do', () => {
-	const reasons: SignInReason[] = ['no_login', 'not_allowed', 'user_declined', 'needs_code', 'needs_user', 'rejected', 'timeout', 'no_form', 'wrong_code', 'no_account_match'];
+	const reasons: SignInReason[] = ['no_login', 'not_allowed', 'user_declined', 'needs_code', 'needs_user', 'rejected', 'timeout', 'no_form', 'wrong_code', 'no_account_match', 'choose_account'];
 	for (const reason of reasons) {
 		assert.ok(signInNext('password', reason, 'example.com').length > 20, reason);
 	}
@@ -97,6 +97,8 @@ test('every way a sign-in stops names a next step, and the risky ones say what n
 	assert.match(signInNext('captcha', 'needs_user', 'example.com'), /browser_wait_for_login/);
 	assert.match(signInNext('code', 'needs_code', 'example.com'), /browser_sign_in\(\{ code/);
 	assert.match(signInNext('username', 'no_login', 'example.com'), /example\.com/);
+	assert.match(signInNext('password', 'choose_account', 'example.com', true), /Choose an account from accounts.*browser_sign_in\(\{ id \}\)/);
+	assert.match(signInNext('password', 'choose_account', 'example.com'), /No matching account is visible/);
 	assert.match(signInNext('done', undefined, 'example.com'), /^Signed in/);
 });
 
@@ -107,4 +109,10 @@ test('a request may keep the uses the host holds, never a count the view remembe
 	const withCount = readLoginsAction({ action: 'agentAccess', id: 'a1', agents: 'all', list: 'keep', fill: { mode: 'allow', uses: 2, keepUses: true } });
 	assert.ok(withCount && withCount.action === 'agentAccess');
 	assert.deepStrictEqual(withCount.fill, { mode: 'allow', uses: 2 }, 'an explicit count wins');
+	const keepDuration = readLoginsAction({ action: 'agentAccess', id: 'a1', agents: 'all', list: 'keep', fill: { mode: 'allow', uses: 1, keepDuration: true } });
+	assert.ok(keepDuration && keepDuration.action === 'agentAccess');
+	assert.deepStrictEqual(keepDuration.fill, { mode: 'allow', uses: 1, keepDuration: true });
+	const newDuration = readLoginsAction({ action: 'agentAccess', id: 'a1', agents: 'all', list: 'keep', fill: { mode: 'allow', durationMs: 1000, keepDuration: true } });
+	assert.ok(newDuration && newDuration.action === 'agentAccess');
+	assert.deepStrictEqual(newDuration.fill, { mode: 'allow', durationMs: 1000 }, 'an explicit duration wins');
 });

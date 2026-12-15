@@ -2,7 +2,7 @@
 	"name": "hoverdeck",
 	"displayName": "HoverDeck🏆 AI Agent + Browser + MCP + Chat",
 	"description": "One deck for all your AI agents: Claude Code, Codex, Gemini, OpenCode, Pi, OpenRouter, Ollama and LM Studio in a chat with a browser, Git and terminals — in VS Code, in Chrome and from your phone.",
-	"version": "1.2.3",
+	"version": "1.2.4",
 	"enabledApiProposals": [
 		"externalUriOpener",
 		"browser"
@@ -1016,6 +1016,26 @@
 						"scope": "application",
 						"title": "Confirm Files an Agent Uploads",
 						"markdownDescription": "%configuration.security.confirmUploads.description%"
+					},
+					"hoverdeck.downloads.agentDownloads": {
+						"type": "string",
+						"enum": ["deny", "ask", "allow"],
+						"enumDescriptions": [
+							"%configuration.downloads.agentDownloads.deny%",
+							"%configuration.downloads.agentDownloads.ask%",
+							"%configuration.downloads.agentDownloads.allow%"
+						],
+						"default": "ask",
+						"scope": "application",
+						"title": "Files Agents Download",
+						"markdownDescription": "%configuration.downloads.agentDownloads.description%"
+					},
+					"hoverdeck.downloads.folder": {
+						"type": "string",
+						"default": "",
+						"scope": "application",
+						"title": "Folder for Files Agents Download",
+						"markdownDescription": "%configuration.downloads.folder.description%"
 					},
 					"hoverdeck.chat.connectionPermissions": {
 						"type": "object",

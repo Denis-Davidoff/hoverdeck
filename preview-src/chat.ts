@@ -18852,131 +18852,155 @@ function loginAccessSummary(a: LoginAgentAccessView | undefined): string {
 	return [loginPermissionText('see', a.list), loginPermissionText('fill', a.fill)].filter(Boolean).join('; ') + ` — ${who}`;
 }
 
-/** A row of toggle chips, one chosen: the durations and the counts of the access editor. */
-function loginChoiceChips(label: string, options: ReadonlyArray<readonly [string, string]>, value: string, onChange?: () => void) {
-	let current = value;
-	const box = el('div', { class: 'logins-chips' }); box.setAttribute('role', 'radiogroup'); box.setAttribute('aria-label', label);
-	const chips = options.map(([v, text]) => {
-		const chip = button([text], { class: 'logins-chip icon-only' });
-		chip.setAttribute('role', 'radio');
-		chip.addEventListener('click', () => { current = v; paint(); onChange?.(); });
-		box.append(chip);
-		return [v, chip] as const;
-	});
-	const paint = () => { for (const [v, chip] of chips) { chip.classList.toggle('selected', v === current); chip.setAttribute('aria-checked', String(v === current)); } };
-	paint();
-	return {
-		node: el('div', { class: 'logins-chip-row' }, el('span', { class: 'logins-chip-label', text: label }), box),
-		get value() { return current; },
-	};
-}
+type LoginPermissionChange = Extract<import('../src/logins/loginsManager').LoginsAction, { action: 'agentAccess' }>['list'];
 
-/**
- * The agent access editor of one saved login: who, and the two permissions —
- * see the account, fill it into a form — each off, asked every time or
- * allowed, for how long, and (allowed) how many times. Nothing here is a
- * password, and nothing the agent does gives it one.
- */
+/** Access controls for one saved login. Each control writes its own change. */
 function loginAccessEditor(l: { id: string; agentAccess?: LoginAgentAccessView }, close: () => void): HTMLElement {
 	const old = l.agentAccess;
 	const box = el('div', { class: 'logins-access' });
 	let allAgents = !old || old.agents === 'all';
 	const chosen = new Set<string>(old && old.agents !== 'all' ? old.agents : []);
+	const send = (list: LoginPermissionChange, fill: LoginPermissionChange) => {
+		const agents = allAgents ? 'all' : [...chosen];
+		if (!allAgents && chosen.size === 0) {
+			list = fill = { mode: 'off' };
+		}
+		post({ type: 'logins', action: 'agentAccess', id: l.id, agents, list, fill } as ViewToHost);
+	};
 	const agentChips = el('div', { class: 'logins-chips' });
+	agentChips.setAttribute('role', 'group');
+	agentChips.setAttribute('aria-label', 'Agents');
 	const allChip = button([icon('organization'), 'All agents'], { class: 'logins-chip icon-only' });
+	agentChips.append(allChip);
+	const chips = loginAgentNames.map(([id, name]) => {
+		const chip = button([name], { class: 'logins-chip icon-only' });
+		chip.addEventListener('click', () => {
+			if (allAgents) { allAgents = false; chosen.clear(); }
+			if (chosen.has(id)) { chosen.delete(id); } else { chosen.add(id); }
+			updateAgents();
+		});
+		agentChips.append(chip);
+		return [id, chip] as const;
+	});
+	allChip.addEventListener('click', () => {
+		if (allAgents) { return; }
+		allAgents = true;
+		chosen.clear();
+		updateAgents();
+	});
 	const paintAgents = () => {
-		allChip.classList.toggle('selected', allAgents); allChip.setAttribute('aria-pressed', String(allAgents));
-		for (const chip of agentChips.querySelectorAll<HTMLButtonElement>('[data-agent]')) {
-			const on = !allAgents && chosen.has(chip.dataset.agent!);
-			chip.classList.toggle('selected', on); chip.classList.toggle('dimmed', allAgents); chip.setAttribute('aria-pressed', String(on));
+		for (const [chip, on] of [[allChip, allAgents], ...chips.map(([id, chip]) => [chip, !allAgents && chosen.has(id)] as const)] as const) {
+			chip.classList.toggle('selected', on);
+			chip.setAttribute('aria-pressed', String(on));
 		}
 	};
-	allChip.addEventListener('click', () => { allAgents = !allAgents; paintAgents(); });
-	agentChips.append(allChip);
-	for (const [id, name] of loginAgentNames) {
-		const chip = button([name], { class: 'logins-chip icon-only' });
-		chip.dataset.agent = id;
-		chip.addEventListener('click', () => { if (allAgents) { allAgents = false; chosen.clear(); } if (chosen.has(id)) { chosen.delete(id); } else { chosen.add(id); } paintAgents(); });
-		agentChips.append(chip);
-	}
-	paintAgents();
-	const permission = (kind: 'list' | 'fill', iconName: string, title: string, note: string) => {
+	const permission = (kind: 'list' | 'fill', title: string, note: string) => {
 		const was = old?.[kind];
-		let mode: 'off' | 'ask' | 'allow' = was ? was.mode : 'off';
-		const segs = el('div', { class: 'logins-segs' }); segs.setAttribute('role', 'radiogroup'); segs.setAttribute('aria-label', title);
-		const segButtons = ([['off', 'Off'], ['ask', 'Ask'], ['allow', 'Allowed']] as const).map(([value, text]) => {
+		let mode: 'off' | 'ask' | 'allow' = was?.mode ?? 'off';
+		const submit = (change: LoginPermissionChange) => send(kind === 'list' ? change : 'keep', kind === 'fill' ? change : 'keep');
+		const options = (label: string, values: readonly (readonly [string, string])[], current: string) => {
+			const select = el('select', { class: 'logins-limit-select' });
+			for (const [value, text] of values) {
+				const option = el('option', { text }); option.value = value; select.append(option);
+			}
+			select.value = current;
+			select.setAttribute('aria-label', `${title} — ${label}`);
+			return { select, row: el('label', { class: 'logins-limit' }, el('span', { text: label }), select) };
+		};
+		const duration = options('Duration', [
+			...(was?.until !== undefined ? [['keep', `Until ${new Date(was.until).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`] as const] : []),
+			['forever', 'Always'], ['3600000', '1 hour'], ['86400000', '1 day'], ['604800000', '1 week'], ['2592000000', '30 days'],
+		], was?.until !== undefined ? 'keep' : 'forever');
+		const count = options('Uses', [
+			...(was?.uses !== undefined ? [['keep', was.uses === 0 ? 'Spent' : `${was.uses} left`] as const] : []),
+			['unlimited', 'Unlimited'], ['1', 'Once'], ['3', '3 times'], ['10', '10 times'],
+		], was?.uses !== undefined ? 'keep' : 'unlimited');
+		duration.select.addEventListener('change', () => submit({
+			mode, ...(duration.select.value === 'forever' ? {} : { durationMs: Number(duration.select.value) }), keepUses: true,
+		}));
+		count.select.addEventListener('change', () => submit({
+			mode, keepDuration: true, ...(count.select.value === 'unlimited' ? {} : { uses: Number(count.select.value) }),
+		}));
+		for (const select of [duration.select, count.select]) {
+			// The stored value describes the grant on open. It is not a preset.
+			select.querySelector<HTMLOptionElement>('option[value="keep"]')?.setAttribute('disabled', '');
+		}
+		const segs = el('div', { class: 'logins-segs' });
+		segs.setAttribute('role', 'group'); segs.setAttribute('aria-label', title);
+		const segButtons = ([['off', 'Off'], ['ask', 'Ask'], ['allow', 'Allow']] as const).map(([value, text]) => {
 			const seg = button([text], { class: `logins-seg ${value} icon-only` });
-			seg.setAttribute('role', 'radio');
-			seg.addEventListener('click', () => { mode = value; sync(); });
+			seg.addEventListener('click', () => {
+				if (mode === value) { return; }
+				mode = value;
+				if (mode === 'off') { reset(); } else {
+					count.select.value = 'unlimited';
+					sync();
+				}
+				submit({ mode, keepDuration: true });
+			});
 			segs.append(seg);
 			return [value, seg] as const;
 		});
-		const durations: Array<readonly [string, string]> = [['forever', 'Always'], [String(3600_000), '1 hour'], [String(86_400_000), '1 day'], [String(7 * 86_400_000), '1 week'], [String(30 * 86_400_000), '30 days']];
-		if (was?.until !== undefined) { durations.unshift(['keep', `Until ${new Date(was.until).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`]); }
-		const duration = loginChoiceChips('For', durations, was?.until !== undefined ? 'keep' : 'forever');
-		const uses: Array<readonly [string, string]> = [['unlimited', 'Any number'], ['1', 'Once'], ['3', '3 times'], ['10', '10 times']];
-		if (was?.mode === 'allow' && was.uses !== undefined) { uses.unshift(['keep', was.uses === 0 ? 'Spent' : `${was.uses} left`]); }
-		const count = loginChoiceChips('Times', uses, was?.mode === 'allow' && was.uses !== undefined ? 'keep' : 'unlimited');
-		const more = el('div', { class: 'logins-perm-more' }, duration.node, count.node);
+		const more = el('div', { class: 'logins-perm-more' }, duration.row, count.row);
 		const card = el('div', { class: 'logins-perm' },
 			el('div', { class: 'logins-perm-head' },
-				el('span', { class: `logins-perm-icon tone-${kind === 'list' ? 'blue' : 'yellow'}` }, icon(iconName)),
-				el('span', { class: 'logins-perm-text' }, el('strong', { text: title }), el('span', { class: 'logins-perm-note', text: note })),
+				el('div', { class: 'logins-perm-text' }, el('strong', { text: title }), el('span', { class: 'logins-perm-note', text: note })),
 				segs),
 			more);
 		const sync = () => {
-			for (const [value, seg] of segButtons) { seg.classList.toggle('on', value === mode); seg.setAttribute('aria-checked', String(value === mode)); }
-			card.classList.toggle('off', mode === 'off');
+			const disabled = !allAgents && chosen.size === 0;
+			for (const [value, seg] of segButtons) {
+				seg.classList.toggle('on', value === mode);
+				seg.setAttribute('aria-pressed', String(value === mode));
+				seg.disabled = disabled;
+			}
 			more.hidden = mode === 'off';
-			count.node.hidden = mode !== 'allow';
+			count.row.hidden = mode !== 'allow';
+		};
+		const reset = () => {
+			mode = 'off';
+			duration.select.value = 'forever';
+			count.select.value = 'unlimited';
+			sync();
 		};
 		sync();
-		const request = (): unknown => {
-			const sameTime = duration.value === 'keep' || (duration.value === 'forever' && was?.until === undefined);
-			const sameCount = mode !== 'allow' || count.value === 'keep' || (count.value === 'unlimited' && was?.uses === undefined);
-			if (was && mode === was.mode && sameTime && sameCount) { return 'keep'; }
-			if (mode === 'off') { return { mode: 'off' }; }
-			const durationMs = duration.value === 'keep' ? Math.max(1, (was?.until ?? Date.now()) - Date.now()) : duration.value === 'forever' ? undefined : Number(duration.value);
-			// "Keep" asks the host for the uses it holds now: an agent may have spent
-			// some since this editor opened.
-			const keepUses = mode === 'allow' && count.value === 'keep';
-			const usesValue = mode !== 'allow' || keepUses ? undefined : count.value === 'unlimited' ? undefined : Number(count.value);
-			return { mode, ...(durationMs !== undefined ? { durationMs } : {}), ...(usesValue !== undefined ? { uses: usesValue } : {}), ...(keepUses ? { keepUses: true } : {}) };
-		};
-		return { card, request };
+		return { card, sync, reset };
 	};
-	const see = permission('list', 'eye', 'See the account', 'The site, the username and the login’s name. Never the password.');
-	const fill = permission('fill', 'key', 'Fill sign-in forms', 'HoverDeck types the login into the agent’s page. The agent never gets the password.');
-	const save = button([icon('check'), 'Save'], { class: 'logins-primary icon-only', title: 'Save agent access' });
-	const cancel = button(['Cancel'], { class: 'logins-quiet icon-only' });
-	const removeAll = button([icon('circle-slash'), 'Remove access'], { class: 'logins-quiet danger icon-only', title: 'Take every agent’s access to this login away' });
-	const send = (list: unknown, fillRequest: unknown, agents: unknown) => {
-		post({ type: 'logins', action: 'agentAccess', id: l.id, agents, list, fill: fillRequest } as ViewToHost);
-		close();
+	const see = permission('list', 'See account details', 'Site, username and login name.');
+	const fill = permission('fill', 'Fill sign-in forms', 'Sign in using the saved password, which stays private.');
+	const updateAgents = () => {
+		paintAgents();
+		if (!allAgents && chosen.size === 0) { see.reset(); fill.reset(); } else { see.sync(); fill.sync(); }
+		send('keep', 'keep');
 	};
-	save.addEventListener('click', () => {
-		const agents = allAgents ? 'all' : [...chosen];
-		if (agents !== 'all' && agents.length === 0) { send({ mode: 'off' }, { mode: 'off' }, []); return; }
-		send(see.request(), fill.request(), agents);
+	paintAgents();
+	const remove = button(['Remove access'], { class: 'logins-quiet danger icon-only' });
+	remove.addEventListener('click', () => {
+		see.reset();
+		fill.reset();
+		send({ mode: 'off' }, { mode: 'off' });
 	});
-	cancel.addEventListener('click', close);
-	removeAll.addEventListener('click', () => send({ mode: 'off' }, { mode: 'off' }, 'all'));
-	removeAll.hidden = !old;
-	box.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isComposing) { event.preventDefault(); event.stopPropagation(); close(); } });
+	const done = button(['Done'], { class: 'logins-quiet icon-only' });
+	done.addEventListener('click', close);
+	box.addEventListener('keydown', event => { if (event.key === 'Escape' && !event.isComposing && !(event.target instanceof HTMLSelectElement)) { event.preventDefault(); event.stopPropagation(); close(); } });
 	box.append(
-		el('div', { class: 'logins-access-head' }, icon('hubot'), el('span', { text: 'Agent access' })),
-		el('div', { class: 'logins-chip-row' }, el('span', { class: 'logins-chip-label', text: 'Who' }), agentChips),
-		see.card, fill.card,
-		el('div', { class: 'logins-access-buttons' }, removeAll, el('span', { class: 'logins-access-spacer' }), cancel, save));
+		el('div', { class: 'logins-access-top' },
+			el('div', { class: 'logins-access-head' }, icon('hubot'), el('strong', { text: 'Agent access' })),
+			el('span', { class: 'logins-access-hint', text: 'Changes save automatically' }), done),
+		el('div', { class: 'logins-agent-picker' }, el('span', { class: 'logins-agent-label', text: 'Agents' }), agentChips),
+		el('div', { class: 'logins-permissions' }, see.card, fill.card),
+		el('div', { class: 'logins-access-actions' }, remove));
 	return box;
 }
 
-/** What the logins manager sorts a site by: its host without the scheme or a leading `www.`, so
- *  `https://www.github.com` and `github.com` sit together. The site leads each row, so it leads the order. */
+/** What the logins manager groups and sorts a site by: its hostname without the scheme, the port or a
+ *  leading `www.`, so `http://localhost:3000` and `http://localhost:5173`, or `https://www.github.com`
+ *  and `github.com`, are one site with their accounts together. The same rule as `siteOf` in
+ *  `src/logins/vaultData.ts`, which decides what a fill offers — kept in step by hand. */
 function loginSiteKey(originOrHost: string): string {
 	let host = originOrHost;
-	try { host = new URL(originOrHost).host || originOrHost; } catch { /* already a host (a passkey's rpId) */ }
-	return host.toLowerCase().replace(/^www\./, '');
+	try { host = new URL(originOrHost).hostname || originOrHost; } catch { /* already a host (a passkey's rpId) */ }
+	return host.toLowerCase().replace(/^www\.(?=.+\.)/, '');
 }
 
 /** A site's letter on a tinted tile, its colour fixed by the host so a site is always the same colour. */
@@ -19041,12 +19065,14 @@ function createLoginsSettings(): HTMLElement {
 	const passkeyTitle = el('h3', { class: 'settings-card-title', text: 'Passkeys' });
 	const neverTitle = el('h3', { class: 'settings-card-title', text: 'Never offered to save' });
 	const loginsTitle = el('h3', { class: 'settings-card-title', text: 'Saved logins' });
+	const passkeySection = el('section', { class: 'logins-optional' }, passkeyTitle, passkeyList);
+	const neverSection = el('section', { class: 'logins-optional' }, neverTitle, neverList);
+	passkeySection.hidden = neverSection.hidden = true;
 	content.append(
 		hero,
 		status,
 		loginsTitle, search.field, loginList,
-		passkeyTitle, passkeyList,
-		neverTitle, neverList,
+		passkeySection, neverSection,
 		...settingsCard('In pages', ...rows),
 		el('p', { class: 'feature-settings-note', text: 'Agents see only the logins you share with them (the robot on a row): the account, or a fill HoverDeck makes into the sign-in form for them. No agent ever receives a password. Logins are kept in VS Code’s secret storage (the system keychain). Passwords never reach this view: Copy password goes to the clipboard and is cleared after 45 seconds, and a new password is typed in a VS Code box. The switches are user settings (hoverdeck.logins.*, hoverdeck.passkeys.enabled) a project cannot change.' }));
 	const login = (id: string, op: string) => post({ type: 'logins', action: 'login', id, op } as ViewToHost);
@@ -19055,7 +19081,7 @@ function createLoginsSettings(): HTMLElement {
 	/** The login whose agent access is being edited; its editor is drawn under its row. */
 	let accessEditing: string | undefined;
 	/** The open editor, kept across rebuilds: an agent's use of a login redraws the list,
-	 *  and a fresh editor would drop the choices not yet saved and take the focus (#365). */
+	 *  and a fresh editor would interrupt editing and take the focus (#365). */
 	let accessEditor: { id: string; node: HTMLElement } | undefined;
 	/** Sites whose accounts are folded under their heading, by `loginSiteKey`; for this opening of the tab. */
 	const foldedSites = new Set<string>();
@@ -19091,7 +19117,7 @@ function createLoginsSettings(): HTMLElement {
 		const hostOf = (origin: string) => { try { return new URL(origin).host || origin; } catch { return origin; } };
 		/** One account. On its own it is a whole row led by the site; under a site's heading
 		 *  (`site` given) it is led by the username, and names its address only where it differs. */
-		const loginRow = (l: typeof shown[number], site?: { origin: string; tone: string }): HTMLElement => {
+		const loginRow = (l: typeof shown[number], site?: { origin: string; tone: string; mixed: boolean }): HTMLElement => {
 			const host = hostOf(l.origin);
 			const editing = accessEditing === l.id;
 			const toggleAccess = () => { accessEditing = editing ? undefined : l.id; focusEditor = !editing; drawLists(); };
@@ -19127,7 +19153,7 @@ function createLoginsSettings(): HTMLElement {
 					loginAccountMark(l.username, site.tone),
 					el('span', { class: 'logins-item-text' },
 						el('strong', { text: l.username || '(no username)' }),
-						el('span', { class: 'logins-item-meta', text: [l.origin !== site.origin ? l.origin.replace(/^https:\/\//, '') : '', title, when].filter(Boolean).join(' · ') })),
+						el('span', { class: 'logins-item-meta', text: [site.mixed || l.origin !== site.origin ? l.origin.replace(/^https:\/\//, '') : '', title, when].filter(Boolean).join(' · ') })),
 					actions)
 				: el('div', { class: `logins-item${editing ? ' open' : ''}` },
 					loginMonogram(host),
@@ -19153,6 +19179,8 @@ function createLoginsSettings(): HTMLElement {
 		 *  accounts under it. A search, or an account whose agent access is open, keeps it unfolded. */
 		const siteGroup = (key: string, accounts: typeof shown): HTMLElement => {
 			const first = accounts[0];
+			// One address for all of them names it (`localhost:3000`); several — other ports,
+			// http and https, `www.` — are named by the site, and each account by its address.
 			const hosts = new Set(accounts.map(l => hostOf(l.origin)));
 			const label = hosts.size === 1 ? hostOf(first.origin) : key;
 			const mono = loginMonogram(label);
@@ -19180,7 +19208,7 @@ function createLoginsSettings(): HTMLElement {
 					el('span', { class: 'logins-item-meta', text: [`${accounts.length} accounts`, shared ? `${shared} shared with agents` : '', folded ? accounts.map(l => l.username || '(no username)').join(', ') : ''].filter(Boolean).join(' · ') })),
 				el('span', { class: 'logins-item-actions' }, open, fold));
 			head.addEventListener('click', event => { if (!(event.target as Element).closest('button') && !window.getSelection()?.toString()) { toggle(); } });
-			const group = el('div', { class: `logins-site${folded ? ' folded' : ''}` }, head, ...(folded ? [] : accounts.map(l => loginRow(l, { origin: first.origin, tone }))));
+			const group = el('div', { class: `logins-site${folded ? ' folded' : ''}` }, head, ...(folded ? [] : accounts.map(l => loginRow(l, { origin: first.origin, tone, mixed: hosts.size > 1 || new Set(accounts.map(a => a.origin)).size > 1 }))));
 			group.dataset.site = key;
 			return group;
 		};
@@ -19188,7 +19216,7 @@ function createLoginsSettings(): HTMLElement {
 		for (const l of shown) { const key = loginSiteKey(l.origin); bySite.set(key, [...(bySite.get(key) ?? []), l]); }
 		const items = [...bySite].map(([key, accounts]) => accounts.length === 1 ? loginRow(accounts[0]) : siteGroup(key, accounts));
 		// Gone from the vault, not merely filtered out by the search: a search that
-		// hides the edited login keeps its editor and its unsaved choices.
+		// hides the edited login keeps its editor.
 		if (accessEditor && !view.logins.some(l => l.id === accessEditor?.id)) { accessEditor = undefined; }
 		focusEditor = false;
 		loginList.replaceChildren(...(items.length ? items
@@ -19199,7 +19227,7 @@ function createLoginsSettings(): HTMLElement {
 			const scope = held.login ? `[data-login="${CSS.escape(held.login)}"]` : held.site ? `[data-site="${CSS.escape(held.site)}"] > .logins-site-head` : undefined;
 			if (scope) { loginList.querySelector<HTMLElement>(`${scope} [data-act="${CSS.escape(held.act!)}"]`)?.focus(); }
 		}
-		passkeyTitle.hidden = passkeyList.hidden = view.passkeys.length === 0;
+		passkeySection.hidden = view.passkeys.length === 0;
 		const passkeys = [...view.passkeys].sort((a, b) => loginSiteKey(a.rpId).localeCompare(loginSiteKey(b.rpId)) || a.userName.localeCompare(b.userName, undefined, { sensitivity: 'base' }));
 		passkeyList.replaceChildren(...passkeys.map(p => {
 			const remove = act_('trash', 'Delete passkey…', () => post({ type: 'logins', action: 'deletePasskey', id: p.id }), ' hover-only');
@@ -19208,7 +19236,7 @@ function createLoginsSettings(): HTMLElement {
 				el('span', { class: 'logins-item-text' }, el('strong', { text: p.rpId }), el('span', { class: 'logins-item-meta', text: `${p.userName || '(no name)'} · created ${loginDate(p.created)}` })),
 				el('span', { class: 'logins-item-actions' }, remove));
 		}));
-		neverTitle.hidden = neverList.hidden = view.neverSave.length === 0;
+		neverSection.hidden = view.neverSave.length === 0;
 		neverList.replaceChildren(...view.neverSave.map(origin => {
 			const again = button(['Offer again'], { class: 'logins-quiet icon-only', title: `Offer to save logins on ${origin} again` });
 			again.addEventListener('click', () => post({ type: 'logins', action: 'offerAgain', origin }));

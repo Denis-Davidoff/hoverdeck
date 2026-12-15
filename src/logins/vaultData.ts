@@ -145,6 +145,21 @@ export function hostOf(origin: string): string | undefined {
 }
 
 /**
+ * The site an origin belongs to for matching and grouping: its hostname with
+ * the port and scheme dropped and a leading `www.` folded, so
+ * `http://localhost:3000`, `http://localhost:5173`, `https://www.example.com`
+ * and `https://example.com` read as two sites, not four. `www.` and its parent
+ * always have one owner — whoever holds `example.com` holds `www.example.com` —
+ * which no other subdomain can claim (`a.github.io`), so this is the one
+ * folding that widens nothing. Kept in step with `loginSiteKey` in
+ * `preview-src/chat.ts` by hand (a leaf on each side).
+ */
+export function siteOf(origin: string): string | undefined {
+	const host = hostOf(origin);
+	return host === undefined ? undefined : host.replace(/^www\.(?=.+\.)/, '');
+}
+
+/**
  * Hosts on which plain http is not a downgrade.
  *
  * Kept in step with `localHosts` in `webUrl.ts` by hand — this module may not
@@ -164,8 +179,9 @@ export interface LoginMatch {
 /**
  * The saved logins that belong to a page, best first.
  *
- * **Exact origin, then the same host on another port or scheme — and nothing
- * wider.** A password manager's matching rule *is* its phishing protection: the
+ * **Exact origin, then the same site (`siteOf`: the host on any port or scheme,
+ * `www.` folded) — and nothing wider.** A password manager's matching rule *is*
+ * its phishing protection: the
  * address bar is the only thing that tells `example.com` from
  * `example.com.evil.net`, and a looser rule hands that judgement back to the
  * user at the worst possible moment. Subdomain matching would need the Public
@@ -184,6 +200,7 @@ export function matchLogins(vault: Vault, pageUrl: string): LoginMatch[] {
 		return [];
 	}
 	const pageHost = hostOf(page);
+	const pageSite = siteOf(page);
 	const pageIsHttp = page.startsWith('http:');
 	const exact: LoginMatch[] = [];
 	const sameHost: LoginMatch[] = [];
@@ -192,7 +209,7 @@ export function matchLogins(vault: Vault, pageUrl: string): LoginMatch[] {
 			exact.push({ entry, kind: 'exact' });
 			continue;
 		}
-		if (hostOf(entry.origin) !== pageHost) {
+		if (siteOf(entry.origin) !== pageSite) {
 			continue;
 		}
 		const downgrade = pageIsHttp && entry.origin.startsWith('https:') && !localHosts.has(pageHost ?? '');

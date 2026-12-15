@@ -161,6 +161,8 @@ export function liveAgentAccess(access: LoginAgentAccess, now = Date.now()): Log
 export interface AgentPermissionRequest {
 	readonly mode: AgentPermissionMode;
 	readonly durationMs?: number;
+	/** Retain the current expiration when only the mode or use limit changes. */
+	readonly keepDuration?: true;
 	readonly uses?: number;
 	/**
 	 * Keep the uses left as the host holds them now. An editor left open while an
@@ -188,7 +190,7 @@ function readPermissionRequest(raw: any): AgentPermissionRequest | undefined {
 	}
 	return {
 		mode: raw.mode,
-		...(raw.durationMs !== undefined ? { durationMs: raw.durationMs } : {}),
+		...(raw.durationMs !== undefined ? { durationMs: raw.durationMs } : raw.keepDuration === true ? { keepDuration: true as const } : {}),
 		...(raw.uses !== undefined && raw.mode === 'allow' ? { uses: raw.uses } : {}),
 		...(raw.keepUses === true && raw.uses === undefined && raw.mode === 'allow' ? { keepUses: true as const } : {}),
 	};
@@ -305,7 +307,7 @@ export interface AgentLogin {
 	readonly origin: string;
 	readonly username: string;
 	readonly title?: string;
-	/** `exact`: saved for this very origin; `sameHost`: the same host on another port or scheme. Absent with no site given. */
+	/** `exact`: saved for this very origin; `sameHost`: the same site on another port or scheme, or with/without `www.` (`siteOf`). Absent with no site given. */
 	readonly match?: 'exact' | 'sameHost';
 	/** Whether `browser_sign_in` may sign in with it: after asking the user, without asking, or not at all. */
 	readonly fill: 'ask' | 'allow' | 'off';
@@ -316,11 +318,11 @@ export type SignInStage = 'username' | 'password' | 'code' | 'captcha' | 'consen
 
 /** Why a sign-in stopped short. */
 export type SignInReason = 'no_login' | 'not_allowed' | 'user_declined' | 'needs_code' | 'needs_user'
-	| 'rejected' | 'timeout' | 'no_form' | 'wrong_code' | 'no_account_match';
+	| 'rejected' | 'timeout' | 'no_form' | 'wrong_code' | 'no_account_match' | 'choose_account';
 
 /** What `browser_sign_in` asks for. */
 export interface SignInRequest {
-	/** An id from `browser_list_credentials`. */
+	/** An id from `browser_list_credentials` or `SignInResult.accounts`. */
 	readonly id?: string;
 	/** A username, part of one, or the login's name. */
 	readonly account?: string;
@@ -337,6 +339,8 @@ export interface SignInResult {
 	readonly stage: SignInStage;
 	readonly reason?: SignInReason;
 	readonly username?: string;
+	/** Fillable accounts visible to the agent when a selection is required. */
+	readonly accounts?: readonly Pick<AgentLogin, 'id' | 'origin' | 'username' | 'title'>[];
 	readonly url?: string;
 	/** The steps it went through, in order. */
 	readonly steps: readonly SignInStage[];
@@ -347,7 +351,7 @@ export interface SignInResult {
 /**
  * The login an `account` hint names among `logins`: an exact username, then an
  * exact login name, then a username or name holding it — case aside. Several on
- * the best tier are all returned, and the user picks among them.
+ * the best tier are all returned, and the agent picks among the visible matches.
  */
 export function matchAccount<T extends { readonly username: string; readonly title?: string }>(logins: readonly T[], hint: string): T[] {
 	const wanted = hint.trim().toLowerCase();
@@ -378,7 +382,7 @@ export function matchAccount<T extends { readonly username: string; readonly tit
  * agent that improvises otherwise: it names the call, and says what not to do
  * where the wrong move costs the user (a locked account, an app given access).
  */
-export function signInNext(stage: SignInStage, reason: SignInReason | undefined, host: string): string {
+export function signInNext(stage: SignInStage, reason: SignInReason | undefined, host: string, hasAccounts = false): string {
 	if (!reason) {
 		return 'Signed in. Read the page (browser_snapshot or browser_text) and carry on with what the user asked.';
 	}
@@ -402,10 +406,13 @@ export function signInNext(stage: SignInStage, reason: SignInReason | undefined,
 				+ 'or to allow it in Chat Settings → Logins & passkeys.';
 		case 'user_declined':
 			return 'The user declined. Stop and tell them; do not ask again, and do not ask them to sign in, unless they say so.';
+		case 'choose_account':
+			return hasAccounts
+				? 'Choose an account from accounts using the user’s request and task context, then call browser_sign_in({ id }) on the same tab. Respect any account the user named.'
+				: 'No matching account is visible under your current permissions. If the task gives you a full username or login name you have not tried, call browser_sign_in({ account }); otherwise ask the user to sign in in the browser, then call browser_wait_for_login.';
 		case 'no_account_match':
-			return `None of the saved logins you may sign in with on ${host} matches that account (or that id). Check the name with the user, `
-				+ 'or call browser_list_credentials to see the accounts you may use, then call browser_sign_in again; '
-				+ 'without account, the user picks among them.';
+			return `None of the saved logins you may sign in with on ${host} matches that account (or that id). `
+				+ 'Check the account against the user’s request or call browser_list_credentials, then retry with the correct account or id.';
 		case 'rejected':
 			return 'The site refused the saved credentials (wrong password, or the account is locked). Tell the user; do not retry — '
 				+ 'another attempt with the same password can lock the account.';

@@ -86,6 +86,7 @@ export const toolHints: Readonly<Record<string, ToolHints>> = {
 	browser_list_credentials: read,
 	browser_sign_in: act,
 	browser_upload_file: hints(false, false, false, true),
+	browser_download: hints(false, false, false, true),
 	browser_recording_start: add,
 	browser_recording_pause: set,
 	browser_recording_resume: set,

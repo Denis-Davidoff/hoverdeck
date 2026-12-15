@@ -48,7 +48,7 @@ export async function privateTempDirectory(...segments: string[]): Promise<strin
 }
 
 /** New capture folders are grouped by project beneath the private home root. */
-export function projectTempDirectory(project: string | undefined, category: 'captures' | 'reports' | 'files'): Promise<string> {
+export function projectTempDirectory(project: string | undefined, category: 'captures' | 'reports' | 'files' | 'downloads'): Promise<string> {
  const owner = project ? ['projects', crypto.createHash('sha256').update(path.resolve(project)).digest('hex').slice(0, 16)] : ['shared'];
  return privateTempDirectory(...owner, category);
 }

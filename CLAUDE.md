@@ -452,6 +452,7 @@ The running log of quirks that have no feature section of their own. Loaded with
 - [Session host migration bridge](.claude/rules/special-cases.md#session-host-migration-bridge)
 - [Inline HTML visualizations](.claude/rules/special-cases.md#inline-html-visualizations)
 - [Uploading files into a page: `browser_upload_file`](.claude/rules/special-cases.md#uploading-files-into-a-page-browser_upload_file)
+- [Downloading files from a page: `browser_download`](.claude/rules/special-cases.md#downloading-files-from-a-page-browser_download)
 - [Native page actions inspired by Stagehand](.claude/rules/special-cases.md#native-page-actions-inspired-by-stagehand)
 
 ### [Removed on purpose: do not reintroduce](.claude/rules/removed-on-purpose.md)

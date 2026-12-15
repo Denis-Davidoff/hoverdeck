@@ -54,6 +54,11 @@ Settings:
 | `aiBrowser.security.confirmCookies` | `browser_set_cookies` asks in a modal |
 | `aiBrowser.security.confirmUploads` | `browser_upload_file` asks before a file is put into a page (an agent outside the chat always, a secret-looking file always) — see [Uploading files](special-cases.md#uploading-files-into-a-page-browser_upload_file) |
 
+| Download setting (`application`-scoped) | Default | |
+|---|---|---|
+| `hoverdeck.downloads.agentDownloads` | `ask` | `browser_download`: `deny`, `ask` (our modal) or `allow` — see [Downloading files](special-cases.md#downloading-files-from-a-page-browser_download) |
+| `hoverdeck.downloads.folder` | `""` | where it saves; empty is a temporary folder per project under `~/.ai-browser` |
+
 See [Guards against prompt injection](favorites-cookies-security.md#guards-against-prompt-injection). They are read with
 `inspect().globalValue` (`guardEnabled` in [src/core/securitySettings.ts](../../src/core/securitySettings.ts)),
 so a workspace value is ignored as well as refused: a cloned repository must not switch off a
