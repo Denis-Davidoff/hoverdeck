@@ -33,6 +33,11 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.2.5 — 2026-12-16
+
+- **Brokers: Postgres and SSH for your agent** — save a Postgres or SSH connection in Chat Settings → Brokers, then share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R). The agent queries Postgres in a read-only transaction unless you turn on *Allow changes* for that connection, and on SSH runs only the one action you set up. It never sees a password, key or command.
+- **Reorder Chat Settings** — drag the tabs down the left of Chat Settings into the order you want, or move a focused tab with Alt+↑ / Alt+↓.
+
 ## 1.2.4 — 2026-12-15
 
 - **Agent downloads** — `browser_download` saves a file from a link, button or URL. Downloads ask for approval by default and go to a temporary project folder or a folder you choose. Duplicate names get a numbered suffix.

@@ -76,6 +76,19 @@ website. The Chrome extension's side panel builds the same chat script without i
 xterm.js. node-pty and `@xterm/headless` run only in the VS Code extension. These packages use none
 of VS Code's proposed terminal APIs.
 
+## Brokers — pg, pg-cursor, ssh2 and what they use (MIT, ISC, BSD-3-Clause, Unlicense)
+
+Saved Postgres and SSH connections are driven by [`pg`](https://github.com/brianc/node-postgres) and
+[`pg-cursor`](https://github.com/brianc/node-postgres/tree/master/packages/pg-cursor) (MIT, Brian M.
+Carlson) and [`ssh2`](https://github.com/mscdex/ssh2) (MIT, Brian White), all unmodified, together with
+the packages they load: `pg-protocol`, `pg-types`, `pg-pool`, `pg-connection-string`, `pgpass`,
+`postgres-array`, `postgres-bytea`, `postgres-date`, `postgres-interval`, `xtend`, `asn1` and
+`safer-buffer` (MIT), `pg-int8` and `split2` (ISC), `bcrypt-pbkdf` (BSD-3-Clause) and `tweetnacl`
+(Unlicense). They are bundled into `extension/out/brokers/brokerConnections.js` at build time
+(`scripts/bundle-brokers.mjs`), and the full licence text of each, with its version, ships beside it in
+`extension/out/brokers/brokerConnections.licenses.txt`. They run only in the VS Code extension and the
+desktop app; ssh2's optional native modules are not shipped.
+
 ## adblock-rust (HoverDeck desktop only) — MPL-2.0
 
 The HoverDeck desktop application includes Brave's adblock-rust, through the unmodified N-API

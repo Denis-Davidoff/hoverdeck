@@ -94,6 +94,8 @@ export interface AgentSession extends vscode.Disposable {
  * ever pressed. Read at every start: the port can move with a setting change.
  */
 export interface BrowserServer {
+	readonly dispatchBroker?: (chatId: string, method: 'tools/list' | 'tools/call', params: Record<string, unknown>, signal: AbortSignal) =>
+		Promise<import('../mcp/mcpProtocol').JsonRpcResponse | undefined>;
 	readonly url: string;
 	readonly token: string;
 	readonly chatId?: string;

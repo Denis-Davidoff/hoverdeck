@@ -16,7 +16,7 @@ test('connection chips retain clicks during streaming, manage the correct chat, 
 		button: (children: any[], props: object) => node('button', props, ...children), el: node, icon: (name: string) => name,
 		post: (message: unknown) => posted.push(message), attachmentsRow: row,
 		browserButton: { classList: { toggle() {} } }, plusButton: { classList: { toggle() {} } }, suggestionNode() {}, fileIconsSignature: '', chipShown: (chip: unknown) => chip,
-		isPinChip: () => false, pinChipNode() {}, composerTab: 'chat', composerTerminalAvailable: false, browserPinNode() {}, autosize() {}, toolbarLayoutShape: '', scheduleToolbarLayout() {},
+		isPinChip: () => false, pinChipNode() {}, composerTab: 'chat', composerTerminalAvailable: false, composerBrokersAvailable: false, brokerSnapshot: undefined, brokerChip() {},  browserPinNode() {}, autosize() {}, toolbarLayoutShape: '', scheduleToolbarLayout() {},
 		clipboardClip: undefined, pendingPasteCount: 0,
 	});
 	const state: any = { chatId: 'a', suggestions: [], attachments: [], linkedChats: [{ chatId: 'b', title: 'Research', access: 'readWrite', available: true }] };

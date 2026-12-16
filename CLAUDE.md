@@ -84,8 +84,8 @@ and nothing else here states the delta as a whole:
 - **Removed:** `aiKey`, `@vscode/extension-telemetry`, the web-worker entry point and the
   `isWeb`-only palette gate — see
   [Removed on purpose](.claude/rules/removed-on-purpose.md#removed-on-purpose--do-not-reintroduce). There are no runtime
-  dependencies at all: `node-pty` and xterm are build-time inputs, bundled or staged into the
-  package — see [Build](.claude/rules/build.md#build).
+  dependencies at all: `node-pty`, xterm and the broker drivers (`pg`, `pg-cursor`, `ssh2`) are build-time
+  inputs, bundled or staged into the package — see [Build](.claude/rules/build.md#build).
 - **Added on top:** the element picker and its reports, the screenshots, the hand-over to Claude
   Code and Codex, the MCP server, saved logins and passkeys, and the toolbar menu they live in —
   and, from 0.7, [a chat of our own](.claude/rules/chat-overview.md#the-ai-browser-chat) driving the Claude Code and Codex CLIs

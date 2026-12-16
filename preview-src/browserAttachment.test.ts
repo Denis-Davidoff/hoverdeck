@@ -27,7 +27,7 @@ function fixture() {
 		icon: (name: string) => name, chipIcon: (chip: { kind: string }) => chip.kind,
 		fileIconsSignature: '', chipShown: (chip: unknown) => chip,
 		isPinChip: (chip: { terminalId?: string }) => !!chip.terminalId,
-		pinChipNode: (chip: unknown) => chip, composerTab: 'chat', composerTerminalAvailable: false, clipboardClip: undefined, pendingPasteCount: 0,
+		pinChipNode: (chip: unknown) => chip, composerTab: 'chat', composerTerminalAvailable: false, composerBrokersAvailable: false, brokerSnapshot: undefined, brokerChip() {},  clipboardClip: undefined, pendingPasteCount: 0,
 		browserPinNode: (tab: unknown) => tab,
 		toolbarLayoutShape: '', scheduleToolbarLayout() {},
 		autosize() {}, chipCard() {},

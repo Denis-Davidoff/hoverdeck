@@ -3,14 +3,14 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { toolGroup, toolHints, toolIcons } from './toolMeta.ts';
 
-const toolFiles = ['mcpServer.ts', 'chatTools.ts', 'terminalTools.ts'];
+const toolFiles = ['mcpServer.ts', 'chatTools.ts', 'terminalTools.ts', 'brokerTools.ts'];
 
 /** Every tool name the tool files register, the two templated families expanded. */
 function registeredTools(): Set<string> {
 	const names = new Set<string>();
 	for (const file of toolFiles) {
 		const text = readFileSync(`src/mcp/${file}`, 'utf8');
-		for (const m of text.matchAll(/\bname: '((?:browser|editor|chat|terminal|skill)_[a-z_]+)'/g)) {
+		for (const m of text.matchAll(/\bname: '((?:browser|editor|chat|terminal|skill|broker)_[a-z_]+)'/g)) {
 			names.add(m[1]);
 		}
 	}

@@ -458,6 +458,96 @@ AI_BROWSER_TEST_CHROME='/Applications/Google Chrome.app/Contents/MacOS/Google Ch
 The browser test uses a temporary profile; its cross-origin fixture listens only on loopback.
 It does not touch the user's Chrome profile or expose a network debugging port.
 
+### Brokers: saved Postgres and SSH connections shared with a chat
+
+The composer's **Brokers** tab (Alt+R) and Chat Settings → **Brokers**. Code: `src/brokers/` (store, connections,
+`brokerSetup.ts` — a leaf under test), `src/mcp/brokerTools.ts`, `renderBrokers` / `showBrokerForm` in `chat.ts`.
+
+- **The tab is a composer list, the settings page is settings cards** (asked for: "a proper design"). The tab uses
+  `cl-row`, `cl-icon`, `cl-chip`, `cl-action` like GitHub and MCP: a segmented Postgres/SSH switch with counts, a gear
+  for the settings, rows with Share / Stop sharing, a green edge and "Shared until …" on a shared row, and Recent
+  activity as a compact log (last 20). The settings rows carry icon-only Check and Remove (`brokerIconButton`, tooltip
+  through `hoverTip`); the check result is a line under the row's text, so the name keeps its width.
+- **The snapshot carries `endpoint`** (`BrokerView`: `user@host:port/db`), shown in both places so two connections of
+  one name can be told apart. Never a password, key or command. `broker_list` still returns the bare summary.
+- **Check answers per connection** (`checked: { id, ok }` on the `brokers` message), so two checks running at once each
+  land on their own row; it used to be one global "Connection verified." line.
+- **`setupBroker` returns the reason it refuses** (a string) and the host passes it to the form: "Check the
+  connection fields" said nothing about which. A fingerprint's trailing `=` padding is dropped (`normalizeFingerprint`).
+  A refused save says so inside its form and asks for the password or key again — they are cleared when sent.
+- **The Postgres field is "User"**, not "read-only role" (asked for: the user may have write rights), with a note
+  under it: the agent can do no more than that user may.
+- **"Allow changes" per Postgres connection, off by default** (asked for). Off: `BEGIN READ ONLY`, never committed.
+  On (`writes: true` on the connection and in `broker_list`): `BEGIN READ WRITE`, then the cursor's portal is closed
+  and `COMMIT` sent — **without the COMMIT every change is rolled back when `client.end()` runs**, and a COMMIT cannot
+  go while the cursor's portal is open. A statement that fails is never committed. The tab and the settings mark such
+  a connection "Writes" / "Read and write SQL" in orange; `broker_postgres_query` is hinted `act`, not read-only.
+  There is no edit: to change it, remove the connection and add it again. Measured against Postgres 18 (Postgres.app,
+  TLS with a private CA): read-only refused an INSERT; with writes an INSERT … RETURNING, an UPDATE of no rows and a
+  CREATE TABLE were committed and visible to `psql` afterwards; a duplicate key failed and committed nothing.
+- **A bare `<input type=file>` is never shown**: it is the label's control, visually hidden, behind a "Choose file…"
+  button and the chosen name (`.broker-file`). Inputs get `form-input broker-input`; `.feature-settings-content` styles
+  their size only, not their colours.
+- **`.feature-settings button.ghost:not(.round)` borders every ghost button in settings**; the icon buttons override it
+  with the same selector plus `.broker-icon-button`.
+- **Sharing needs the built-in OpenRouter agent**: the broker tools are dispatched in process
+  (`McpServer.dispatchBroker`, called only by `OpenRouterSession`), never over the HTTP MCP server, and `grant` checks
+  `_tabAgent === 'openrouter'`. **A share follows the tab's agent**: a tab nothing was sent from follows the
+  remembered agent, so `_select` runs `_revokeBrokersOffOpenRouter` and every tab whose agent is no longer
+  OpenRouter loses its shares; `_pinnedMcpContext` names `broker_list` to an OpenRouter tab only. Before, a
+  Claude tab kept the chip and "Shared until …" for the hour and its model was told to call a tool it lacked.
+- **Read-only refuses a user that a read-only transaction cannot hold** (`privilegedRoleQuery`,
+  `BrokerRefusal`): a superuser, or a member of `pg_execute_server_program`, `pg_read_server_files`,
+  `pg_write_server_files` or `pg_signal_backend`. Measured on Postgres 18: inside `BEGIN READ ONLY`,
+  `COPY (SELECT 1) TO PROGRAM 'touch …'` created its file and `pg_read_file('/etc/hosts')` returned it.
+  Checked on every query (and Check), since roles change on the server. With "Allow changes" on, the user's
+  own rights decide, and the form's warning says a superuser can then run programs on the server. A
+  `BrokerRefusal`'s words reach the agent and the Check row; any other driver error stays generic.
+- **With writes, a statement cut off at the row limit is read to the end before `COMMIT`** (rows past the
+  limit unkept): a `SELECT add_note(i) FROM generate_series(1, 1000)` returned 100 rows and committed 101
+  inserts before; now all 1000, measured.
+- **The store's change listener leaves any Chrome or website command's scope** (`_chromeCommand.exit`):
+  a broker call in a turn started from Chrome ("Send now" on a queued card) announced the change inside that
+  `AsyncLocalStorage` scope, and `_postMessage` then answered the remote command with every connection's
+  endpoint. `brokerShares.test.ts` lifts `_brokers` and fails without the `exit`.
+- **The lists are rebuilt whole, so two guards keep them usable**: a rebuild while a pointer is down in
+  either list waits for the release (`brokerPressed`, #365 — every broker call by the agent posts a
+  snapshot), and the focused control is focused again after a rebuild through its `data-broker-focus` key
+  (Share, Stop sharing, Check, Remove, Add, the gear, the segments). Check is `aria-disabled` while it runs,
+  not `disabled`, or it could not take the focus back.
+- **The fingerprint `pattern` escapes its `/`**: an `<input pattern>` is compiled with the `v` flag, where an
+  unescaped `/` in a class is a syntax error and Chrome drops the whole pattern without a word.
+
+Checked in headless Chrome against the built `chat.js` (`node scripts/test-visualizations-browser.mjs --brokers`),
+including the focus, the chip's accessible name and the pattern; each new check was seen to fail against
+the old behaviour. **Not run inside VS Code yet.**
+
+### Chat Settings' tabs are reordered by drag
+
+Asked for: the tabs down the left of Chat Settings can be dragged into the order wanted.
+`wireSettingsTabOrder` in `chat.ts` (called from `openFeatureSettings`), the rules in the leaf
+[preview-src/settingsTabOrder.ts](../../preview-src/settingsTabOrder.ts) (under test).
+
+- **Per device, in the webview**: `localStorage` `hoverdeck.chat.settingsTabOrder`, a list of tab
+  keys (`ai`, `video`, `temporary`, `appearance`, `openrouter`, `remote`, `security`, `logins`,
+  `brokers`, `favorites`, `sound`, `mcp`, `server`). Nothing goes to the host, so Chrome and the
+  website keep their own order. A tab's key is its name in this list, not its id: keep the list
+  in `openFeatureSettings` in step when a tab is added.
+- **Tabs come and go, so an order is merged, never applied as it stands** (`mergeOrder`): a tab
+  gated off on one surface keeps its place in the stored order for a surface that shows it
+  (`savedOrder`), and a tab a new release adds goes after the tab that precedes it by default
+  (`shownOrder`), not to the end.
+- **Native drag inside the list**, a line in the 2 px gap marking where it lands
+  (`drop-before` / `drop-after` on `::after` — `::before` is the selected tab's accent bar). The
+  drag carries a type of its own (`application/x-hoverdeck-settings-tab`), not `text/plain`, which
+  the message box would take if the drop missed. **Alt+↑ / Alt+↓** on a focused tab moves it, as on
+  a queued card. Plain ↑ / ↓ / Home / End read the order from the DOM on every key, and skip a
+  hidden tab (the old fixed list included Temporary files even where it was hidden).
+- `featureSettings.test.ts` lifts `openFeatureSettings` into a fake DOM and stubs
+  `wireSettingsTabOrder` and `settingsTabsShown`; the drag itself is checked in headless Chrome
+  (`settingsTabOrderSmoke.ts`, run by `node scripts/test-visualizations-browser.mjs --brokers`).
+  **Not run inside VS Code yet.**
+
 ### Other special cases
 
 - **Surface coordination after review:** all providers share one `GitAccess`; busy-folder

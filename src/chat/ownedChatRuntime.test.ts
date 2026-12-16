@@ -117,7 +117,7 @@ test('production selection keeps worker settings independent of global model pre
 	{ ownedSelection, ChatViewProvider: { _ownedLaunches: new Map() } });
 	const s = fixture();
 	const state: any = { _active: { chat: s.chat, busy: false, queuedCount: 0 }, _remembered: { models: { codex: 'global-default' } },
-		_registry: { agents: [{ id: 'codex', available: true, models: [{ id: 'new-model', efforts: ['low'], defaultEffort: 'low' }] }] }, _save: async () => {}, _post() {} };
+		_registry: { agents: [{ id: 'codex', available: true, models: [{ id: 'new-model', efforts: ['low'], defaultEffort: 'low' }] }] }, _save: async () => {}, _post() {}, _revokeBrokersOffOpenRouter() {} };
 	state._selection = methods.selection;
 	assert.equal(methods.selection.call(state).model, 'chosen');
 	methods.select.call(state, { agent: 'codex', model: 'new-model' });

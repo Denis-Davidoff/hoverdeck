@@ -511,6 +511,13 @@ class OpenRouterSession implements AgentSession {
 
 	/** One JSON-RPC request. A session id the server no longer knows (404) starts the handshake again, once. */
 	private async _mcpCall(method: string, params: unknown, signal: AbortSignal, timeoutMs: number | null, retried = false): Promise<unknown> {
+		const server = this._browserServer();
+		const args = params as Record<string, unknown> | undefined;
+		if (server?.chatId && server.dispatchBroker && method === 'tools/call' && typeof args?.name === 'string' && args.name.startsWith('broker_')) {
+			const reply = await server.dispatchBroker(server.chatId, method, args, signal);
+			if (reply?.error) { throw new Error(reply.error.message); }
+			return reply?.result;
+		}
 		const response = await this._post({ jsonrpc: '2.0', id: ++this._rpcId, method, params }, signal, timeoutMs);
 		if (response.status === 404 && this._sessionId && !retried && method !== 'initialize') {
 			this._sessionId = undefined;
@@ -530,6 +537,12 @@ class OpenRouterSession implements AgentSession {
 		const record = message as { result?: unknown; error?: { message?: unknown } } | undefined;
 		if (record?.error) {
 			throw new Error(typeof record.error.message === 'string' ? record.error.message : 'the MCP server reported an error');
+		}
+		if (method === 'tools/list' && server?.chatId && server.dispatchBroker) {
+			const remote = record?.result as { tools?: unknown[] } | undefined;
+			const reply = await server.dispatchBroker(server.chatId, method, {}, signal);
+			const local = reply?.result as { tools?: unknown[] } | undefined;
+			return { tools: [...(remote?.tools ?? []), ...(local?.tools ?? [])] };
 		}
 		return record?.result;
 	}

@@ -21,6 +21,19 @@ devDependencies and not `dependencies`:
 
 - **`@xterm/xterm` and `@xterm/addon-fit`** are bundled into `media/chat.js` by esbuild (the editor
   build only — see [esbuild](#esbuild)).
+- **`pg`, `pg-cursor` and `ssh2`**, the drivers behind Brokers, are bundled by
+  `scripts/bundle-brokers.mjs`, the step after the terminal's, into `out/brokers/brokerConnections.js`
+  over the file tsc wrote (558 KB, whitespace and syntax minified, names kept), with
+  `brokerConnections.licenses.txt` beside it: every bundled package's licence, read from esbuild's own
+  list of inputs (`pg-types` and `pgpass` ship none, so their readme's License section). Left out, each
+  behind a guard in the package: `cpu-features` and ssh2's `sshcrypto.node` (native, built for one
+  machine; ssh2 falls back to its pure-JS ciphers) and `pg-native` / `pg-cloudflare` (paths the broker
+  never takes). They were briefly `dependencies` with `--no-dependencies` dropped, and the VSIX then
+  carried this machine's darwin-arm64 `.node` builds and node-gyp trees with `/Users/…` paths in their
+  `config.gypi`. The drivers are loaded with `import()` on first use, not at activation. Measured: the
+  bundle copied alone to a folder with no `node_modules` above it ran a query against Postgres 18 with
+  TLS and an `ssh2`-server exec. `watch-ext` does not bundle: in the Extension Development Host the
+  tsc output resolves the drivers from the repository's `node_modules`, which is fine there.
 - **`node-pty`** is native code and cannot be bundled. `scripts/stage-terminal.mjs`, the last step of
   `build-ext`, copies the part of it that runs (`lib/` and the four darwin and win32 prebuilds, 5.1 MB
   of the 62 MB it installs as) into `out/terminal/vendor/node-pty`, which is what ships, and
@@ -33,7 +46,7 @@ devDependencies and not `dependencies`:
 ```
 compile                  build-ext && build-webview            ← full build
 watch                    run-p -l watch-ext watch-webview watch-typecheck-webview
-build-ext                clean-ext && tsc --project ./tsconfig.json && node scripts/stage-terminal.mjs  ← src/ → out/, node-pty staged
+build-ext                clean-ext && tsc --project ./tsconfig.json && node scripts/stage-terminal.mjs && node scripts/bundle-brokers.mjs  ← src/ → out/, node-pty staged, broker drivers bundled
 clean-ext                removes out/: tsc never deletes stale outputs — which is why the stage step comes last
 build-webview            node ./esbuild.webview.mts            ← preview-src/ → media/ (chat.js carries xterm, xterm.css beside it)
 build-chrome             node ./scripts/build-chrome.mjs       ← the Chrome side panel; defines __TERMINAL__ true, ships xterm.css

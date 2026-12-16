@@ -119,6 +119,7 @@ export const COMMANDS = {
 	securitySettings: editor('Security settings are changed only in VS Code.'),
 	mcpFeatures: editor('MCP features are switched only in VS Code.'),
 	remoteTerminalSettings: editor('Remote terminal access is changed only in VS Code.'),
+	brokers: editor('Broker connections are managed only in the editor.'),
 	logins: editor('Saved logins are managed only in VS Code.'),
 	favorites: editor('Favorites are managed only in VS Code.'),
 	setConnectionPermission: editor('Connection permissions are changed only in VS Code.'),

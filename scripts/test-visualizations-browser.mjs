@@ -83,7 +83,10 @@ try {
       pending.set(id, { resolve: value => { clearTimeout(timeout); resolve(value); }, reject: error => { clearTimeout(timeout); reject(error); } });
       socket.send(JSON.stringify({ id, method, params, sessionId }));
     });
-    for (const testPath of process.argv.includes('--surfaces') ? ['/surface-parity'] : ['/', '/isolated', '/webview-bootstrap', '/surface-parity']) {
+    const brokersOnly = process.argv.includes('--brokers');
+    const paths = brokersOnly ? ['/webview-bootstrap?brokers=1']
+      : process.argv.includes('--surfaces') ? ['/surface-parity'] : ['/', '/isolated', '/webview-bootstrap', '/surface-parity'];
+    for (const testPath of paths) {
     const { targetId } = await call('Target.createTarget', { url: `http://127.0.0.1:${address.port}${testPath}` });
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
     await call('Runtime.enable', {}, sessionId); await call('Log.enable', {}, sessionId);
@@ -94,13 +97,13 @@ try {
       if (/^(PASS|FAIL):/.test(output)) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    const expected = testPath === '/surface-parity' ? /PASS: editor, Chrome and Exchange/ : testPath === '/webview-bootstrap' ? /PASS: full chat bootstrap, hidden parent, host snapshots, child rejection/ : /PASS: sandbox, CSP, host message isolation, persistent frame, revision state/;
+    const expected = testPath === '/surface-parity' ? /PASS: editor, Chrome and Exchange/ : testPath.startsWith('/webview-bootstrap') ? /PASS: full chat bootstrap, hidden parent, host snapshots, child rejection/ : /PASS: sandbox, CSP, host message isolation, persistent frame, revision state/;
     assert.match(output, expected, output + '\n' + JSON.stringify(logs).slice(-5000));
     await call('Target.closeTarget', { targetId });
     }
   } finally { clearTimeout(timer); socket?.close(); if (child.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGTERM'); await new Promise(resolve => child.once('exit', resolve)); } }
   assert.deepEqual(probes, [], 'Generated content made an external request, including navigation.');
-  console.log(process.argv.includes('--surfaces') ? 'PASS: editor, Chrome and Exchange scroll navigation, usage and Stop at phone, tablet and desktop widths.' : 'PASS: full chat bootstrap under VS Code preload, host delivery, child rejection; sandbox and CSP; native images, files, tables, media, typed notifications, progress, plans, JSON search/copy and bound citations; cross-surface scroll navigation, usage and Stop.');
+  console.log(process.argv.includes('--brokers') ? 'PASS: Brokers tab, provider switching, sharing and revocation in the composer.' : process.argv.includes('--surfaces') ? 'PASS: editor, Chrome and Exchange scroll navigation, usage and Stop at phone, tablet and desktop widths.' : 'PASS: full chat bootstrap under VS Code preload, host delivery, child rejection; sandbox and CSP; native images, files, tables, media, typed notifications, progress, plans, JSON search/copy and bound citations; cross-surface scroll navigation, usage and Stop.');
 } finally {
   await new Promise(resolve => server ? server.close(resolve) : resolve());
   await rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

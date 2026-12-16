@@ -46,10 +46,12 @@ function harness() {
 		featureSettingsSaving: false, featureSettingsDraft: readFeatureAiSettings(undefined),
 		videoQualityDraft: 'high' as RecordingQuality, videoSecondsDraft: 300 as number | undefined, recordingProfiles, readRecordingQuality,
 		readRecordingSeconds, minRecordingSeconds, maxRecordingSeconds,
-		readFeatureAiSettings, readTitleRefresh, titleRefreshLimits, chatExcerptTurns, aiFeatures, defaultFeaturePrompts, featurePromptLimit, createAppearanceSettings: () => new Element('div'), createTemporarySettings: () => new Element('div'), createServerSettings: () => new Element('div'), createOpenRouterSettings: () => new Element('div'), createRemoteTerminalSettings: () => new Element('div'), createSecuritySettings: () => new Element('div'), createLoginsSettings: () => new Element('div'), createFavoritesSettings: () => new Element('div'), createMcpFeatureSettings: () => new Element('div'), input: { focus() {} }, closePopups() {},
+		readFeatureAiSettings, readTitleRefresh, titleRefreshLimits, chatExcerptTurns, aiFeatures, defaultFeaturePrompts, featurePromptLimit, createAppearanceSettings: () => new Element('div'), createTemporarySettings: () => new Element('div'), createServerSettings: () => new Element('div'), createOpenRouterSettings: () => new Element('div'), createRemoteTerminalSettings: () => new Element('div'), createSecuritySettings: () => new Element('div'), createLoginsSettings: () => new Element('div'), createFavoritesSettings: () => new Element('div'), createMcpFeatureSettings: () => new Element('div'), input: { focus() {} }, closePopups() {}, closeBrokerForm() {}, brokerSettingsSummary: () => new Element('div'), renderBrokers() {}, requestBrokers() {}, brokerSettingsList: undefined, brokerFormSlot: undefined,
 		el(tag: string, props: { class?: string } = {}, ...children: (Element | string)[]) { const node = new Element(tag); node.className = props.class ?? ''; node.append(...children); return node; },
 		button: (children: (Element | string)[], props: { class?: string } = {}) => { const node = new Element('button'); node.className = props.class ?? ''; node.append(...children); return node; }, icon: () => new Element('i'),
 		gate: () => ({ s: 'on' }),
+		// The tab order's drag wiring needs a real DOM; its rules are under settingsTabOrder.test.ts.
+		wireSettingsTabOrder() {}, settingsTabsShown: () => [],
 		showScreenOverlay() {},
 		setTimeout: (f: () => void) => { f(); return undefined; }, clearTimeout() {},
 		featureSettingsTimer: undefined, featureSettingsAgain: false,

@@ -720,7 +720,8 @@ async function startCore(): Promise<ChatCore> {
 	const server = () => {
 		const state = mcp.state;
 		const url = state.kind === 'running' ? state.server.url : undefined;
-		return state.kind === 'running' && url ? { url, token: state.server.token } : undefined;
+		if (state.kind !== 'running' || !url) { return undefined; }
+		return { url, token: state.server.token, dispatchBroker: state.server.dispatchBroker.bind(state.server) };
 	};
 	chatPort.target = ChatViewProvider.mcpControl();
 	const value: ChatCore = {

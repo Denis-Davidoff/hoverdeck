@@ -250,6 +250,36 @@ let n = 0; const ok = name => console.log(`ok ${++n} ${name}`);
 	noKey(ev); s.dispose(); be.dispose(); ok('local model: own server, no key, bad global endpoint ignored');
 }
 
+// Broker calls use the host dispatcher and its session chat ID.
+{
+	mcpLog.length = 0;
+	const calls = [];
+	const be = new OpenRouterBackend(config(), () => ({
+		...bs(),
+		dispatchBroker: async (chatId, method, params) => {
+			calls.push({ chatId, method, params });
+			const result = method === 'tools/list'
+				? { tools: [{ name: 'broker_list', description: 'List connections', inputSchema: { type: 'object', properties: {} } }] }
+				: { content: [{ type: 'text', text: 'broker result' }] };
+			return { jsonrpc: '2.0', id: 1, result };
+		},
+	}));
+	const session = be.openSession('/', undefined, undefined, '/', [], true, 'broker-chat');
+	const ev = collect(session);
+	session.onEvent(e => { if (e.type === 'approval') { setTimeout(() => session.answer(e.request.id, true), 5); } });
+	script.push(res => sse(res, [delta({ tool_calls: [{ index: 0, id: 'b1', type: 'function', function: { name: 'broker_list', arguments: '{}' } }] }, 'tool_calls'), '[DONE]']));
+	script.push(res => sse(res, [delta({ content: 'Done' }, 'stop'), '[DONE]']));
+	await session.send(input('List my broker connections'), 'fake/model', undefined);
+	await until(() => ended(ev));
+	assert.deepEqual(calls, [
+		{ chatId: 'broker-chat', method: 'tools/list', params: {} },
+		{ chatId: 'broker-chat', method: 'tools/call', params: { name: 'broker_list', arguments: {} } },
+	]);
+	assert.ok(!mcpLog.some(entry => entry.method === 'tools/call'));
+	assert.ok(modelRequests.at(-1).body.messages.some(message => message.role === 'tool' && message.content.includes('broker result')));
+	session.dispose(); be.dispose(); ok('broker discovery and execution stay in the host');
+}
+
 server.close(); server.closeAllConnections?.();
 console.log('all ok');
 process.exit(0);

@@ -1,3 +1,6 @@
+import { brokerStore } from '../brokers/brokerStore';
+import { setupBroker } from '../brokers/brokerSetup';
+import type { BrokerRequest } from '../brokers/brokerTypes';
 import { loginsManager, readLoginsAction } from '../logins/loginsManager';
 import { addCurrentPage, favoriteSites, favoritesButtonShown, openFavoriteSite, showButtonSetting } from '../browser/favorites';
 import { readFavoritesAction } from '../browser/favoritesData';
@@ -990,7 +993,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		pinnedMcpContext: tab => this._pinnedMcpContext(tab),
 		linkedChatContext: chatId => chatConnectionsEnabled ? this._linkedChatContext(chatId) : '',
 		managedTaskEnded: chat => this._ownedTaskEnded(chat),
-		browserConversationChanged: (previousChatId, tab, keepPins) => this._moveBrowserPins(previousChatId, tab, keepPins),
+		browserConversationChanged: (previousChatId, tab, keepPins) => {
+			if (previousChatId !== tab.chat.id) { brokerStore()?.revokeChat(previousChatId); }
+			this._moveBrowserPins(previousChatId, tab, keepPins);
+		},
 		dropPins: tab => { if (ChatViewProvider._pins.dropTab(tab.id).length) { ChatViewProvider._postAll(); } },
 		mintTerminalGrant: (chatId, approval) => { mintTerminalGrant(ChatViewProvider.terminalGrants, chatId, approval); },
 	};
@@ -1060,6 +1066,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			}), runs: this._runs, views: new Set() };
 		if (!_restoredPanel && _detachedChat) { this._surfaceNumber = this._freeSurfaceNumber(); }
 		this._services.views.add(this);
+		this._subscriptions.push({ dispose: () => {
+			const store = brokerStore();
+			for (const tab of this._tabs) { store?.revokeChat(tab.chat.id); }
+		} });
 		ChatViewProvider._sharedServices = this._services;
 		if (_restoredPanel) {
 			for (const [id, draft] of Object.entries(this._services.panels.panels.get(_restoredPanel.id)?.drafts ?? {})) { this._savedDrafts.set(id, draft); }
@@ -1826,6 +1836,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 				return;
 			case 'remoteTerminalSettings':
 				await this._remoteTerminalSettings(message);
+				return;
+			case 'brokers':
+				await this._brokers(message);
 				return;
 			case 'logins':
 				await this._logins(message);
@@ -3122,6 +3135,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}
 		this._remembered = next;
 		void this._context.globalState.update(selectionKey, next).then(undefined, () => { /* best effort */ });
+		this._revokeBrokersOffOpenRouter();
 
 		this._switchTo = switching ? selection.agent : undefined;
 		this._post();
@@ -4001,10 +4015,28 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		return tab.started ? tab.chat.agent : this._selection(tab).agent;
 	}
 
-	/** Each message of a tab with attached MCP servers names them; only those of the tab's agent. */
+	/**
+	 * Broker tools reach only the built-in OpenRouter agent (they are dispatched in process).
+	 * A tab nothing was sent from follows the remembered agent, so picking another agent
+	 * there takes its shares back: they would otherwise stay "shared" for the hour, and the
+	 * other agent be told to call a tool it does not have.
+	 */
+	private _revokeBrokersOffOpenRouter(): void {
+		const store = brokerStore();
+		if (!store) { return; }
+		for (const tab of this._tabs) {
+			if (this._tabAgent(tab) !== 'openrouter' && store.hasGrants(tab.chat.id)) { store.revokeChat(tab.chat.id); }
+		}
+	}
+
+	/** Context for the tab's pinned MCP servers and shared broker connections. */
 	private _pinnedMcpContext(tab: ChatTab): string | undefined {
 		const agent = this._tabAgent(tab);
-		return mcpPinContext(tab.mcpPins.filter(pin => pin.agent === agent), text => plainInPrompt(text, 120));
+		const pinned = mcpPinContext(tab.mcpPins.filter(pin => pin.agent === agent), text => plainInPrompt(text, 120));
+		const brokers = agent === 'openrouter' && brokerStore()?.hasGrants(tab.chat.id)
+			? 'The user shared broker connections with this chat. Call broker_list on the built-in MCP server to discover the current connections and permitted actions.'
+			: undefined;
+		return [pinned, brokers].filter(Boolean).join('\n\n') || undefined;
 	}
 
 	private _mcpKey(agent: AgentId, tab: ChatTab): string {
@@ -6222,6 +6254,78 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			if (action) { await manager.act(action); }
 		}
 		await this._postLogins();
+	}
+
+	private _brokersWatching = false;
+
+	private async _brokers(message: BrokerRequest): Promise<void> {
+		if (this._chromeCommand.getStore() || !this._view || this._blocked()) { return; }
+		const current = () => !this._disposed && this._active.chat.id === message.chatId;
+		if (!current()) { return; }
+		const store = brokerStore(this._context.secrets, this._context.globalState);
+		if (!store) { return; }
+		const publish = async (feedback?: string) => {
+			const snapshot = await store.snapshot(message.chatId);
+			if (current()) { this._postMessage({ type: 'brokers', chatId: message.chatId, snapshot, feedback }); }
+		};
+		if (!this._brokersWatching) {
+			this._brokersWatching = true;
+			// A change can come from inside a Chrome or website command's async scope (a broker call
+			// in a turn started there), where `_postMessage` answers that command instead of the
+			// view. `brokers` is editor-only, so the update always leaves that scope first.
+			this._subscriptions.push(store.onChange(chatId => this._chromeCommand.exit(() => {
+				const id = this._active.chat.id;
+				if (chatId && chatId !== id) { return; }
+				void store.snapshot(id).then(snapshot => {
+					if (!this._disposed && this._active.chat.id === id) { this._postMessage({ type: 'brokers', chatId: id, snapshot }); }
+				}).catch(() => {});
+			})));
+		}
+		try {
+			switch (message.action) {
+				case 'add': {
+					if (typeof message.requestId !== 'string' || !/^\d+$/.test(message.requestId) || message.requestId.length > 12) { return; }
+					const connection = setupBroker(message.form);
+					if (typeof connection !== 'string') { await store.add(connection); }
+					if (current()) {
+						this._postMessage({ type: 'brokers', chatId: message.chatId,
+							save: { requestId: message.requestId, ok: typeof connection !== 'string' },
+							feedback: typeof connection === 'string' ? connection : `Saved “${connection.name}”.` });
+					}
+					return;
+				}
+				case 'grant': {
+					const canShare = () => current() && this._tabAgent(this._active) === 'openrouter';
+					if (!canShare()) { await publish('Broker access requires the built-in OpenRouter agent.'); return; }
+					await store.grant(message.chatId, message.id, canShare);
+					break;
+				}
+				case 'revoke': store.revoke(message.chatId, message.id); break;
+				case 'remove': {
+					const confirmation = await vscode.window.showWarningMessage('Remove this broker connection and revoke its access in all chats?', { modal: true }, 'Remove');
+					if (confirmation === 'Remove') { await store.remove(message.id); }
+					break;
+				}
+				case 'check': {
+					// The answer names the connection it is about, so the row that asked shows it,
+					// whichever other check finished in between.
+					const failure = await store.check(message.id).then(() => undefined,
+						(error: unknown) => error instanceof Error ? error.message : 'Connection failed. Check the address, server identity and credentials.');
+					if (current()) {
+						this._postMessage({ type: 'brokers', chatId: message.chatId, checked: { id: message.id, ok: !failure },
+							...(failure ? { feedback: failure } : {}) });
+					}
+					return;
+				}
+				case 'load': break;
+			}
+			await publish();
+		} catch {
+			if (current()) {
+				this._postMessage({ type: 'brokers', chatId: message.chatId, feedback: 'The broker action failed.',
+					...(message.action === 'add' ? { save: { requestId: message.requestId, ok: false } } : {}) });
+			}
+		}
 	}
 
 	private _loginsWatch: { dispose(): void } | undefined;
@@ -9829,6 +9933,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 	}
 
 	private _removeTab(tab: ChatTab): void {
+		brokerStore()?.revokeChat(tab.chat.id);
 		this._browser.releaseChatTabs(tab.chat.id);
 		this._dropAnnotationsOf(tab);
 		// A closed conversation's terminals are not its any more; they stay open, unowned.

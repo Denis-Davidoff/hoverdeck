@@ -1,3 +1,4 @@
+import { brokerFileLimit, type BrokerForm, type BrokerKind, type BrokerRequest, type BrokerSnapshot, type BrokerSummary } from '../src/brokers/brokerTypes';
 import { initTheme, getThemePreference, setThemePreference, type ThemePreference } from './uiTheme';
 import { initChatAppearance, getChatFileIcons, setChatFileIcons } from './chatAppearance';
 import { overlayBounds, fitOverlay, anchoredOverlay } from './overlayPosition';
@@ -105,6 +106,7 @@ import { describePrice, formatContext, modelFromCatalogItem, modelSummary, parse
 import { searchField } from './searchField';
 import { createAttachmentHover, type AttachmentHoverInfo } from './attachmentHover';
 import { formatSendTime, limitResets, localInputValue, parseLocalInput, scheduleHorizonMs, schedulePresets, untilLabel, untilSend, whenFree, type LimitUntil } from './sendSchedule';
+import { readTabOrder, savedOrder, shownOrder } from './settingsTabOrder';
 // Every codicon the bundled font has, one per line (`name,char,code`); bundled
 // as text by esbuild, so the icon picker lists exactly what can be drawn.
 import codiconCsv from '@vscode/codicons/dist/codicon.csv';
@@ -771,9 +773,13 @@ const composerTabFiles = button(composerTabLabel('Files'), { class: 'composer-ta
 const composerTabTerminal = button(composerTabLabel('Terminal'), { class: 'composer-tab' });
 // The MCP servers (connectors) of the tab's agent, each attachable to the conversation (Alt+M).
 const composerTabMcp = button(composerTabLabel('MCP'), { class: 'composer-tab' });
-type ComposerTab = 'chat' | 'skills' | 'activity' | 'history' | 'bash' | 'github' | 'files' | 'terminal' | 'mcp';
-const composerTabButtons: Record<ComposerTab, HTMLButtonElement> = { chat: composerTabChat, skills: composerTabSkills, activity: composerTabActivity, history: composerTabHistory, bash: composerTabBash, github: composerTabGithub, files: composerTabFiles, terminal: composerTabTerminal, mcp: composerTabMcp };
-const composerTabs = el('div', { class: 'composer-tabs' }, composerTabChat, composerTabSkills, composerTabActivity, composerTabHistory, composerTabBash, composerTabTerminal, composerTabFiles, composerTabGithub, composerTabMcp);
+const composerTabBrokers = button(composerTabLabel('Brokers', 1), { class: 'composer-tab' });
+const brokerCount = el('span', { class: 'composer-tab-count access' });
+brokerCount.hidden = true;
+composerTabBrokers.append(brokerCount);
+type ComposerTab = 'brokers' | 'chat' | 'skills' | 'activity' | 'history' | 'bash' | 'github' | 'files' | 'terminal' | 'mcp';
+const composerTabButtons: Record<ComposerTab, HTMLButtonElement> = { chat: composerTabChat, skills: composerTabSkills, activity: composerTabActivity, history: composerTabHistory, bash: composerTabBash, github: composerTabGithub, files: composerTabFiles, terminal: composerTabTerminal, mcp: composerTabMcp, brokers: composerTabBrokers };
+const composerTabs = el('div', { class: 'composer-tabs' }, composerTabChat, composerTabSkills, composerTabActivity, composerTabHistory, composerTabBash, composerTabTerminal, composerTabFiles, composerTabGithub, composerTabMcp, composerTabBrokers);
 composerTabs.setAttribute('role', 'tablist');
 // One underline for the whole row, sliding between the tabs (asked for), instead of each tab
 // drawing its own that appears and fades. `paintIndicator` places it.
@@ -887,7 +893,7 @@ applyComposerOrder();
  * tab off the whole row is hidden, Chat's title with it.
  */
 const composerHiddenKey = 'hoverdeck.chat.composerTabsHidden';
-const optionalComposerTabs: [ComposerTab, string][] = [['skills', 'Workflows'], ['activity', 'Activity'], ['history', 'Prompts'], ['bash', 'Bash'], ['terminal', 'Terminal'], ['files', 'Files'], ['github', 'GitHub'], ['mcp', 'MCP']];
+const optionalComposerTabs: [ComposerTab, string][] = [['skills', 'Workflows'], ['activity', 'Activity'], ['history', 'Prompts'], ['bash', 'Bash'], ['terminal', 'Terminal'], ['files', 'Files'], ['github', 'GitHub'], ['mcp', 'MCP'], ['brokers', 'Brokers']];
 function readHiddenComposerTabs(): Set<ComposerTab> {
 	let saved: unknown;
 	try { saved = JSON.parse(localStorage.getItem(composerHiddenKey) ?? 'null'); } catch { saved = null; }
@@ -901,9 +907,11 @@ let hiddenComposerTabs = readHiddenComposerTabs();
 let composerTerminalAvailable = false;
 /** The MCP tab lists what the editor's CLIs loaded and attaches in VS Code only (`listMcp` is editor-only). */
 let composerMcpAvailable = true;
+let composerBrokersAvailable = true;
 function composerTabShown(tab: ComposerTab): boolean {
 	if (tab === 'terminal' && !composerTerminalAvailable) { return false; }
 	if (tab === 'mcp' && !composerMcpAvailable) { return false; }
+	if (tab === 'brokers' && !composerBrokersAvailable) { return false; }
 	return tab === 'chat' || !hiddenComposerTabs.has(tab);
 }
 function applyComposerTabVisibility(): void {
@@ -1009,6 +1017,14 @@ composer.insertBefore(composerBashPanel, inputArea);
 composer.insertBefore(composerGithubPanel, inputArea);
 composer.insertBefore(filesPanel, inputArea);
 composer.insertBefore(composerMcpPanel, inputArea);
+const composerBrokersPanel = el('div', { class: 'composer-list composer-brokers' });
+composerBrokersPanel.id = 'composer-brokers';
+composerBrokersPanel.setAttribute('role', 'tabpanel');
+composerBrokersPanel.setAttribute('aria-labelledby', 'composer-tab-brokers');
+composerTabBrokers.id = 'composer-tab-brokers';
+composerTabBrokers.setAttribute('aria-controls', composerBrokersPanel.id);
+composerBrokersPanel.hidden = true;
+composer.insertBefore(composerBrokersPanel, inputArea);
 composer.insertBefore(composerTerminalPanel, inputArea);
 const overviewMin = 80;
 /** The visible height (shrinks under a phone keyboard), for the CSS caps on the composer's lists. */
@@ -1065,7 +1081,7 @@ composer.addEventListener('transitionend', event => {
 });
 function applyOverviewHeight(): void {
 	stopComposerHeightAnimation();
-	for (const list of [composerOverview, composerHistoryPanel, composerBashPanel, composerGithubPanel, filesPanel, composerTerminalPanel, composerMcpPanel, skillBar]) {
+	for (const list of [composerOverview, composerHistoryPanel, composerBashPanel, composerGithubPanel, filesPanel, composerTerminalPanel, composerMcpPanel, composerBrokersPanel, skillBar]) {
 		if (overviewHeight === undefined) { list.style.removeProperty('height'); list.style.removeProperty('max-height'); continue; }
 		list.style.height = `${Math.min(overviewMax(), Math.max(overviewMin, overviewHeight))}px`;
 		list.style.maxHeight = 'none';
@@ -1077,7 +1093,7 @@ composerResize.addEventListener('pointerdown', e => {
 	e.preventDefault();
 	stopComposerHeightAnimation();
 	const startY = e.clientY;
-	const startH = (composerTab === 'history' ? composerHistoryPanel : composerTab === 'bash' ? composerBashPanel : composerTab === 'github' ? composerGithubPanel : composerTab === 'files' ? filesPanel : composerTab === 'terminal' ? composerTerminalPanel : composerTab === 'mcp' ? composerMcpPanel : composerTab === 'skills' ? skillBar : composerOverview).getBoundingClientRect().height;
+	const startH = (composerTabPanel(composerTab) ?? composerOverview).getBoundingClientRect().height;
 	composerResize.setPointerCapture(e.pointerId);
 	composerResize.classList.add('dragging');
 	const move = (m: PointerEvent) => {
@@ -1370,6 +1386,7 @@ function composerTabPanel(tab: ComposerTab): HTMLElement | undefined {
 		case 'files': return filesPanel;
 		case 'terminal': return composerTerminalPanel;
 		case 'mcp': return composerMcpPanel;
+		case 'brokers': return composerBrokersPanel;
 		default: return undefined;
 	}
 }
@@ -1421,7 +1438,7 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 	composer.classList.toggle('skills-mode', tab === 'skills');
 	if (tab !== 'chat' && inputExpanded) { setInputExpanded(false); }
 	renderComposerMaximize();
-	composer.classList.toggle('list-mode', tab === 'activity' || tab === 'history' || tab === 'bash' || tab === 'github' || tab === 'files' || tab === 'terminal' || tab === 'mcp');
+	composer.classList.toggle('list-mode', tab === 'activity' || tab === 'history' || tab === 'bash' || tab === 'github' || tab === 'files' || tab === 'terminal' || tab === 'mcp' || tab === 'brokers');
 	composerOverview.hidden = tab !== 'activity';
 	composerHistoryPanel.hidden = tab !== 'history';
 	composerBashPanel.hidden = tab !== 'bash';
@@ -1429,6 +1446,8 @@ function setComposerTab(tab: ComposerTab, save = true): void {
 	filesPanel.hidden = tab !== 'files';
 	composerTerminalPanel.hidden = tab !== 'terminal';
 	composerMcpPanel.hidden = tab !== 'mcp';
+	composerBrokersPanel.hidden = tab !== 'brokers';
+	if (tab === 'brokers') { requestBrokers(); renderBrokers(); }
 	syncProcessWatch();
 	if (tab === 'bash') { renderComposerBash(); }
 	// Coming to the GitHub tab from another composer tab always asks again (asked
@@ -1469,7 +1488,7 @@ for (const [name, b] of Object.entries(composerTabButtons) as [ComposerTab, HTML
 	b.addEventListener('click', () => { if (!composerDragClickSuppressed) { setComposerTab(name); } });
 }
 /** Alt+C / S / A / H switch the composer tabs; `code`, since Option+letter types a symbol on a Mac. */
-const composerTabKeys: Record<string, ComposerTab> = { KeyC: 'chat', KeyK: 'skills', KeyS: 'skills', KeyA: 'activity', KeyP: 'history', KeyH: 'history', KeyO: 'history', KeyB: 'bash', KeyG: 'github', KeyF: 'files', KeyT: 'terminal', KeyM: 'mcp' };
+const composerTabKeys: Record<string, ComposerTab> = { KeyC: 'chat', KeyK: 'skills', KeyS: 'skills', KeyA: 'activity', KeyP: 'history', KeyH: 'history', KeyO: 'history', KeyB: 'bash', KeyG: 'github', KeyF: 'files', KeyT: 'terminal', KeyM: 'mcp', KeyR: 'brokers' };
 /**
  * Where a key belongs to the shell, not the chat: the stage holds xterm's hosts and, on a touch device, the key bar's
  * proxy textarea (`terminalKeyBar.ts` appends it to the stage, beside the hosts), plus the key bar itself. Not the whole
@@ -1511,6 +1530,481 @@ function clLink(text: string, onClick: () => void): HTMLButtonElement {
 	b.addEventListener('click', onClick);
 	return b;
 }
+const brokerTypes: readonly { kind: BrokerKind; label: string; icon: string; access: string }[] = [
+	{ kind: 'postgres', label: 'Postgres', icon: 'database', access: 'Read-only SQL' },
+	{ kind: 'ssh', label: 'SSH', icon: 'terminal', access: 'One fixed command' },
+];
+let brokerKind: BrokerKind = 'postgres';
+let brokerSnapshot: BrokerSnapshot | undefined;
+/** One line above the lists: a success goes by itself after a few seconds, an error stays until the next action. */
+let brokerFeedback: { text: string; tone: 'ok' | 'error' } | undefined;
+let brokerFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+let requestedBrokerChat: string | undefined;
+let brokerSharingAvailable = false;
+let brokerSettingsList: HTMLElement | undefined;
+let brokerFormSlot: HTMLElement | undefined;
+let brokerSaveSequence = 0;
+let brokerSaveReply: ((save: { requestId: string; ok: boolean }, feedback?: string) => void) | undefined;
+/** The result of Check per connection, shown on its own row: two checks can run at once. */
+const brokerChecks = new Map<string, 'checking' | 'ok' | 'failed'>();
+
+/**
+ * Both lists are rebuilt whole on every snapshot, and a broker call by the agent sends one. A
+ * rebuild between a press and its release loses the click (#365), so while a pointer is down
+ * in either list the rebuild waits for the release (the timer lets the click land first).
+ */
+let brokerPressed = false;
+let brokerRenderOwed = false;
+const brokerHolds = (target: EventTarget | null) => target instanceof Node
+	&& (composerBrokersPanel.contains(target) || !!brokerSettingsList?.contains(target));
+document.addEventListener('pointerdown', event => { brokerPressed = brokerHolds(event.target); }, true);
+for (const type of ['pointerup', 'pointercancel']) {
+	document.addEventListener(type, () => {
+		if (!brokerPressed) { return; }
+		setTimeout(() => {
+			brokerPressed = false;
+			if (brokerRenderOwed) { brokerRenderOwed = false; renderBrokers(); }
+		});
+	}, true);
+}
+
+/**
+ * A rebuild replaces the focused button, which drops keyboard focus to the body. Each control
+ * carries a key (`data-broker-focus`) naming what it acts on, and the new one is focused again.
+ */
+function brokerFocusKey(): string | undefined {
+	const active = document.activeElement;
+	return active instanceof HTMLElement && brokerHolds(active) ? active.dataset.brokerFocus : undefined;
+}
+function restoreBrokerFocus(key: string | undefined): void {
+	if (!key) { return; }
+	const selector = `[data-broker-focus="${CSS.escape(key)}"]`;
+	const node = composerBrokersPanel.querySelector<HTMLElement>(selector) ?? brokerSettingsList?.querySelector<HTMLElement>(selector);
+	node?.focus({ preventScroll: true });
+}
+function brokerFocus<T extends HTMLElement>(node: T, key: string): T {
+	node.dataset.brokerFocus = key;
+	return node;
+}
+
+function brokerType(kind: BrokerKind): (typeof brokerTypes)[number] {
+	return brokerTypes.find(type => type.kind === kind)!;
+}
+
+function setBrokerFeedback(text: string | undefined, tone: 'ok' | 'error' = 'error'): void {
+	clearTimeout(brokerFeedbackTimer);
+	brokerFeedback = text ? { text, tone } : undefined;
+	if (text && tone === 'ok') {
+		brokerFeedbackTimer = setTimeout(() => { brokerFeedback = undefined; renderBrokers(); }, 6000);
+	}
+}
+
+function closeBrokerForm(): void {
+	brokerSaveReply = undefined;
+	if (brokerFormSlot) {
+		brokerFormSlot.querySelector('form')?.reset();
+		brokerFormSlot.replaceChildren();
+	}
+}
+
+/** A tinted square with the connection kind's icon, the composer lists' `cl-icon`. */
+function brokerTile(iconName: string, kind: BrokerKind): HTMLElement {
+	const tile = el('span', { class: 'cl-icon broker-tile' }, icon(iconName));
+	tile.dataset.kind = kind;
+	tile.setAttribute('aria-hidden', 'true');
+	return tile;
+}
+
+function brokerIconButton(iconName: string, label: string, onClick: () => void, extra = ''): HTMLButtonElement {
+	const control = button([icon(iconName)], { class: `ghost icon-only broker-icon-button ${extra}`.trim() });
+	control.setAttribute('aria-label', label);
+	control.dataset.tip = label;
+	hoverTip.attach(control);
+	control.addEventListener('click', onClick);
+	return control;
+}
+
+function brokerFeedbackLine(): HTMLElement {
+	const node = el('div', { class: 'broker-feedback' });
+	node.setAttribute('role', 'status');
+	if (brokerFeedback) {
+		node.dataset.tone = brokerFeedback.tone;
+		node.append(icon(brokerFeedback.tone === 'ok' ? 'pass-filled' : 'error'), el('span', { text: brokerFeedback.text }));
+	}
+	return node;
+}
+
+/** The settings page's header: what this is and where the secrets live. Built once per opening. */
+function brokerSettingsSummary(): HTMLElement {
+	const tile = el('span', { class: 'security-summary-icon broker-summary-icon' }, icon('shield'));
+	return el('div', { class: 'security-summary broker-summary' }, tile,
+		el('div', { class: 'security-summary-text' },
+			el('strong', { text: 'Broker connections' }),
+			el('span', { text: 'Passwords and keys stay in VS Code\'s secret storage. A chat\'s agent sees only a connection\'s name and action, and only after you share it from the chat\'s Brokers tab — for one hour.' })));
+}
+
+function showBrokerForm(kind: BrokerKind, chatId: string): void {
+	const slot = brokerFormSlot;
+	if (!slot || state?.chatId !== chatId || gate('brokers').s !== 'on') { return; }
+	closeBrokerForm();
+	const type = brokerType(kind);
+	type Span = 'full' | 'half' | 'wide' | 'narrow';
+	const label = (title: string, control: HTMLElement, options: { span?: Span; hint?: string; optional?: boolean } = {}) => el('label', { class: `broker-form-field span-${options.span ?? 'full'}` },
+		el('span', { class: 'broker-form-label-row' },
+			el('span', { class: 'broker-form-label', text: title }),
+			options.optional ? el('span', { class: 'broker-form-optional', text: 'Optional' }) : undefined),
+		control,
+		options.hint ? el('span', { class: 'broker-form-hint', text: options.hint }) : undefined);
+	const field = (type: string, required: boolean, limit?: number) => {
+		const control = el('input', { class: 'form-input broker-input' });
+		control.type = type;
+		control.required = required;
+		if (limit) { control.maxLength = limit; }
+		control.autocomplete = 'off';
+		control.spellcheck = false;
+		return control;
+	};
+	/** A file picker drawn as a button and the chosen name; the input itself stays the label's control. */
+	const fileField = (required: boolean) => {
+		const control = el('input', { class: 'broker-file-input' });
+		control.type = 'file';
+		control.required = required;
+		const name = el('span', { class: 'broker-file-name', text: 'No file chosen' });
+		const wrap = el('span', { class: 'broker-file' }, control,
+			el('span', { class: 'broker-file-button' }, icon('folder-opened'), 'Choose file…'), name);
+		control.addEventListener('change', () => {
+			const file = control.files?.[0];
+			name.textContent = file ? `${file.name} · ${file.size < 1024 ? `${file.size} B` : `${(file.size / 1024).toFixed(1)} KB`}` : 'No file chosen';
+			wrap.classList.toggle('chosen', !!file);
+		});
+		return { control, wrap };
+	};
+	const name = field('text', true, 120);
+	name.placeholder = kind === 'postgres' ? 'Staging database' : 'App server';
+	const host = field('text', true, 253);
+	host.pattern = '[A-Za-z0-9._:\\-]+';
+	host.title = 'A host name or IP address, without a scheme, path or port.';
+	host.placeholder = kind === 'postgres' ? 'db.example.com' : 'app.example.com';
+	const port = field('number', true);
+	port.min = '1';
+	port.max = '65535';
+	port.value = port.defaultValue = kind === 'postgres' ? '5432' : '22';
+	const username = field('text', true, 128);
+	username.placeholder = kind === 'postgres' ? 'app_user' : 'deploy';
+	const database = field('text', true, 128);
+	database.placeholder = 'app';
+	const password = field('password', true, 4096);
+	password.autocomplete = 'new-password';
+	const certificate = fileField(false);
+	/** Off by default: queries run in a read-only transaction. On, they are committed. */
+	const writes = el('input', { class: 'broker-writes-input' });
+	writes.type = 'checkbox';
+	const writesWarning = el('span', { class: 'broker-writes-warning', text: 'Changes are committed at once and cannot be undone from here. The agent is still limited by the user\'s own rights, and a superuser can also run programs on the database server.' });
+	writesWarning.hidden = true;
+	const subtitle = el('span', { text: type.access });
+	writes.addEventListener('change', () => {
+		writesWarning.hidden = !writes.checked;
+		writesToggle.classList.toggle('on', writes.checked);
+		subtitle.textContent = writes.checked ? 'Read and write SQL' : type.access;
+	});
+	const writesToggle = el('label', { class: 'broker-writes span-full' }, writes,
+		el('span', { class: 'broker-writes-text' },
+			el('strong', { text: 'Allow changes' }),
+			el('span', { class: 'broker-form-hint', text: 'Off: every query runs in a read-only transaction. On: INSERT, UPDATE, DELETE and schema changes are committed.' }),
+			writesWarning));
+	const fingerprint = field('text', true, 60);
+	fingerprint.placeholder = 'SHA256:…';
+	// `pattern` is compiled with the `v` flag, where an unescaped `/` in a class is an error and the
+	// whole pattern is dropped in silence: the slash is escaped.
+	fingerprint.pattern = '\\s*SHA256:[A-Za-z0-9+\\/]{43}=*\\s*';
+	fingerprint.title = 'SHA256: followed by 43 characters, as ssh-keygen -l prints it.';
+	fingerprint.classList.add('mono');
+	const privateKey = fileField(true);
+	const passphrase = field('password', false, 4096);
+	passphrase.autocomplete = 'new-password';
+	const actionName = field('text', true, 120);
+	actionName.placeholder = 'Service status';
+	const command = field('text', true, 4096);
+	command.placeholder = 'systemctl status app --no-pager';
+	command.classList.add('mono');
+	const status = el('div', { class: 'broker-form-status' });
+	status.setAttribute('role', 'status');
+	const cancel = button(['Cancel'], { class: 'broker-secondary' });
+	cancel.addEventListener('click', closeBrokerForm);
+	const save = button(['Save connection'], { class: 'broker-primary' });
+	const dismiss = brokerIconButton('close', 'Cancel', closeBrokerForm, 'broker-form-close');
+	const grid = el('div', { class: 'broker-form-grid' },
+		label('Connection name', name, { hint: 'How it is listed, and the name the agent sees.' }),
+		label('Hostname or IP', host, { span: 'wide' }), label('Port', port, { span: 'narrow' }),
+		...(kind === 'postgres'
+			? [label('Database', database, { span: 'half' }), label('User', username, { span: 'half' }),
+				el('div', { class: 'broker-form-note span-full' }, icon('info'), el('span', { text: 'The agent can do no more than this user may: give it the rights you want in the database itself. A superuser, or a user that may run programs or use files on the server, is refused while changes are not allowed.' })),
+				label('Password', password),
+				writesToggle,
+				label('TLS CA certificate', certificate.wrap, { optional: true, hint: 'The system certificates are used when none is chosen.' })]
+			: [label('SSH username', username),
+				label('Host key fingerprint', fingerprint, { hint: 'Read it with: ssh-keyscan HOST | ssh-keygen -lf -' }),
+				label('Private key', privateKey.wrap, { span: 'half' }), label('Key passphrase', passphrase, { span: 'half', optional: true }),
+				el('div', { class: 'broker-form-divider span-full' }, el('span', { text: 'What the agent may run' })),
+				label('Action name', actionName, { hint: 'The name the agent sees and asks for.' }),
+				label('Fixed SSH command', command, { hint: 'Runs exactly as written whenever the agent uses this action. The agent cannot change it.' })]));
+	const head = el('div', { class: 'broker-form-head' }, brokerTile(type.icon, kind),
+		el('div', { class: 'broker-form-title' },
+			el('h3', { text: kind === 'postgres' ? 'New Postgres connection' : 'New SSH connection' }),
+			subtitle),
+		dismiss);
+	const form = el('form', { class: 'broker-form' }, head, grid, status, el('div', { class: 'broker-form-actions' }, cancel, save));
+	form.noValidate = false;
+	const readUpload = async (control: HTMLInputElement): Promise<string | undefined> => {
+		const file = control.files?.[0];
+		if (!file) { return undefined; }
+		if (!file.size || file.size > brokerFileLimit) { throw new Error('Choose a non-empty file up to 64 KB.'); }
+		return file.text();
+	};
+	const fail = (text: string) => { status.textContent = text; status.dataset.tone = 'error'; };
+	const submit = () => {
+		if (save.disabled || state?.chatId !== chatId || !form.reportValidity()) { return; }
+		save.disabled = true;
+		save.setAttribute('aria-busy', 'true');
+		save.replaceChildren(codiconSpinner(), 'Saving…');
+		status.textContent = '';
+		delete status.dataset.tone;
+		const restore = () => { save.disabled = false; save.removeAttribute('aria-busy'); save.replaceChildren('Save connection'); };
+		void (async () => {
+			const base = { name: name.value, host: host.value, port: port.value, username: username.value };
+			const payload: BrokerForm = kind === 'postgres'
+				? { ...base, kind, database: database.value, password: password.value, ca: await readUpload(certificate.control), writes: writes.checked }
+				: { ...base, kind, fingerprint: fingerprint.value, action: actionName.value, command: command.value,
+					passphrase: passphrase.value, privateKey: await readUpload(privateKey.control) ?? '' };
+			if (!form.isConnected || state?.chatId !== chatId) { return; }
+			const requestId = String(++brokerSaveSequence);
+			brokerSaveReply = (result, feedback) => {
+				if (result.requestId !== requestId) { return; }
+				if (result.ok) { closeBrokerForm(); return; }
+				brokerSaveReply = undefined;
+				restore();
+				// The secrets were cleared when the form was sent; say so beside the reason.
+				fail((feedback ?? 'Could not save the connection.') + (kind === 'postgres' ? ' Enter the password again.' : ' Choose the key again.'));
+			};
+			post({ type: 'brokers', action: 'add', chatId, requestId, form: payload });
+			password.value = passphrase.value = privateKey.control.value = '';
+			privateKey.control.dispatchEvent(new Event('change'));
+		})().catch(error => {
+			restore();
+			fail(error instanceof Error && error.message === 'Choose a non-empty file up to 64 KB.'
+				? error.message : 'Could not read the selected file.');
+		});
+	};
+	save.addEventListener('click', submit);
+	form.addEventListener('submit', event => event.preventDefault());
+	form.addEventListener('keydown', event => {
+		if (event.key === 'Escape' && !event.isComposing) {
+			event.preventDefault();
+			event.stopPropagation();
+			closeBrokerForm();
+			brokerSettingsList?.querySelector<HTMLButtonElement>(`.broker-add[data-kind="${kind}"]`)?.focus();
+			return;
+		}
+		if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement && event.target.type !== 'file') {
+			event.preventDefault();
+			submit();
+		}
+	});
+	slot.replaceChildren(form);
+	slot.scrollIntoView?.({ block: 'nearest' });
+	name.focus();
+}
+
+function requestBrokers(): void {
+	if (!state || gate('brokers').s !== 'on') { return; }
+	requestedBrokerChat = state.chatId;
+	post({ type: 'brokers', action: 'load', chatId: state.chatId });
+}
+
+function syncBrokers(s: ChatViewState): void {
+	const available = gate('brokers').s === 'on' && !s.blocked;
+	if (composerBrokersAvailable !== available) {
+		composerBrokersAvailable = available;
+		applyComposerTabVisibility();
+		paintIndicator(false);
+		if (!available && composerTab === 'brokers') { setComposerTab('chat', false); }
+	}
+	const canShare = (s.mcpAgent ?? s.selection.agent) === 'openrouter';
+	if (brokerSharingAvailable !== canShare) {
+		brokerSharingAvailable = canShare;
+		if (composerTab === 'brokers' && available) { renderBrokers(); }
+	}
+	if (requestedBrokerChat !== s.chatId && available) {
+		closeBrokerForm();
+		setBrokerFeedback(undefined);
+		brokerChecks.clear();
+		renderBrokers();
+		requestBrokers();
+	}
+}
+
+function brokerSharedUntil(expires: number): string {
+	return new Date(expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function renderBrokers(): void {
+	const chatId = state?.chatId;
+	const snapshot = brokerSnapshot?.chatId === chatId ? brokerSnapshot : undefined;
+	brokerCount.hidden = !snapshot?.granted.length;
+	brokerCount.textContent = snapshot?.granted.length ? String(snapshot.granted.length) : '';
+	if (!chatId) { return; }
+	if (brokerPressed) { brokerRenderOwed = true; return; }
+	const focusKey = brokerFocusKey();
+
+	const requests = (request: BrokerRequest) => {
+		setBrokerFeedback(undefined);
+		post(request);
+	};
+	const count = (kind: BrokerKind) => snapshot?.connections.filter(connection => connection.kind === kind).length ?? 0;
+	const filters = el('div', { class: 'broker-segments' },
+		...brokerTypes.map(type => {
+			const control = button([icon(type.icon), el('span', { text: type.label }),
+				snapshot ? el('span', { class: 'broker-segment-count', text: String(count(type.kind)) }) : undefined], { class: 'broker-segment' });
+			control.dataset.kind = type.kind;
+			brokerFocus(control, 'segment:' + type.kind);
+			control.setAttribute('aria-pressed', String(type.kind === brokerKind));
+			control.addEventListener('click', () => {
+				if (brokerKind === type.kind) { return; }
+				brokerKind = type.kind;
+				renderBrokers();
+				composerBrokersPanel.querySelector<HTMLButtonElement>('.broker-segments [aria-pressed="true"]')?.focus({ preventScroll: true });
+			});
+			return control;
+		}));
+	filters.setAttribute('role', 'group');
+	filters.setAttribute('aria-label', 'Connection type');
+	const manage = brokerFocus(brokerIconButton('settings-gear', 'Manage connections', () => openFeatureSettings('brokers'), 'broker-manage'), 'manage');
+	const provider = brokerType(brokerKind);
+	const matching = snapshot?.connections.filter(connection => connection.kind === brokerKind) ?? [];
+	const shared = matching.filter(connection => snapshot?.granted.some(item => item.id === connection.id)).length;
+	const list = el('div', { class: 'cl-section broker-section' },
+		el('div', { class: 'broker-toolbar' }, filters, manage),
+		brokerFeedbackLine());
+	if (!brokerSharingAvailable) {
+		list.append(el('div', { class: 'broker-notice' }, icon('info'),
+			el('span', { text: 'Sharing works with the built-in OpenRouter agent. Pick it in the agent menu to share a connection.' })));
+	}
+	list.append(clHead('Connections', snapshot ? matching.length : undefined,
+		shared ? `${shared} shared with this chat` : 'Share a connection to let this chat\'s agent use it for one hour'));
+	if (!snapshot) {
+		list.append(el('div', { class: 'cl-empty' }, codiconSpinner('cl-empty-icon'), el('span', { text: 'Loading connections…' })));
+	} else if (!matching.length) {
+		list.append(el('div', { class: 'cl-empty broker-empty' }, icon(provider.icon, 'cl-empty-icon'),
+			el('span', { text: `No ${provider.label} connections yet.` }),
+			clLink('Add one', () => {
+				openFeatureSettings('brokers');
+				showBrokerForm(provider.kind, chatId);
+			})));
+	}
+	for (const connection of matching) {
+		const grant = snapshot?.granted.find(item => item.id === connection.id);
+		const share = button([icon(grant ? 'debug-disconnect' : 'plug'), grant ? 'Stop sharing' : 'Share'],
+			{ class: grant ? 'cl-action broker-share' : 'cl-action primary broker-share' });
+		share.dataset.tip = grant ? 'Take this chat\'s access away now'
+			: brokerSharingAvailable ? 'Let this chat\'s agent use it for one hour' : 'Pick the built-in OpenRouter agent to share';
+		hoverTip.attach(share);
+		share.disabled = !grant && !brokerSharingAvailable;
+		brokerFocus(share, 'share:' + connection.id);
+		share.addEventListener('click', () => requests({ type: 'brokers', action: grant ? 'revoke' : 'grant', chatId, id: connection.id }));
+		const meta: HTMLElement[] = [];
+		if (grant) {
+			meta.push(el('span', { class: 'cl-chip mine' }, icon('circle-filled', 'broker-live-dot'), `Shared until ${brokerSharedUntil(grant.expires)}`));
+		} else {
+			meta.push(el('span', { text: connection.action ?? (connection.writes ? 'Read and write SQL' : provider.access) }));
+		}
+		if (connection.endpoint) {
+			meta.push(el('span', { class: 'cl-sep', text: '·' }), el('span', { class: 'cl-host broker-endpoint', text: connection.endpoint }));
+		}
+		if (connection.writes) { meta.unshift(el('span', { class: 'cl-chip broker-writes-chip', text: 'Writes' })); }
+		const row = el('div', { class: 'cl-row broker-row' + (grant ? ' shared' : '') },
+			brokerTile(provider.icon, provider.kind),
+			el('span', { class: 'cl-text' },
+				el('span', { class: 'cl-title', text: connection.name, title: connection.name }),
+				el('span', { class: 'cl-meta', title: connection.endpoint ?? '' }, ...meta)),
+			share);
+		row.dataset.kind = connection.kind;
+		list.append(row);
+	}
+	const activity = snapshot?.activity ?? [];
+	const recent = el('div', { class: 'cl-section broker-section' }, clHead('Recent activity', activity.length, 'What this chat\'s agent ran through its shared connections'));
+	for (const entry of activity.slice(0, 20)) {
+		const postgres = entry.operation === 'postgres_query';
+		const outcome = entry.outcome === 'succeeded' ? 'Succeeded' : entry.outcome === 'cancelled' ? 'Cancelled' : 'Failed';
+		const mark = el('span', { class: 'cl-icon broker-outcome' },
+			icon(entry.outcome === 'succeeded' ? 'pass' : entry.outcome === 'cancelled' ? 'circle-slash' : 'error'));
+		mark.dataset.outcome = entry.outcome;
+		mark.setAttribute('aria-label', outcome);
+		const row = el('div', { class: 'cl-row broker-log-row', title: `${outcome} · ${new Date(entry.at).toLocaleString()}` }, mark,
+			el('span', { class: 'cl-text' },
+				el('span', { class: 'cl-title', text: entry.connection }),
+				el('span', { class: 'cl-meta' }, icon(postgres ? 'database' : 'terminal', 'broker-log-kind'),
+					el('span', { text: postgres ? 'Postgres query' : 'SSH action' }), el('span', { class: 'cl-sep', text: '·' }),
+					el('span', { text: ago(entry.at) }))),
+			el('span', { class: 'cl-chip broker-outcome-chip', text: outcome }));
+		row.dataset.outcome = entry.outcome;
+		recent.append(row);
+	}
+	composerBrokersPanel.replaceChildren(list, ...(activity.length ? [recent] : []));
+	restoreBrokerFocus(focusKey);
+
+	if (brokerSettingsList?.isConnected && !brokerSettingsList.parentElement?.hidden) {
+		const sections = brokerTypes.map(type => {
+			const connections = snapshot?.connections.filter(connection => connection.kind === type.kind) ?? [];
+			const add = button([icon('add'), 'Add ' + type.label], { class: 'broker-add' });
+			add.dataset.kind = type.kind;
+			brokerFocus(add, 'add:' + type.kind);
+			add.addEventListener('click', () => showBrokerForm(type.kind, chatId));
+			const head = el('div', { class: 'broker-settings-heading' },
+				el('h3', { class: 'settings-card-title' }, type.label,
+					snapshot ? el('span', { class: 'broker-heading-count', text: String(connections.length) }) : undefined),
+				add);
+			const rows = connections.map(connection => {
+				const checking = brokerChecks.get(connection.id);
+				const check = brokerIconButton('pulse', 'Check ' + connection.name, () => {
+					if (brokerChecks.get(connection.id) === 'checking') { return; }
+					brokerChecks.set(connection.id, 'checking');
+					requests({ type: 'brokers', action: 'check', chatId, id: connection.id });
+					renderBrokers();
+				});
+				// aria-disabled, not disabled: a disabled button cannot take the focus back after the rebuild.
+				if (checking === 'checking') { check.setAttribute('aria-disabled', 'true'); }
+				brokerFocus(check, 'check:' + connection.id);
+				const remove = brokerIconButton('trash', 'Remove ' + connection.name,
+					() => requests({ type: 'brokers', action: 'remove', chatId, id: connection.id }), 'broker-remove');
+				brokerFocus(remove, 'remove:' + connection.id);
+				const result = checking === 'checking'
+					? el('span', { class: 'broker-check', text: 'Checking…' })
+					: checking === 'ok' ? el('span', { class: 'broker-check ok' }, icon('pass-filled'), 'Reachable')
+						: checking === 'failed' ? el('span', { class: 'broker-check failed' }, icon('error'), 'Failed') : undefined;
+				if (checking === 'checking') { result!.prepend(codiconSpinner()); }
+				if (result) { result.dataset.state = checking; }
+				const row = settingsRow(type.icon, connection.name, [check, remove], 'note');
+				// The note is two parts, only the address in mono, and the check result goes under them,
+				// so the name keeps the width and the buttons do not move while a check runs.
+				row.querySelector('.security-guard-note')?.replaceChildren(
+					connection.writes ? el('span', { class: 'broker-writes-chip', text: 'Read and write SQL' })
+						: el('span', { text: connection.action ? `Runs “${connection.action}”` : type.access }),
+					...(connection.endpoint ? [el('span', { class: 'broker-endpoint', text: connection.endpoint, title: connection.endpoint })] : []));
+				if (result) { row.querySelector('.security-guard-text')?.append(result); }
+				row.classList.add('broker-setting-row');
+				row.dataset.kind = type.kind;
+				return row;
+			});
+			if (snapshot && !rows.length) {
+				rows.push(el('div', { class: 'broker-settings-empty' }, el('span', { text: `No ${type.label} connections yet.` })));
+			}
+			return el('section', { class: 'broker-settings-group' }, head, ...settingsCard(undefined, ...rows));
+		});
+		brokerSettingsList.replaceChildren(brokerFeedbackLine(), ...sections);
+		restoreBrokerFocus(focusKey);
+	}
+}
+
 /** Rebuilt only when the rows change (#365); time and tokens are refreshed in place. */
 /** What the Access section counts: browser tabs, remote watchers and pinned terminals. */
 function accessCount(s: ChatViewState): number {
@@ -5469,6 +5963,20 @@ vscode.onMessage(message => {
 				if (wanted && !editingTab && !hasSelection()) { input.focus(); }
 			}
 			vscode.setState({ drafts, chatDrawerCollapsed, chatDrawerSide, composerTab, overviewHeight, panel: state.panel });
+			return;
+		case 'brokers':
+			if (message.chatId === state?.chatId) {
+				if (message.snapshot) { brokerSnapshot = message.snapshot; }
+				if (message.checked) { brokerChecks.set(message.checked.id, message.checked.ok ? 'ok' : 'failed'); }
+				if (message.save) {
+					// A failed save is said inside its form; only one whose form is gone needs the line.
+					if (message.save.ok) { setBrokerFeedback(message.feedback, 'ok'); }
+					else if (!brokerSaveReply) { setBrokerFeedback(message.feedback); }
+					brokerSaveReply?.(message.save, message.feedback);
+				} else if (message.feedback) { setBrokerFeedback(message.feedback); }
+				renderBrokers();
+				renderAttachments(state);
+			}
 			return;
 		case 'localLinkInfo': {
 			const pending = pendingLocalLinkMenu;
@@ -10922,7 +11430,21 @@ function linkMenu(link: HTMLElement, url: string, directory?: boolean, inWorkspa
 /** What the chips were built from: rebuilt only when it changes (#365 — a click straddling a rebuild is lost). */
 let attachmentsShown = '';
 
+function brokerChip(connection: BrokerSummary, chatId: string): HTMLElement {
+	const open = button([icon(connection.kind === 'postgres' ? 'database' : 'terminal'),
+		el('span', { class: 'chip-label', text: connection.name })], { class: 'chip-open', title: `Shared connection: ${connection.name}` });
+	open.addEventListener('click', () => {
+		brokerKind = connection.kind;
+		setComposerTab('brokers');
+	});
+	const remove = button([icon('close')], { class: 'chip-remove', title: `Stop sharing ${connection.name}` });
+	remove.addEventListener('click', () => post({ type: 'brokers', action: 'revoke', chatId, id: connection.id }));
+	return el('span', { class: 'chip chip-mcp chip-broker' }, remove, open);
+}
+
 function renderAttachments(s: ChatViewState): void {
+	const snapshot = composerBrokersAvailable && brokerSnapshot?.chatId === s.chatId ? brokerSnapshot : undefined;
+	const brokers = snapshot?.connections.filter(connection => snapshot.granted.some(grant => grant.id === connection.id)) ?? [];
 	browserButton.classList.toggle('has-suggestion', s.suggestions.some(chip => chip.kind === 'sharedPage'));
 	// The file (or selection) in front is offered from "+", lit green like the globe for the page.
 	plusButton.classList.toggle('has-suggestion', s.suggestions.some(chip => chip.kind !== 'sharedPage'));
@@ -10938,6 +11460,7 @@ function renderAttachments(s: ChatViewState): void {
 		fileIconsSignature,
 		detachedComposerTerminal(s)?.id, detachedComposerTerminal(s)?.name,
 		(s.mcpPins ?? []).map(p => [p.id, p.agent, p.title, p.agent === mcpToldAgent(s)]),
+		brokers,
 		pasteChipShown(),
 	]);
 	if (shown === attachmentsShown) {
@@ -10968,8 +11491,8 @@ function renderAttachments(s: ChatViewState): void {
 	const mcp = (s.mcpPins ?? []).map(pin => mcpPinNode(pin, s));
 	// The Paste badge goes last (asked for), after the pinned browser tabs and terminals.
 	const paste = pasteChipShown() ? [pasteChip()] : [];
-	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode), ...mcp, ...paste);
-	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip) && !mcp.length && !paste.length;
+	attachmentsRow.replaceChildren(...suggested, ...linked, ...browsers.map(browserPinNode), ...s.attachments.filter(isPinChip).map(pinChipNode), ...mcp, ...brokers.map(connection => brokerChip(connection, s.chatId)), ...paste);
+	attachmentsRow.hidden = !suggested.length && !linked.length && !browsers.length && !s.attachments.some(isPinChip) && !mcp.length && !brokers.length && !paste.length;
 	autosize();
 	toolbarLayoutShape = '';
 	scheduleToolbarLayout();
@@ -13855,6 +14378,7 @@ function closePopups(except?: HTMLElement, keep?: HTMLElement): void {
 		if (popup !== except && popup !== keep) {
 			popup.classList.remove('open');
 			if (popup === featureSettingsPanel) {
+				closeBrokerForm();
 				for (const secret of popup.querySelectorAll<HTMLInputElement>('.server-settings input[type="password"]')) { secret.value = ''; }
 			}
 		}
@@ -15902,6 +16426,7 @@ hoverTip.attach(skillExpandButton);
 for (const [tab, tip] of [
 	[composerTabChat, 'Message box'],
 	[composerTabSkills, 'Toolbar workflows'],
+	[composerTabBrokers, 'Connections shared with this chat'],
 	[composerTabActivity, 'Agents and access of this chat'],
 	[composerTabHistory, 'Your messages in this conversation'],
 	[composerTabBash, 'Shell commands of this chat'],
@@ -17622,6 +18147,7 @@ function renderAgents(s: ChatViewState): void {
 	renderComposerHistory();
 	renderComposerBash();
 	syncComposerMcp(s);
+	syncBrokers(s);
 	if (pendingAgentCard && s.chatId === pendingAgentCard.chatId) {
 		const id = pendingAgentCard.id;
 		pendingAgentCard = undefined;
@@ -18397,7 +18923,7 @@ function settingsCard(title: string | undefined, ...rows: HTMLElement[]): HTMLEl
 	return [...(title ? [el('h3', { class: 'settings-card-title', text: title })] : []), el('div', { class: 'security-guards' }, ...rows)];
 }
 
-const composerTabIcons: Record<string, string> = { skills: 'sparkle', activity: 'pulse', history: 'history', bash: 'terminal', files: 'files', github: 'github', mcp: 'plug' };
+const composerTabIcons: Record<string, string> = { skills: 'sparkle', activity: 'pulse', history: 'history', bash: 'terminal', files: 'files', github: 'github', mcp: 'plug', brokers: 'lock' };
 
 function createAppearanceSettings(): HTMLElement {
 	const content = el('div', { class: 'feature-settings-content appearance-settings' });
@@ -19607,7 +20133,98 @@ function createSoundSettings(): HTMLElement {
 	return content;
 }
 
-function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'favorites' | 'mcp'): void {
+/** Chat Settings' tab order, per device (asked for: the tabs are dragged into the order wanted). */
+const settingsTabOrderKey = 'hoverdeck.chat.settingsTabOrder';
+
+function storedSettingsTabOrder(): string[] {
+	try { return readTabOrder(localStorage.getItem(settingsTabOrderKey)); } catch { return []; }
+}
+
+/** The tabs a user can reach, in the order on screen. */
+function settingsTabsShown(list: HTMLElement): HTMLButtonElement[] {
+	return [...list.children].filter((child): child is HTMLButtonElement => child instanceof HTMLButtonElement && !child.hidden);
+}
+
+/**
+ * Puts the settings tabs in the stored order and lets them be reordered: a native
+ * drag within the list (a line marks where it lands), or Alt+↑ / Alt+↓ on a focused
+ * tab. Only the tabs appended to `list` take part; a tab gated off on this surface
+ * keeps its place in the stored order for a surface that shows it.
+ */
+function wireSettingsTabOrder(list: HTMLElement, keyed: ReadonlyArray<readonly [string, HTMLButtonElement]>): void {
+	const all = keyed.map(([key]) => key);
+	const keyOf = new Map(keyed.map(([key, tabButton]) => [tabButton, key] as const));
+	const present = keyed.filter(([, tabButton]) => tabButton.parentElement === list);
+	const byKey = new Map(present);
+	for (const key of shownOrder(storedSettingsTabOrder(), present.map(([key]) => key))) {
+		const tabButton = byKey.get(key);
+		if (tabButton) { list.append(tabButton); }
+	}
+	const save = () => {
+		const onScreen = [...list.children].map(child => keyOf.get(child as HTMLButtonElement)).filter((key): key is string => !!key);
+		try { localStorage.setItem(settingsTabOrderKey, JSON.stringify(savedOrder(onScreen, storedSettingsTabOrder(), all))); } catch { /* storage off: the order holds until closed */ }
+	};
+	let dragged: HTMLButtonElement | undefined;
+	const clearMarks = () => { for (const [, tabButton] of present) { tabButton.classList.remove('drop-before', 'drop-after'); } };
+	const target = (event: DragEvent): { over: HTMLButtonElement; after: boolean } | undefined => {
+		const over = (event.target as Element | null)?.closest?.('.feature-settings-tab');
+		if (!(over instanceof HTMLButtonElement) || over.parentElement !== list || !keyOf.has(over)) { return undefined; }
+		const r = over.getBoundingClientRect();
+		return { over, after: event.clientY > r.top + r.height / 2 };
+	};
+	for (const [, tabButton] of present) {
+		tabButton.draggable = true;
+		tabButton.addEventListener('dragstart', event => {
+			dragged = tabButton;
+			tabButton.classList.add('dragging');
+			if (event.dataTransfer) {
+				event.dataTransfer.effectAllowed = 'move';
+				// A type of our own: plain text would be taken by the message box if dropped there.
+				event.dataTransfer.setData('application/x-hoverdeck-settings-tab', keyOf.get(tabButton) ?? '');
+			}
+		});
+		tabButton.addEventListener('dragend', () => {
+			tabButton.classList.remove('dragging');
+			dragged = undefined;
+			clearMarks();
+		});
+		tabButton.addEventListener('keydown', event => {
+			if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) { return; }
+			event.preventDefault();
+			event.stopPropagation();
+			const shown = settingsTabsShown(list);
+			const index = shown.indexOf(tabButton);
+			const next = shown[index + (event.key === 'ArrowDown' ? 1 : -1)];
+			if (index < 0 || !next) { return; }
+			if (event.key === 'ArrowDown') { next.after(tabButton); } else { next.before(tabButton); }
+			tabButton.focus();
+			save();
+		});
+	}
+	list.addEventListener('dragover', event => {
+		if (!dragged) { return; }
+		event.preventDefault();
+		if (event.dataTransfer) { event.dataTransfer.dropEffect = 'move'; }
+		clearMarks();
+		const at = target(event);
+		if (at && at.over !== dragged) { at.over.classList.add(at.after ? 'drop-after' : 'drop-before'); }
+	});
+	list.addEventListener('dragleave', event => {
+		if (!list.contains(event.relatedTarget as Node | null)) { clearMarks(); }
+	});
+	list.addEventListener('drop', event => {
+		if (!dragged) { return; }
+		event.preventDefault();
+		event.stopPropagation();
+		const at = target(event);
+		clearMarks();
+		if (!at || at.over === dragged) { return; }
+		if (at.after) { at.over.after(dragged); } else { at.over.before(dragged); }
+		save();
+	});
+}
+
+function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'favorites' | 'mcp' | 'brokers'): void {
 	if (!state) { return; }
 	closePopups(featureSettingsPanel);
 	if (featureSettingsTimer) { clearTimeout(featureSettingsTimer); saveFeatureSettings(); }
@@ -19668,11 +20285,27 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 	const securityContent = securityTab.hidden ? el('div') : createSecuritySettings();
 	securityContent.id = 'security-content'; securityContent.hidden = true;
 	securityContent.setAttribute('role', 'tabpanel'); securityContent.setAttribute('aria-labelledby', securityTab.id);
+	const brokersTab = button(['Brokers'], { class: 'feature-settings-tab' });
+	brokersTab.id = 'brokers-tab';
+	brokersTab.hidden = gate('brokers').s !== 'on' || !!state.blocked;
+	brokersTab.setAttribute('role', 'tab');
+	brokersTab.setAttribute('aria-selected', 'false');
+	brokersTab.setAttribute('aria-controls', 'brokers-content');
+	const brokersContent = el('div', { class: 'feature-settings-content broker-settings' });
+	brokersContent.id = 'brokers-content';
+	brokersContent.hidden = true;
+	brokersContent.setAttribute('role', 'tabpanel');
+	brokersContent.setAttribute('aria-labelledby', brokersTab.id);
+	closeBrokerForm();
+	brokerSettingsList = el('div', { class: 'broker-settings-list' });
+	brokerFormSlot = el('div', { class: 'broker-form-slot' });
+	brokersContent.append(brokerSettingsSummary(), brokerFormSlot, brokerSettingsList);
 	const loginsTab = button(['Logins & passkeys'], { class: 'feature-settings-tab' });
 	loginsTab.id = 'logins-tab'; loginsTab.hidden = gate('logins').s !== 'on';
 	loginsTab.setAttribute('role', 'tab'); loginsTab.setAttribute('aria-selected', 'false');
 	loginsTab.setAttribute('aria-controls', 'logins-content');
 	if (!loginsTab.hidden) { tabs.append(loginsTab); }
+	if (!brokersTab.hidden) { tabs.append(brokersTab); }
 	const loginsContent = loginsTab.hidden ? el('div') : createLoginsSettings();
 	loginsContent.id = 'logins-content'; loginsContent.hidden = true;
 	loginsContent.setAttribute('role', 'tabpanel'); loginsContent.setAttribute('aria-labelledby', loginsTab.id);
@@ -19852,7 +20485,9 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 		content.append(row);
 	}
 	content.append(el('p', { class: 'feature-settings-note', text: "Commit messages use the selected agent's remembered chat model or its default. Branch names and chat titles use an available lightweight model. Effort is mapped to the levels supported by that model. Custom prompts apply to future requests; output format and length checks still apply. Empty prompts use the defaults. Settings are shared across projects." }));
-	const selectTab = (selected: 'ai' | 'video' | 'temporary' | 'server' | 'appearance' | 'openrouter' | 'remote' | 'sound' | 'security' | 'logins' | 'favorites' | 'mcp') => {
+	const selectTab = (selected: 'ai' | 'video' | 'temporary' | 'server' | 'appearance' | 'openrouter' | 'remote' | 'sound' | 'security' | 'logins' | 'favorites' | 'mcp' | 'brokers') => {
+		brokersContent.hidden = selected !== 'brokers'; brokersTab.setAttribute('aria-selected', String(selected === 'brokers'));
+		if (selected === 'brokers') { renderBrokers(); requestBrokers(); } else { closeBrokerForm(); }
 		favoritesContent.hidden = selected !== 'favorites'; favoritesTab.setAttribute('aria-selected', String(selected === 'favorites'));
 		loginsContent.hidden = selected !== 'logins'; loginsTab.setAttribute('aria-selected', String(selected === 'logins'));
 		mcpContent.hidden = selected !== 'mcp'; mcpTab.setAttribute('aria-selected', String(selected === 'mcp'));
@@ -19865,7 +20500,7 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 		temporaryTab.setAttribute('aria-selected', String(selected === 'temporary'));
 		serverContent.hidden = selected !== 'server'; serverTab.setAttribute('aria-selected', String(selected === 'server'));
 		appearanceContent.hidden = selected !== 'appearance'; appearanceTab.setAttribute('aria-selected', String(selected === 'appearance'));
-		featureSettingsStatus.hidden = selected === 'server' || selected === 'appearance' || selected === 'openrouter' || selected === 'remote' || selected === 'sound' || selected === 'security' || selected === 'logins' || selected === 'favorites' || selected === 'mcp';
+		featureSettingsStatus.hidden = selected === 'server' || selected === 'appearance' || selected === 'openrouter' || selected === 'remote' || selected === 'sound' || selected === 'security' || selected === 'logins' || selected === 'favorites' || selected === 'mcp' || selected === 'brokers';
 	};
 	tab.addEventListener('click', () => selectTab('ai')); videoTab.addEventListener('click', () => selectTab('video'));
 	// Temporary files live on the editor's machine: the tab is gone where they cannot be managed.
@@ -19881,13 +20516,19 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 	remoteTab.addEventListener('click', () => selectTab('remote'));
 	securityTab.addEventListener('click', () => selectTab('security'));
 	loginsTab.addEventListener('click', () => selectTab('logins'));
+	brokersTab.addEventListener('click', () => selectTab('brokers'));
 	favoritesTab.addEventListener('click', () => selectTab('favorites'));
 	soundTab.addEventListener('click', () => selectTab('sound'));
 	mcpTab.addEventListener('click', () => selectTab('mcp'));
-	const sections = [tab, videoTab, temporaryTab, appearanceTab, ...(openrouterTab.hidden ? [] : [openrouterTab]), ...(remoteTab.hidden ? [] : [remoteTab]), ...(securityTab.hidden ? [] : [securityTab]), ...(loginsTab.hidden ? [] : [loginsTab]), ...(favoritesTab.hidden ? [] : [favoritesTab]), ...(soundTab.hidden ? [] : [soundTab]), ...(mcpTab.hidden ? [] : [mcpTab]), ...(state.exchangeConnection ? [serverTab] : [])];
+	// The order is the user's, dragged (or Alt+↑/↓) and kept per device; see settingsTabOrder below.
+	wireSettingsTabOrder(tabs, [['ai', tab], ['video', videoTab], ['temporary', temporaryTab], ['appearance', appearanceTab],
+		['openrouter', openrouterTab], ['remote', remoteTab], ['security', securityTab], ['logins', loginsTab], ['brokers', brokersTab],
+		['favorites', favoritesTab], ['sound', soundTab], ['mcp', mcpTab], ['server', serverTab]]);
 	tabs.addEventListener('keydown', event => {
+		// Read from the DOM on every key: a drag changes the order, and a hidden tab is no stop.
+		const sections = settingsTabsShown(tabs);
 		const index = sections.indexOf(document.activeElement as HTMLButtonElement);
-		if (index < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) { return; }
+		if (index < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key) || event.altKey) { return; }
 		event.preventDefault();
 		const next = event.key === 'Home' ? 0 : event.key === 'End' ? sections.length - 1
 			: (index + (event.key === 'ArrowDown' ? 1 : -1) + sections.length) % sections.length;
@@ -19895,12 +20536,13 @@ function openFeatureSettings(initial?: 'openrouter' | 'security' | 'logins' | 'f
 	});
 	featureSettingsPanel.replaceChildren(heading,
 		el('div', { class: 'feature-settings-layout' }, tabs,
-			el('div', { class: 'feature-settings-main' }, content, videoContent, temporaryContent, openrouterContent, remoteContent, securityContent, loginsContent, favoritesContent, soundContent, mcpContent, serverContent, appearanceContent,
+			el('div', { class: 'feature-settings-main' }, content, videoContent, temporaryContent, openrouterContent, remoteContent, securityContent, loginsContent, brokersContent, favoritesContent, soundContent, mcpContent, serverContent, appearanceContent,
 				el('div', { class: 'feature-settings-actions' }, featureSettingsStatus))));
 	showScreenOverlay(featureSettingsPanel);
 	featureSettingsPanel.focus();
 	if (initial === 'openrouter' && !openrouterTab.hidden) { selectTab('openrouter'); }
 	if (initial === 'security' && !securityTab.hidden) { selectTab('security'); securityTab.focus(); }
+	if (initial === 'brokers' && !brokersTab.hidden) { selectTab('brokers'); brokersTab.focus(); }
 	if (initial === 'logins' && !loginsTab.hidden) { selectTab('logins'); loginsTab.focus(); }
 	if (initial === 'favorites' && !favoritesTab.hidden) { selectTab('favorites'); favoritesTab.focus(); }
 	if (initial === 'mcp' && !mcpTab.hidden) { selectTab('mcp'); mcpTab.focus(); }

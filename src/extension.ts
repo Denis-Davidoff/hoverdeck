@@ -778,7 +778,8 @@ function activateBuild(context: vscode.ExtensionContext): void {
 	const chat = new ChatViewProvider(context, browser, () => {
 		const state = mcp.state;
 		const url = state.kind === 'running' ? state.server.url : undefined;
-		return state.kind === 'running' && url ? { url, token: state.server.token } : undefined;
+		if (state.kind !== 'running' || !url) { return undefined; }
+		return { url, token: state.server.token, dispatchBroker: state.server.dispatchBroker.bind(state.server) };
 	}, recording);
 	// Manage Saved Logins opens Chat Settings → Logins where the chat can open.
 	logins.setManagerOpener(async () => {

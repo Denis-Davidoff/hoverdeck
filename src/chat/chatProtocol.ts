@@ -1163,6 +1163,7 @@ export interface AgentProcessSnapshot {
 }
 
 export type HostToView =
+	| { readonly type: 'brokers'; readonly chatId: string; readonly snapshot?: import('../brokers/brokerTypes').BrokerSnapshot; readonly feedback?: string; readonly save?: { readonly requestId: string; readonly ok: boolean }; readonly checked?: { readonly id: string; readonly ok: boolean } }
 	| { readonly type: 'agentProcesses'; readonly chatId: string; readonly snapshot: AgentProcessSnapshot }
 	| { readonly type: 'pastedAttachments'; readonly request: string; readonly chatId: string; readonly results: readonly { readonly token: string; readonly id?: string }[] }
 	| { readonly type: 'pastedFileResult'; readonly id: string; readonly error?: string }
@@ -1294,6 +1295,7 @@ export type HostToView =
 	| { readonly type: 'voice'; readonly event: VoiceEvent };
 
 export type ViewToHost =
+	| import('../brokers/brokerTypes').BrokerRequest
 	| { readonly type: 'stopAgentProcess'; readonly chatId: string; readonly id: string }
 	/** A read-only look at an observed process in a VS Code terminal: details, and its output when that goes to a file. */
 	| { readonly type: 'inspectAgentProcess'; readonly chatId: string; readonly id: string }

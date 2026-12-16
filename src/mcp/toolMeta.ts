@@ -137,6 +137,10 @@ export const toolHints: Readonly<Record<string, ToolHints>> = {
 	chat_send_task: add,
 	chat_stop_task: remove,
 
+	broker_list: read,
+	broker_postgres_query: act,
+	broker_ssh_run_action: act,
+
 	terminal_list: read,
 	terminal_read: read,
 	terminal_wait: read,
@@ -144,9 +148,10 @@ export const toolHints: Readonly<Record<string, ToolHints>> = {
 	terminal_key: act,
 };
 
-export type ToolGroup = 'browser' | 'editor' | 'chat' | 'terminal' | 'skill';
+export type ToolGroup = 'browser' | 'editor' | 'chat' | 'terminal' | 'skill' | 'broker';
 
 export function toolGroup(name: string): ToolGroup {
+	if (name.startsWith('broker_')) { return 'broker'; }
 	if (name.startsWith('editor_')) {
 		return 'editor';
 	}
@@ -164,6 +169,7 @@ export function toolGroup(name: string): ToolGroup {
 
 /** 16×16 outlines in `currentColor`, one per group. Data URIs: nothing to fetch, nothing a client could be pointed elsewhere by. */
 const iconPaths: Readonly<Record<ToolGroup, string>> = {
+	broker: '<rect x="2" y="7" width="12" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2m-3 3v1"/>',
 	browser: '<circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2 2.8 4.2 2.8 6.5S10 12.5 8 14.5M8 1.5C6 3.5 5.2 5.7 5.2 8S6 12.5 8 14.5"/>',
 	editor: '<path d="M5.5 4 1.5 8l4 4M10.5 4l4 4-4 4"/>',
 	chat: '<path d="M2 3h12v8H7l-3 2.5V11H2z"/>',

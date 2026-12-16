@@ -7,7 +7,10 @@ export default defineConfig({
 		// as they are; their `vscode` is the shim (src/main/chat/vscode.ts).
 		resolve: { alias: { vscode: resolve(__dirname, 'src/main/chat/vscode.ts') } },
 		build: {
-			rollupOptions: { input: { index: resolve(__dirname, 'src/main/index.ts'), adblockBuilder: resolve(__dirname, 'src/main/adblockBuilder.ts') } },
+			rollupOptions: {
+				external: ['pg', 'pg-cursor', 'ssh2'],
+				input: { index: resolve(__dirname, 'src/main/index.ts'), adblockBuilder: resolve(__dirname, 'src/main/adblockBuilder.ts') },
+			},
 		},
 	},
 	preload: {

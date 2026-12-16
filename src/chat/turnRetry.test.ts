@@ -274,7 +274,7 @@ test('toggling UltraCode updates only the active chat and the default for future
 	const host = {
 		_active: first, _remembered: { models: {}, efforts: {}, ultracode: false },
 		_context: { globalState: { get: () => saved, update: async (_key: string, value: typeof saved) => { saved = value; } } },
-		_selection: () => ({ agent: 'claude' }), _save: async () => {}, _saveTabs() {}, _post() {},
+		_selection: () => ({ agent: 'claude' }), _save: async () => {}, _saveTabs() {}, _post() {}, _revokeBrokersOffOpenRouter() {},
 	};
 	select.call(host, { agent: 'claude', ultracode: true });
 	assert.equal(first.chat.ultracode, true);

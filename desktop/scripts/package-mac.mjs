@@ -84,12 +84,12 @@ cpSync(join(root, 'resources'), join(app, 'resources'), { recursive: true });
 // The packages main requires at run time (the rest is bundled), with what they depend on.
 const modules = join(app, 'node_modules');
 const copied = new Set();
-const copyPackage = (name) => {
+const copyPackage = (name, sourceRoot = root) => {
 	if (copied.has(name)) {
 		return;
 	}
 	copied.add(name);
-	const from = join(root, 'node_modules', name);
+	const from = join(sourceRoot, 'node_modules', name);
 	need(from, `run \`npm install\` in desktop/ (${name}).`);
 	const manifest = JSON.parse(readFileSync(join(from, 'package.json'), 'utf8'));
 	const to = join(modules, name);
@@ -128,11 +128,15 @@ const copyPackage = (name) => {
 		cpSync(from, to, { recursive: true });
 	}
 	for (const dependency of Object.keys(manifest.dependencies ?? {})) {
-		copyPackage(dependency);
+		copyPackage(dependency, sourceRoot);
 	}
 };
 for (const name of ['node-pty', 'iconv-lite', 'vscode-uri', '@xterm/headless', 'adblock-rs']) {
 	copyPackage(name);
+}
+
+for (const name of ['pg', 'pg-cursor', 'ssh2']) {
+	copyPackage(name, repo);
 }
 
 // The extension's files the chat reads.
