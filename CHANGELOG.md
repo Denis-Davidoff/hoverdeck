@@ -1,5 +1,9 @@
 # Changelog
 
+**1.2.5** — Brokers: save a Postgres or SSH connection in Chat Settings → Brokers and share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R); Postgres queries run read-only unless Allow changes is on for that connection, SSH runs only the one action you set up, and the agent never sees a password, key or command. Chat Settings' tabs can be dragged into the order you want.
+
+**Chrome plugin 1.2.5** — Brokers: save a Postgres or SSH connection in Chat Settings → Brokers and share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R); Postgres queries run read-only unless Allow changes is on for that connection, SSH runs only the one action you set up, and the agent never sees a password, key or command. Chat Settings' tabs can be dragged into the order you want.
+
 **1.2.4** — Agents can save files from a browser link, button or URL with `browser_download`. Downloads ask for approval by default and go to a temporary project folder or a folder you choose. Duplicate names get a numbered suffix. When several saved logins match, `browser_sign_in` offers the accounts the agent is permitted to see. Logins & passkeys has clearer per-agent access controls and groups `www` and bare hostnames together.
 
 **Chrome plugin 1.2.4** — The side panel shares the updated Logins & passkeys controls when connected to HoverDeck.

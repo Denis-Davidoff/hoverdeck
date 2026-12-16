@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.5
+
+Brokers: save a Postgres or SSH connection in Chat Settings → Brokers and share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R); Postgres queries run read-only unless Allow changes is on for that connection, SSH runs only the one action you set up, and the agent never sees a password, key or command. Chat Settings' tabs can be dragged into the order you want.
+
 ## 1.2.4
 
 HoverDeck 1.2.4 adds agent downloads with approval and a configurable destination, improves saved account selection, and makes per-agent login permissions easier to manage.
