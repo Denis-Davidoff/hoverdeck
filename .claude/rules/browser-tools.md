@@ -840,7 +840,8 @@ Decisions, each with its reason:
   question whose tool name cannot be read is filed here too. **Claude Code is started with
   `--settings` holding `ask` rules for them**: its own rules run before it asks us, and a user's
   `allow` for `mcp__ai-browser` would otherwise run them with no card. An `ask` outranks an
-  `allow` — measured on 2.1.301 with `--allowedTools`, and with `--setting-sources=user`.
+  `allow` — measured on 2.1.301 with `--allowedTools`, and with `--setting-sources=user`. The terminal tools that
+  type and the broker tools that act are in the same list: **a new acting tool of ours belongs there too**.
 - **Pause holds the queue; it stops nothing** (`ChatTab.pause`, `readyForQueued`). A CLI has no
   pause, only Stop, and Stop plus "continue" would cut a turn mid-work. The turn running goes to
   its end; nothing queued — messages, a skill's next prompts, a skill queued for after the turn

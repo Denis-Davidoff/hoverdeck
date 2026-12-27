@@ -14,7 +14,7 @@ import '@vscode/codicons/dist/codicon.css';
 import './vendor/dockview.css';
 import './styles.css';
 import type { AppCommand, ChatAction, ProjectHandover, ProjectTarget, TabId, WorkspaceState } from '../../shared/api';
-import { BrowserPanel, browserPanel, openPages, relayoutBrowsers, setAddressCandidates, setAddressFocus, type BrowserPanelParams } from './browserPanel';
+import { BrowserPanel, browserPanel, openPages, relayoutBrowsers, setAddressCandidates, setTitleAddress, type BrowserPanelParams } from './browserPanel';
 import type { SpaceItem, SpaceNode } from '../../shared/spaces';
 import { SpaceStore } from './sidebar/spaceStore';
 import { TabsSidebar, type SidebarMode } from './sidebar/tabsSidebar';
@@ -22,6 +22,7 @@ import { freezeViews, thawViews } from './freeze';
 import { ChatPanel } from './chatPanel';
 import { installTitleActions } from './titleActions';
 import { ProjectBar } from './projectBar';
+import { AddressBar } from './addressBar';
 import { ChatTextPanel, chatTextPanelId, isChatTextParams, rememberChatText, type ChatTextParams } from './editor/chatTextPanel';
 import { installDownloads } from './downloads';
 import { codicon, IconTab, setCloseHandler, setTabMenu } from './iconTab';
@@ -35,6 +36,8 @@ import { setPaletteSource, showPalette, type PaletteCommand } from './palette';
 import { notify } from './toasts';
 import { showLauncher } from './launcher';
 import { MetricsPanel, metricsPanelId } from './metricsPanel';
+import { FiltersPanel, filtersPanelId, setFiltersOpener } from './filtersPanel';
+import { pickOnPage } from './adblockShield';
 import { ChatTabPanel, chatTabByKey, chatTabPanel, isChatTabParams, type ChatTabParams } from './chatTabPanel';
 import { beginReturn, installChatTabDnd } from './chatTabDnd';
 import { clearHistory, faviconFor, historyCandidates } from './history';
@@ -48,6 +51,7 @@ let explorer: Explorer;
 let sidebar: TabsSidebar;
 let chat: ChatPanel | undefined;
 let projectBar: ProjectBar | undefined;
+let addressBar: AddressBar | undefined;
 /** The bookmarks and favorites of the space in front, for the New Tab box (set in `start`). */
 let spaceStore: SpaceStore | undefined;
 
@@ -170,6 +174,10 @@ export function addressCandidates(): Candidate[] {
 }
 
 export function newTabFromLauncher(): void {
+	// An empty tab in front has this very box in its page: a second one over it would add nothing.
+	if (activeBrowser()?.focusStart()) {
+		return;
+	}
 	const group = api.activeGroup;
 	const candidates = addressCandidates();
 	showLauncher({
@@ -226,6 +234,25 @@ export function openProcessExplorer(): void {
 		...(target ? { position: { referenceGroup: target } } : {}),
 	});
 }
+
+/** The user's own page filters: one tab per workbench, as the Process Explorer. */
+function openFiltersPanel(): void {
+	const open = api.getPanel(filtersPanelId);
+	if (open) {
+		open.api.setActive();
+		return;
+	}
+	const target = api.activeGroup;
+	api.addPanel({
+		id: filtersPanelId,
+		component: 'filters',
+		tabComponent: 'icon',
+		title: 'My Filters',
+		params: { icon: 'eye-closed' },
+		...(target ? { position: { referenceGroup: target } } : {}),
+	});
+}
+setFiltersOpener(openFiltersPanel);
 
 /** A terminal in `cwd`, else in the open folder, else in the home folder. */
 export function openTerminal(group?: DockviewGroupPanel, cwd: string | undefined = workspace.folder): void {
@@ -480,7 +507,7 @@ function runCommand(command: AppCommand): void {
 			if (browser) {
 				browser.focusAddress();
 			} else {
-				sidebar.focusAddress();
+				addressBar?.focus();
 			}
 			break;
 		case 'reload':
@@ -541,6 +568,15 @@ function runCommand(command: AppCommand): void {
 			break;
 		case 'processExplorer':
 			openProcessExplorer();
+			break;
+		case 'hideElement':
+		case 'findAds':
+			if (browser) {
+				void pickOnPage(browser.id, command === 'findAds' ? 'scan' : 'element');
+			}
+			break;
+		case 'filters':
+			openFiltersPanel();
 			break;
 		case 'focusExplorer':
 			setSidebar(true);
@@ -653,6 +689,9 @@ function paletteCommands(): PaletteCommand[] {
 		{ id: 'toggleSidebar', label: 'View: Toggle Sidebar', keys: keys('⌘B', 'Ctrl+B'), run: run('toggleSidebar') },
 		{ id: 'toggleChat', label: 'View: Toggle Chat', keys: keys('⌥⌘B', 'Ctrl+Alt+B'), run: run('toggleChat') },
 		{ id: 'processExplorer', label: 'Developer: Open Process Explorer', run: run('processExplorer') },
+		{ id: 'hideElement', label: 'Ad Blocker: Hide Element on Page…', keys: keys('⌥⇧⌘H', 'Ctrl+Alt+Shift+H'), run: run('hideElement'), when: () => !!browser() },
+		{ id: 'findAds', label: 'Ad Blocker: Find Ads on Page…', run: run('findAds'), when: () => !!browser() },
+		{ id: 'filters', label: 'Ad Blocker: My Filters', run: run('filters') },
 		{ id: 'chatLeft', label: 'View: Move Chat to the Left of the Content', run: () => chat?.setSide('left'), when: () => chat?.side !== 'left' },
 		{ id: 'chatRight', label: 'View: Move Chat to the Right of the Content', run: () => chat?.setSide('right'), when: () => chat?.side === 'left' },
 		{ id: 'focusExplorer', label: 'View: Show Explorer', keys: keys('⇧⌘E', 'Ctrl+Shift+E'), run: run('focusExplorer') },
@@ -661,7 +700,7 @@ function paletteCommands(): PaletteCommand[] {
 			sidebar.setMode('tabs');
 		} },
 		{ id: 'toggleFullScreen', label: 'View: Toggle Full Screen', keys: keys('⌃⌘F', 'F11'), run: () => window.hoverdeck.fullScreen.toggle() },
-		{ id: 'toggleTabBars', label: 'View: Toggle Tab Bars Above the Content', run: () => setTabBars(!document.body.classList.contains('tab-bars')) },
+		{ id: 'toggleTabBars', label: 'View: Toggle Tab and Address Bars Above the Content', run: () => setTabBars(!document.body.classList.contains('tab-bars')) },
 		{ id: 'closeTab', label: 'View: Close Tab', keys: keys('⌘W', 'Ctrl+W'), run: run('closeTab'), when: () => !!api.activePanel },
 		{ id: 'splitRight', label: 'View: Split Tab Right', run: () => splitPanel(active() ?? '', 'right'), when: several },
 		{ id: 'splitDown', label: 'View: Split Tab Down', run: () => splitPanel(active() ?? '', 'below'), when: several },
@@ -728,8 +767,9 @@ function setSidebar(shown: boolean, width = readSidebar().width): void {
 }
 
 /**
- * dockview's tab strips above the content, off by default: the sidebar is the list of tabs.
- * Kept as a choice for whoever wants both.
+ * dockview's tab strips above the content and each page's own address bar, off by default: the
+ * sidebar is the list of tabs, the title bar has the address. Kept as a choice for whoever wants
+ * them (pages side by side, each with its address).
  */
 const tabBarsKey = 'hoverdeck.tabBars';
 function setTabBars(shown: boolean): void {
@@ -794,6 +834,9 @@ function serializeLayout(from: DockviewApi): unknown {
 				break;
 			case 'metrics':
 				panel.params = { icon: 'pulse' };
+				break;
+			case 'filters':
+				panel.params = { icon: 'eye-closed' };
 				break;
 			case 'chatTab':
 				// Its provider's identity: main finds the chat tab again by it.
@@ -885,6 +928,7 @@ function showWorkbench(folder: string | undefined): void {
 	} finally {
 		sidebar.resume();
 	}
+	addressBar?.schedule();
 	window.hoverdeck.browser.setActive(api.activePanel?.id ?? null);
 	relayoutBrowsers();
 }
@@ -911,13 +955,7 @@ function applyWorkspace(state: WorkspaceState): void {
 	workspace = state;
 	explorer.setState(state);
 	setEditorFolder(state.folder);
-	const title = state.name ? `${state.name} — HoverDeck` : 'HoverDeck';
-	document.title = title;
-	const bar = document.querySelector('.titlebar-title');
-	if (bar) {
-		bar.textContent = title;
-		bar.setAttribute('title', state.folder ?? '');
-	}
+	document.title = state.name ? `${state.name} — HoverDeck` : 'HoverDeck';
 	projectBar?.update(state);
 	showWorkbench(state.folder);
 	const open = new Set(state.projects.map((p) => p.path));
@@ -1039,6 +1077,8 @@ async function start(): Promise<void> {
 					return new ChatTextPanel(id);
 				case 'metrics':
 					return new MetricsPanel();
+				case 'filters':
+					return new FiltersPanel();
 				case 'chatTab':
 					return new ChatTabPanel(id);
 				default:
@@ -1078,6 +1118,7 @@ async function start(): Promise<void> {
 		});
 		wb.api.onWillDragGroup(dragStarted);
 		sidebar?.bind(wb.api);
+		addressBar?.bind(wb.api);
 		return wb;
 	};
 	scheme.addEventListener('change', () => {
@@ -1109,14 +1150,11 @@ async function start(): Promise<void> {
 		},
 		folder: () => workspace.folder,
 		newBrowserTab: (input) => (input === undefined ? newTabFromLauncher() : void openBrowserTab(input)),
-		addressCandidates,
 		newTerminal: () => openTerminal(),
 		pickFile: () => showPalette(''),
 		openFile: (path) => openFile(path),
 		requestClose,
 		tabMenu: tabMenuEntries,
-		toggleSidebar: () => runCommand('toggleSidebar'),
-		sidebarHidden: () => document.body.classList.contains('sidebar-hidden'),
 		dragPanel: (panelId) => {
 			const key = chatTabPanel(panelId)?.key;
 			if (key) {
@@ -1129,7 +1167,16 @@ async function start(): Promise<void> {
 		writeSidebar({ mode });
 		relayoutBrowsers();
 	};
-	setAddressFocus(() => sidebar.focusAddress());
+	addressBar = new AddressBar({
+		get api() {
+			return api;
+		},
+		newBrowserTab: (input) => void openBrowserTab(input),
+		addressCandidates,
+		showCommands: () => showPalette('>'),
+	});
+	addressBar.bind(api);
+	setTitleAddress(addressBar);
 	setAddressCandidates(addressCandidates);
 	explorer = new Explorer({
 		openFile: (path, mode) => openFile(path, mode),
@@ -1161,8 +1208,7 @@ async function start(): Promise<void> {
 	window.hoverdeck.fullScreen.onChange(fullScreen);
 	void window.hoverdeck.fullScreen.get().then(fullScreen);
 	const titlebar = document.querySelector<HTMLElement>('.titlebar')!;
-	installTitleActions(titlebar, chat, () => showPalette('>'));
-	projectBar = new ProjectBar({
+	projectBar = new ProjectBar(titlebar, {
 		open: (path) => openProject(path),
 		// A project leaves with its editors: its own unsaved files are settled first.
 		close: (path) => void closeProject(path),
@@ -1173,7 +1219,8 @@ async function start(): Promise<void> {
 	});
 	// A chip of this window dropped on another: that window asks for the project.
 	window.hoverdeck.workspace.onMoveRequest(({ folder, target }) => void moveProject(folder, target));
-	titlebar.prepend(projectBar.element);
+	titlebar.append(projectBar.element, addressBar.element);
+	installTitleActions(titlebar, chat);
 	projectBar.update(workspace);
 	const bars = localStorage.getItem(tabBarsKey);
 	setTabBars(bars === 'shown' || (bars === null && classicLayout));

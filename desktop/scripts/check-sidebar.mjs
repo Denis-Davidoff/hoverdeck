@@ -186,15 +186,15 @@ try {
 		check('Escape closes it, opening nothing', await until(() => ui.evaluate(`!document.querySelector('.launcher')`), (v) => v) && (await rows('today')) === rowsBefore);
 		await command('newBrowserTab');
 		await until(() => ui.evaluate(`document.activeElement?.classList.contains('launcher-input')`), (v) => v);
-		check('the page has no address bar of its own while the sidebar shows tabs', await ui.evaluate(`[...document.querySelectorAll('.browser-bar')].every(b => getComputedStyle(b).display === 'none')`));
+		check('the page has no address bar of its own, the title bar having it', await ui.evaluate(`[...document.querySelectorAll('.browser-bar')].every(b => getComputedStyle(b).display === 'none')`));
 		await typeIn(`${origin}/`);
 		const firstRow = await until(() => ui.evaluate(`document.querySelector('.launcher-item.active .launcher-hint')?.textContent ?? ''`), (v) => v === 'Open');
 		check('an address typed is offered first, to open', firstRow === 'Open', firstRow);
 		await enter();
 		const titled = await until(() => rows('today'), (r) => r.split('|')[0] === 'Served');
 		check('the tab is a row of today, named after its page', titled.split('|')[0] === 'Served', titled);
-		const card = await until(() => ui.evaluate(`document.querySelector('.side-card-host').textContent`), (t) => t === '127.0.0.1');
-		check('the card shows the page\'s host', card === '127.0.0.1', card);
+		const card = await until(() => ui.evaluate(`document.querySelector('.titlebar .address-field-host').textContent`), (t) => t === new URL(origin).host);
+		check('the title bar shows the page\'s address', card === new URL(origin).host, card);
 		check('the tab is stored in the space', (await until(space, (s) => s.tabs.some((t) => t.title === 'Served'))).tabs.some((t) => t.title === 'Served'));
 
 		// Pin it: right-click, Pin to Sidebar.
@@ -242,13 +242,23 @@ try {
 		check('the folder is named', !!(await until(() => ui.evaluate(`!!${row('Work', 'pinned')}`), (v) => v)));
 		check('a folder row has neither ↺ nor ×', await ui.evaluate(`[...${row('Work', 'pinned')}.querySelectorAll('.side-row-button')].every(b => b.hidden)`));
 
-		// No activity bar: the page's buttons above the address, the zones at their right, the
-		// commands in the title bar's top right corner.
+		// The title bar: the projects in one dropdown over the sidebar and as wide, then back, reload
+		// and forward, the address over the room left, the shield and extensions, the commands.
 		check('there is no activity bar left of the sidebar', await ui.evaluate(`!document.getElementById('activity') && !document.querySelector('.activity-bar') && Math.round(document.getElementById('sidebar').getBoundingClientRect().left) === 0`));
-		const nav = JSON.parse(await ui.evaluate(`JSON.stringify([document.querySelector('.side-nav').getBoundingClientRect(), document.querySelector('.side-card').getBoundingClientRect()])`));
-		check('back, forward and reload are above the address', await ui.evaluate(`[...document.querySelectorAll('.side-nav .side-nav-page')].map(b => b.getAttribute('aria-label')).join(',')`) === 'Back,Forward,Reload' && nav[0].bottom <= nav[1].top + 1, JSON.stringify(nav));
-		const corner = JSON.parse(await ui.evaluate(`JSON.stringify((() => { const b = document.querySelector('.titlebar-commands'); const r = b.getBoundingClientRect(); return { right: innerWidth - r.right, top: r.top, icon: b.querySelector('.codicon').className }; })())`));
-		check('the commands button is in the top right corner, with its own icon', corner.right < 80 && corner.top < 10 && /codicon-settings\b/.test(corner.icon) && !/gear/.test(corner.icon), JSON.stringify(corner));
+		const boxOf = (selector) => ui.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return { left: Math.round(r.left), right: Math.round(r.right), top: Math.round(r.top), width: Math.round(r.width) }; })()`);
+		const [projects, sidebarBox, field, shield, commands, chatButtons] = [await boxOf('.project-tabs'), await boxOf('#sidebar'), await boxOf('.address-field'), await boxOf('.titlebar-extensions'), await boxOf('.titlebar-commands'), await boxOf('.titlebar-actions')];
+		check('the projects are over the sidebar, as wide as it', projects.left === 0 && Math.abs(projects.width - sidebarBox.width) <= 1, JSON.stringify([projects, sidebarBox]));
+		const navs = await ui.evaluate(`[...document.querySelectorAll('.titlebar-nav')].map(b => b.getAttribute('aria-label') + ':' + Math.round(b.getBoundingClientRect().right)).join(',')`);
+		check('back, reload and forward come before the address', /^Back:\d+,Reload:\d+,Forward:\d+$/.test(navs) && Number(navs.split(':').pop()) <= field.left, navs);
+		check('the ad blocker and the settings come after it, then the chat\'s buttons', field.right <= shield.left && shield.width > 0 && shield.right <= commands.left && commands.right <= chatButtons.left, JSON.stringify([field, shield, commands, chatButtons]));
+		const between = chatButtons.left - projects.right;
+		check('the address has all the room between them', field.width > between - 220, `${field.width} of ${between}`);
+		// The dropdown: its list opens over the sidebar, and Escape closes it.
+		await click(`document.querySelector('.project-current')`);
+		const menu = await until(() => ui.evaluate(`(() => { const m = document.querySelector('.project-menu'); const r = m.getBoundingClientRect(); return m.hidden ? null : { left: r.left, right: r.right, rows: m.querySelectorAll('.project-tab').length, add: m.querySelector('.project-tabs-add').textContent, active: m.querySelectorAll('.project-tab.active').length }; })()`), (v) => v);
+		check('the dropdown lists the open projects and Open Folder…', !!menu && menu.rows === 1 && menu.active === 1 && menu.add === 'Open Folder…' && menu.left >= 0 && menu.right <= sidebarBox.right, JSON.stringify(menu));
+		await key('Escape', 'Escape', 27);
+		check('Escape closes it, its button keeping the keyboard', await until(() => ui.evaluate(`document.querySelector('.project-menu').hidden && document.activeElement?.classList.contains('project-current')`), (v) => v));
 		await click(`document.querySelector('.titlebar-commands')`);
 		check('it opens the command palette', await until(() => ui.evaluate(`!!document.querySelector('.palette input') && document.querySelector('.palette input').value.startsWith('>')`), (v) => v));
 		await key('Escape', 'Escape', 27);
@@ -266,7 +276,7 @@ try {
 		// A file from the Explorer and a terminal land in today.
 		await command('focusExplorer');
 		check('Files mode shows the Explorer', await until(() => ui.evaluate(`getComputedStyle(document.querySelector('.side-files')).display !== 'none' && getComputedStyle(document.querySelector('.side-tabs')).display === 'none'`), (v) => v));
-		check('and the page gets its own bar back', await until(() => ui.evaluate(`[...document.querySelectorAll('.browser-bar')].some(b => getComputedStyle(b).display !== 'none')`), (v) => v));
+		check('and the address stays in the title bar', await ui.evaluate(`document.querySelector('.titlebar .address-field').offsetParent !== null && [...document.querySelectorAll('.browser-bar')].every(b => getComputedStyle(b).display === 'none')`));
 		await click(`[...document.querySelectorAll('.explorer-row')].find(r => r.textContent.includes('notes.md'))`);
 		await sleep(600);
 		await click(`document.querySelector('.side-mode')`);
@@ -457,9 +467,56 @@ try {
 		await key('Escape', 'Escape', 27);
 		await until(() => ui.evaluate(`!document.querySelector('.launcher')`), (v) => v);
 
-		// ⌘L: the card, from any tab.
+		// An empty tab: the same box in the middle of its page, the caret in it, the page's view hidden.
+		await command('newBrowserTab');
+		await until(() => ui.evaluate(`document.activeElement?.classList.contains('launcher-input')`), (v) => v);
+		await enter();
+		const startBox = `[...document.querySelectorAll('.start-box')].find(b => b.offsetParent)`;
+		const caretInStart = () => until(() => ui.evaluate(`!!document.activeElement?.classList.contains('start-input')`), (v) => v);
+		check('an empty tab has the address box in its page, the caret in it', await caretInStart(), await ui.evaluate(`document.activeElement?.className`));
+		check('and is called New Tab', (await until(() => rows('today'), (r) => r.split('|')[0] === 'New Tab')).split('|')[0] === 'New Tab', await rows('today'));
+		const placed = await ui.evaluate(`(() => { const b = ${startBox}.getBoundingClientRect(); const s = ${startBox}.closest('.browser-stage').getBoundingClientRect(); return Math.abs((b.left + b.width / 2) - (s.left + s.width / 2)); })()`);
+		check('in the middle of the panel', placed < 2, placed);
+		const shownViews = () => app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows().find(x => x.webContents.getURL().startsWith('hoverdeck://')).contentView.children.filter(v => v.getVisible() && v.webContents && !v.webContents.getURL().startsWith('data:')).map(v => v.webContents.getURL()).join('|')`);
+		check('and no blank page over it', (await until(shownViews, (v) => v === '')) === '', await shownViews());
+		check('it lists the pages visited lately, nothing chosen', await ui.evaluate(`(() => { const b = ${startBox}; return b.querySelectorAll('.launcher-item').length > 0 && !b.querySelector('.launcher-item.active'); })()`));
+		const [hx, hy] = await ui.evaluate(`(() => { const e = ${startBox}.querySelector('.launcher-item').getBoundingClientRect(); return [e.left + e.width / 2, e.top + e.height / 2]; })()`);
+		await ui.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hx, y: hy });
+		check('a row lights up under the pointer', await until(() => ui.evaluate(`!!${startBox}.querySelector('.launcher-item.active')`), (v) => v));
+		await ui.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: hx, y: 5 });
+		check('and goes out when it leaves, the caret kept', await until(() => ui.evaluate(`!${startBox}.querySelector('.launcher-item.active')`), (v) => v) && await caretInStart());
+		if (process.env.START_SHOT) {
+			writeFileSync(process.env.START_SHOT, Buffer.from((await ui.send('Page.captureScreenshot', { format: 'png' })).result.data, 'base64'));
+		}
+		const withEmpty = await rows('today');
+		await command('newBrowserTab');
+		await sleep(200);
+		check('⌘T there keeps to that box', await ui.evaluate(`!document.querySelector('.launcher')`) && await caretInStart());
+		await typeIn('tel:+123');
+		await enter();
+		check('an address that is not a page is refused under the field', (await until(() => ui.evaluate(`${startBox}?.querySelector('.start-note')?.textContent ?? ''`), (v) => v)).includes('Only http and https'));
+		await key('Escape', 'Escape', 27);
+		check('Escape empties the field and keeps the caret', await until(() => ui.evaluate(`document.activeElement?.classList.contains('start-input') && document.activeElement.value === ''`), (v) => v));
 		await command('focusAddressBar');
-		check('⌘L focuses the card', await until(() => ui.evaluate(`document.activeElement?.classList.contains('side-card-input')`), (v) => v));
+		await until(() => ui.evaluate(`document.activeElement?.classList.contains('address-field-input')`), (v) => v);
+		await key('Escape', 'Escape', 27);
+		check('⌘L then Escape comes back to it', await caretInStart(), await ui.evaluate(`document.activeElement?.className`));
+		const startPage = `${origin}/other?start`;
+		await typeIn(startPage);
+		await enter();
+		check('an address typed there opens in the same tab', (await until(shownViews, (v) => v === startPage)) === startPage && (await rows('today')).split('|').length === withEmpty.split('|').length, await shownViews());
+		if (await app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows().some(w => w.isFocused())`)) {
+			const has = await until(() => app.mainEval(`process.mainModule.require('electron').webContents.getFocusedWebContents()?.getURL() ?? ''`), (v) => v === startPage);
+			check('and its page has the keyboard', has === startPage, has);
+		}
+		await command('goBack');
+		check('Back returns to the empty tab, the caret in its box', await caretInStart(), await ui.evaluate(`document.activeElement?.className`));
+		await command('closeTab');
+		await sleep(300);
+
+		// ⌘L: the title bar's address, from any tab.
+		await command('focusAddressBar');
+		check('⌘L focuses the title bar\'s address', await until(() => ui.evaluate(`document.activeElement?.classList.contains('address-field-input')`), (v) => v));
 		await key('Escape', 'Escape', 27);
 
 		// A page with the keyboard: ⌘T and ⌘L take it into their field, Escape gives it back.
@@ -497,7 +554,7 @@ try {
 			await toFront();
 			await command('focusAddressBar');
 			const afterL = await until(focused, ours);
-			check('⌘L from a page puts the keyboard in the card', ours(afterL) && await ui.evaluate(`document.activeElement?.classList.contains('side-card-input')`), afterL);
+			check('⌘L from a page puts the keyboard in the address', ours(afterL) && await ui.evaluate(`document.activeElement?.classList.contains('address-field-input')`), afterL);
 			await toFront();
 			await key('Escape', 'Escape', 27);
 			await toPage();

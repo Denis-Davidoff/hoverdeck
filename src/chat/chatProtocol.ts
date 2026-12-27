@@ -638,6 +638,8 @@ export interface GitCommitState {
 	readonly id: string;
 	readonly phase: 'generating' | 'committing' | 'done' | 'error';
 	readonly message?: string;
+	/** The error is the model service being unreachable: no model can fix that, so none is offered. */
+	readonly network?: boolean;
 }
 
 /** A Git repository found in the working folder: its own, or one nested in it. */
@@ -775,6 +777,8 @@ export interface TerminalTabSummary {
 	readonly exitCode?: number;
 	/** Started as an agent's own CLI rather than a shell. */
 	readonly agent?: AgentId;
+	/** Something is running in it right now: a command of the shell, or an agent's CLI at work (`ActivityTracker`). Animates the tab. */
+	readonly working?: true;
 	/** Output arrived while this tab was not in front, after a quiet spell (see `TerminalTab`). */
 	readonly unread?: true;
 	/** The conversation that owns this terminal: its agent may drive it through `terminal_*`. One owner at a time. */
@@ -1163,7 +1167,7 @@ export interface AgentProcessSnapshot {
 }
 
 export type HostToView =
-	| { readonly type: 'brokers'; readonly chatId: string; readonly snapshot?: import('../brokers/brokerTypes').BrokerSnapshot; readonly feedback?: string; readonly save?: { readonly requestId: string; readonly ok: boolean }; readonly checked?: { readonly id: string; readonly ok: boolean } }
+	| { readonly type: 'brokers'; readonly chatId: string; readonly snapshot?: import('../brokers/brokerTypes').BrokerSnapshot; readonly feedback?: string; readonly save?: { readonly requestId: string; readonly ok: boolean }; readonly checked?: { readonly id: string; readonly ok: boolean; readonly requestId: string }; readonly details?: import('../brokers/brokerTypes').BrokerDetails }
 	| { readonly type: 'agentProcesses'; readonly chatId: string; readonly snapshot: AgentProcessSnapshot }
 	| { readonly type: 'pastedAttachments'; readonly request: string; readonly chatId: string; readonly results: readonly { readonly token: string; readonly id?: string }[] }
 	| { readonly type: 'pastedFileResult'; readonly id: string; readonly error?: string }

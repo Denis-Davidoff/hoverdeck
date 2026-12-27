@@ -73,7 +73,7 @@ export function remoteTerminalView(g: RemoteTerminalGates, shared: () => readonl
 		// A conversation's composer terminal is the editor's own: never in a remote strip.
 		terminals: shared().filter(t => t.composerOf === undefined).map(t => ({
 			id: t.id, name: t.name, status: t.status, cwd: t.cwd.split(/[\\/]/).filter(Boolean).pop() ?? '',
-			...(t.exitCode !== undefined ? { exitCode: t.exitCode } : {}), ...(t.agent ? { agent: t.agent } : {}), remote: true as const,
+			...(t.exitCode !== undefined ? { exitCode: t.exitCode } : {}), ...(t.agent ? { agent: t.agent } : {}), ...(t.working ? { working: true as const } : {}), remote: true as const,
 		})),
 		// Sharing is decided in VS Code only; a remote surface never sees the row.
 		terminalSupport: noOpen ? { available: false, reason: noOpen }

@@ -3,6 +3,7 @@
 import { clipboard, Menu, type BrowserWindow, type ContextMenuParams, type MenuItemConstructorOptions, type WebContents } from 'electron';
 import { isOpenable } from './address';
 import { clip } from './prompts';
+import { pageTranslateItems, selectionTranslateItem } from './translate';
 
 export interface ContextMenuActions {
 	/** A link the user opens from the page: a mini window, as a link the page opens itself. */
@@ -12,9 +13,11 @@ export interface ContextMenuActions {
 	inspect(x: number, y: number): void;
 	/** Back or forward, through the tab's pictures (browserTabs.ts `step`). */
 	step(delta: -1 | 1): void;
+	/** Opens the ad blocker's picker on what is under the pointer, or on what looks like advertising; absent where it cannot. */
+	hide?(mode: 'element' | 'scan', x: number, y: number): void;
 }
 
-export function showContextMenu(window: BrowserWindow, contents: WebContents, params: ContextMenuParams, actions: ContextMenuActions, extensions: MenuItemConstructorOptions[] = []): void {
+export async function showContextMenu(window: BrowserWindow, contents: WebContents, params: ContextMenuParams, actions: ContextMenuActions, extensions: MenuItemConstructorOptions[] = []): Promise<void> {
 	const items: MenuItemConstructorOptions[] = [];
 	const section = (entries: MenuItemConstructorOptions[]): void => {
 		if (entries.length) {
@@ -48,6 +51,7 @@ export function showContextMenu(window: BrowserWindow, contents: WebContents, pa
 		]);
 	}
 
+	const selected = params.selectionText.trim();
 	const flags = params.editFlags;
 	if (params.isEditable) {
 		section([
@@ -58,26 +62,41 @@ export function showContextMenu(window: BrowserWindow, contents: WebContents, pa
 			{ label: 'Copy', enabled: flags.canCopy, click: () => contents.copy() },
 			{ label: 'Paste', enabled: flags.canPaste, click: () => contents.paste() },
 			{ label: 'Select All', enabled: flags.canSelectAll, click: () => contents.selectAll() },
+			...(selected && params.formControlType !== 'input-password' ? selectionTranslateItem(contents, selected, params.x, params.y) : []),
 		]);
-	} else if (params.selectionText.trim()) {
-		const text = params.selectionText.trim();
+	} else if (selected) {
+		const text = selected;
 		section([
 			{ label: 'Copy', click: () => contents.copy() },
 			{ label: `Search Google for “${clip(text.replace(/\s+/g, ' '), 30)}”`, click: () => actions.search(text) },
+			...selectionTranslateItem(contents, text, params.x, params.y),
 		]);
 	}
 
-	if (!params.linkURL && params.mediaType === 'none' && !params.isEditable && !params.selectionText.trim()) {
+	if (!params.linkURL && params.mediaType === 'none' && !params.isEditable && !selected) {
 		const history = contents.navigationHistory;
 		section([
 			{ label: 'Back', enabled: history.canGoBack(), click: () => actions.step(-1) },
 			{ label: 'Forward', enabled: history.canGoForward(), click: () => actions.step(1) },
 			{ label: 'Reload', click: () => contents.reload() },
 		]);
+		section(await pageTranslateItems(contents));
+	}
+
+	const hide = actions.hide;
+	if (hide) {
+		section([
+			{ label: 'Hide Element…', click: () => hide('element', params.x, params.y) },
+			{ label: 'Find Ads on This Page…', click: () => hide('scan', params.x, params.y) },
+		]);
 	}
 
 	// Chrome extensions' own items (`chrome.contextMenus`), as Chrome puts them.
 	section(extensions);
 	section([{ label: 'Inspect Element', click: () => actions.inspect(params.x, params.y) }]);
+	// Asking the page took a moment: it, or its window, may have gone meanwhile.
+	if (window.isDestroyed() || contents.isDestroyed()) {
+		return;
+	}
 	Menu.buildFromTemplate(items).popup({ window, frame: params.frame ?? undefined });
 }

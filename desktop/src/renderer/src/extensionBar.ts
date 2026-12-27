@@ -1,5 +1,5 @@
 // Chrome extensions' toolbar buttons (`chrome.action`), for the browser tab in front: in the
-// sidebar's top row and in a page's own address bar. A few buttons, then a puzzle button with
+// title bar and in a page's own address bar. A few buttons, then a puzzle button with
 // all of them, as Chrome's extensions menu. Main keeps each button's state per tab
 // (main/extensionApi.ts) and opens the popup, a native window over the page.
 //

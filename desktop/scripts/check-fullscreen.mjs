@@ -58,7 +58,8 @@ try {
 	const fills = (v) => !!v && v.visible && v.x === 0 && v.y === 0 && v.width === v.size[0] && v.height === v.size[1];
 	// The focused webContents: a real key goes there (`sendInputEvent` goes to the page named).
 	const focusedUrl = () => app.mainEval(`(() => { const f = ${E}.webContents.getFocusedWebContents(); return f ? f.getURL() : ''; })()`);
-	const hint = () => app.mainEval(`${W}.contentView.children.some(c => c.webContents && !c.webContents.isDestroyed() && c.webContents.getURL().startsWith('data:text/html'))`);
+	// By its words: the back/forward picture's parked view is a `data:` page too.
+	const hint = () => app.mainEval(`${W}.contentView.children.some(c => c.webContents && !c.webContents.isDestroyed() && /^data:text\\/html.*full%20screen/.test(c.webContents.getURL()))`);
 	const openTab = async (url) => {
 		await command('newBrowserTab');
 		await ui.evaluate(`(async () => { for (let k = 0; k < 50 && !(document.activeElement?.classList.contains('browser-address') || document.activeElement?.classList.contains('launcher-input')); k++) await new Promise((r) => setTimeout(r, 100)); const i = document.activeElement; i.value = ${JSON.stringify(url)}; i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);

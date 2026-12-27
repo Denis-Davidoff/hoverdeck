@@ -76,7 +76,7 @@ import {
 } from './openrouterProtocol';
 import { bundledPin } from './agentBinary';
 import { TerminalSet, type TerminalStarter, type TerminalTab } from './terminalTab';
-import { AgentTypingGate, UnreadTracker, FinishTracker } from './terminalControl';
+import { ActivityTracker, AgentTypingGate, UnreadTracker, FinishTracker } from './terminalControl';
 import { TerminalPins, isPinMode, pinChipId, terminalOfPinChip, watchRefusal, type PinInfo, type PinMode } from './terminalPins';
 import { isTerminalInsertKind, terminalInsertPayload, type TerminalInsertItem, type TerminalInsertKind } from './terminalInsert';
 import { TerminalRefusal, type TerminalAgentApi } from '../mcp/terminalTools';
@@ -95,6 +95,7 @@ import { GitAccess } from './gitAccess';
 import { findRepos, parseStatusSummary, type NestedRepo } from './nestedRepos';
 import { changeGitIndex } from './gitIndex';
 import { commitChanges, manualCommitMessage } from './gitCommit';
+import { offlineCommitText } from './commitMessage';
 import { branchCommand, branchRefFormat, parseGitBranches, publishRemote, pushesDefaultBranch } from './gitBranchState';
 import { gitExtensionErrorText, gitRepositoryFor } from './gitExtension';
 import { gitDiffSides } from './gitDiff';
@@ -936,7 +937,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		() => terminalLimit(),
 		message => this._postTerminal(message),
 		() => { this._post(); this._scheduleTerminalSave(); },
-		() => ({ gate: new AgentTypingGate(), unread: new UnreadTracker(), finish: new FinishTracker() }),
+		() => ({ gate: new AgentTypingGate(), unread: new UnreadTracker(), finish: new FinishTracker(), activity: new ActivityTracker() }),
 	);
 	private _terminalHostInstance: TerminalHost | undefined;
 	/** A terminal was left (`_leaveTerminal`) and the state that says so has not been posted yet. */
@@ -3135,7 +3136,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		}
 		this._remembered = next;
 		void this._context.globalState.update(selectionKey, next).then(undefined, () => { /* best effort */ });
-		this._revokeBrokersOffOpenRouter();
 
 		this._switchTo = switching ? selection.agent : undefined;
 		this._post();
@@ -4015,26 +4015,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		return tab.started ? tab.chat.agent : this._selection(tab).agent;
 	}
 
-	/**
-	 * Broker tools reach only the built-in OpenRouter agent (they are dispatched in process).
-	 * A tab nothing was sent from follows the remembered agent, so picking another agent
-	 * there takes its shares back: they would otherwise stay "shared" for the hour, and the
-	 * other agent be told to call a tool it does not have.
-	 */
-	private _revokeBrokersOffOpenRouter(): void {
-		const store = brokerStore();
-		if (!store) { return; }
-		for (const tab of this._tabs) {
-			if (this._tabAgent(tab) !== 'openrouter' && store.hasGrants(tab.chat.id)) { store.revokeChat(tab.chat.id); }
-		}
-	}
-
 	/** Context for the tab's pinned MCP servers and shared broker connections. */
 	private _pinnedMcpContext(tab: ChatTab): string | undefined {
 		const agent = this._tabAgent(tab);
 		const pinned = mcpPinContext(tab.mcpPins.filter(pin => pin.agent === agent), text => plainInPrompt(text, 120));
-		const brokers = agent === 'openrouter' && brokerStore()?.hasGrants(tab.chat.id)
-			? 'The user shared broker connections with this chat. Call broker_list on the built-in MCP server to discover the current connections and permitted actions.'
+		// Named by its suffix: each CLI prefixes MCP tool names its own way (breaks-silently #144).
+		const brokers = brokerStore()?.hasGrants(tab.chat.id)
+			? `The user shared broker connections with this chat. Call the tool whose name ends in broker_list on the ${mcpServerName()} MCP server to discover the current connections and permitted actions; queries and SSH actions go through the tools ending in broker_postgres_query and broker_ssh_run_action.`
 			: undefined;
 		return [pinned, brokers].filter(Boolean).join('\n\n') || undefined;
 	}
@@ -6294,10 +6281,30 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 					}
 					return;
 				}
+				case 'update': {
+					if (typeof message.requestId !== 'string' || !/^\d+$/.test(message.requestId) || message.requestId.length > 12 || typeof message.id !== 'string') { return; }
+					const result = await store.update(message.id, existing => setupBroker(message.form, existing));
+					if (current()) {
+						this._postMessage({ type: 'brokers', chatId: message.chatId,
+							save: { requestId: message.requestId, ok: typeof result !== 'string' },
+							feedback: typeof result === 'string' ? result
+								: `Saved changes to “${result.connection.name}”.` + (result.revoked ? ' Its shares were stopped; share it again where it is needed.' : '') });
+					}
+					return;
+				}
+				case 'details': {
+					if (typeof message.id !== 'string') { return; }
+					const details = await store.details(message.id);
+					if (current()) {
+						this._postMessage(details ? { type: 'brokers', chatId: message.chatId, details }
+							: { type: 'brokers', chatId: message.chatId, feedback: 'This connection no longer exists. It may have been removed.' });
+					}
+					return;
+				}
 				case 'grant': {
-					const canShare = () => current() && this._tabAgent(this._active) === 'openrouter';
-					if (!canShare()) { await publish('Broker access requires the built-in OpenRouter agent.'); return; }
-					await store.grant(message.chatId, message.id, canShare);
+					// Every chat agent reaches the broker tools through this window's MCP server; with it off, none can.
+					if (!this._browserServer()) { await publish(`Sharing needs the ${mcpServerName()} MCP server, which is off (hoverdeck.mcp.enabled).`); return; }
+					await store.grant(message.chatId, message.id, current);
 					break;
 				}
 				case 'revoke': store.revoke(message.chatId, message.id); break;
@@ -6307,12 +6314,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 					break;
 				}
 				case 'check': {
+					if (typeof message.requestId !== 'string' || message.requestId.length > 12) { return; }
 					// The answer names the connection it is about, so the row that asked shows it,
 					// whichever other check finished in between.
 					const failure = await store.check(message.id).then(() => undefined,
 						(error: unknown) => error instanceof Error ? error.message : 'Connection failed. Check the address, server identity and credentials.');
 					if (current()) {
-						this._postMessage({ type: 'brokers', chatId: message.chatId, checked: { id: message.id, ok: !failure },
+						this._postMessage({ type: 'brokers', chatId: message.chatId, checked: { id: message.id, ok: !failure, requestId: message.requestId },
 							...(failure ? { feedback: failure } : {}) });
 					}
 					return;
@@ -6323,7 +6331,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		} catch {
 			if (current()) {
 				this._postMessage({ type: 'brokers', chatId: message.chatId, feedback: 'The broker action failed.',
-					...(message.action === 'add' ? { save: { requestId: message.requestId, ok: false } } : {}) });
+					...(message.action === 'add' || message.action === 'update' ? { save: { requestId: message.requestId, ok: false } } : {}) });
 			}
 		}
 	}
@@ -6802,7 +6810,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 		const active = state.terminalFront ? undefined : state.activeTab;
 		// The strip's terminals (a conversation's own composer terminal is never in the strip).
 		const terminals = (state.terminals ?? []).filter(t => t.composerOf === undefined)
-			.map(({ agentActive: _typing, remoteViewers: _viewers, ...t }) => t);
+			.map(({ agentActive: _typing, remoteViewers: _viewers, working: _working, ...t }) => t);
 		const terminalFront = state.terminalFront;
 		const signature = JSON.stringify([tabs, active, terminals, terminalFront]);
 		if (signature === this._workspaceSignature) { return; }
@@ -7977,7 +7985,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider, vscode.Disp
 			if (!this._disposed && !options.quiet) { timedInformation(`Committed ${result.hash}: ${result.message.split('\n')[0]}`); }
 		} catch (error) {
 			const detail = (error instanceof Error ? error.message : String(error)).slice(0, 6000);
-			job.state = { id: job.state.id, phase: 'error', message: `Commit failed: ${detail}` };
+			job.state = { id: job.state.id, phase: 'error', message: `Commit failed: ${detail}`, ...(detail === offlineCommitText ? { network: true } : {}) };
 			if (!this._disposed && this._tabs.includes(tab) && tab.chat.id === job.chatId) { tab.push({ kind: 'error', text: job.state.message! }); }
 		} finally {
 			release?.();

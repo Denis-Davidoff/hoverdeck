@@ -19,7 +19,7 @@ export default defineConfig({
 			// CommonJS file with nothing external.
 			externalizeDeps: false,
 			rollupOptions: {
-				input: { index: resolve(__dirname, 'src/preload/index.ts'), mini: resolve(__dirname, 'src/preload/mini.ts'), extension: resolve(__dirname, 'src/preload/extension.ts'), adblock: resolve(__dirname, 'src/preload/adblock.ts'), swipe: resolve(__dirname, 'src/preload/swipe.ts') },
+				input: { index: resolve(__dirname, 'src/preload/index.ts'), mini: resolve(__dirname, 'src/preload/mini.ts'), extension: resolve(__dirname, 'src/preload/extension.ts'), adblock: resolve(__dirname, 'src/preload/adblock.ts'), swipe: resolve(__dirname, 'src/preload/swipe.ts'), translator: resolve(__dirname, 'src/preload/page/translator.ts') },
 				output: { format: 'cjs', entryFileNames: '[name].cjs' },
 			},
 		},

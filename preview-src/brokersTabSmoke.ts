@@ -27,7 +27,8 @@ export async function checkBrokersTab(frame: HTMLIFrameElement, state: ChatViewS
 		button!.click();
 	};
 	const start = received.length;
-	send({ type: 'state', state: { ...state, mcpAgent: 'openrouter' } });
+	// Any agent can be given a connection: the broker tools are on the window's MCP server.
+	send({ type: 'state', state: { ...state, mcpAgent: 'claude' } });
 	await wait();
 	tab.click();
 	await wait();
@@ -41,6 +42,8 @@ export async function checkBrokersTab(frame: HTMLIFrameElement, state: ChatViewS
 	panel.querySelector<HTMLButtonElement>('.broker-segment[data-kind="ssh"]')!.click();
 	await wait();
 	check(panel.textContent?.includes('App server') && panel.textContent.includes('Service status'), 'SSH connection or action missing');
+	check([...panel.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Share')?.disabled === false,
+		'Share is disabled for a Claude Code chat');
 	click('Share');
 	await wait();
 	check(received.some(message => message.type === 'brokers' && message.action === 'grant'
@@ -83,7 +86,11 @@ export async function checkBrokersTab(frame: HTMLIFrameElement, state: ChatViewS
 	await wait();
 	check(checkButton.isConnected ? false : settings.textContent?.includes('Checking…'), 'Check shows no progress on its row');
 	check(doc.activeElement?.getAttribute('aria-label') === 'Check App server', 'the rebuild after Check dropped the focus');
-	send({ type: 'brokers', chatId: state.chatId, checked: { id: 'shell', ok: false }, feedback: 'Connection failed.' });
+	const askedCheck = (id: string) => {
+		const asked = received.filter(message => message.type === 'brokers' && message.action === 'check' && message.id === id).at(-1);
+		return asked?.type === 'brokers' && asked.action === 'check' ? asked.requestId : '';
+	};
+	send({ type: 'brokers', chatId: state.chatId, checked: { id: 'shell', ok: false, requestId: askedCheck('shell') }, feedback: 'Connection failed.' });
 	await wait();
 	check(settings.querySelector('.broker-check.failed') && settings.querySelectorAll('.broker-check').length === 1, 'the check result is not on its own row');
 	const add = [...settings.querySelectorAll('button')].find(item => item.textContent === 'Add SSH');
@@ -111,12 +118,21 @@ export async function checkBrokersTab(frame: HTMLIFrameElement, state: ChatViewS
 	field('Hostname or IP').value = 'db.test';
 	field('Database').value = 'example';
 	field('Password').value = 'test-password';
+	const tlsBox = postgresForm.querySelector<HTMLInputElement>('.broker-tls-input')!;
+	check(tlsBox?.checked, 'Use SSL/TLS is not on by default');
+	tlsBox.click();
+	check(postgresForm.querySelector<HTMLElement>('.broker-tls-warning')!.hidden === false
+		&& [...postgresForm.querySelectorAll<HTMLElement>('.broker-form-field')].find(item => item.textContent?.includes('TLS CA certificate'))!.hidden,
+		'turning SSL/TLS off does not warn or does not hide the certificate');
+	tlsBox.click();
 	[...postgresForm.querySelectorAll('button')].find(item => item.textContent === 'Save connection')!.click();
 	await wait();
 	const saved = received.find(message => message.type === 'brokers' && message.action === 'add');
 	check(saved?.type === 'brokers' && saved.action === 'add' && saved.form.kind === 'postgres'
 		&& saved.form.host === 'db.test' && saved.form.port === '5432' && saved.form.password === 'test-password' && saved.form.writes === false,
 		'settings did not submit the whole Postgres form');
+	check(saved?.type === 'brokers' && saved.action === 'add' && saved.form.kind === 'postgres' && saved.form.noTls === undefined,
+		'a new Postgres connection was saved without SSL/TLS by default');
 	check(field('Password').value === '', 'submitted password stayed in the form');
 	if (saved?.type === 'brokers' && saved.action === 'add') {
 		send({ type: 'brokers', chatId: state.chatId, save: { requestId: saved.requestId, ok: false }, feedback: 'Enter the database name.' });
@@ -133,6 +149,61 @@ export async function checkBrokersTab(frame: HTMLIFrameElement, state: ChatViewS
 	await wait();
 	check(settings.textContent?.includes('Saved “Test connection”.'), 'a successful save is not confirmed');
 	check(!settings.querySelector('form.broker-form'), 'saved form remained open');
+	// A Check still running when its connection is edited.
+	settings.querySelector<HTMLButtonElement>('button[aria-label="Check Staging database"]')!.click();
+	await wait();
+	const staleCheck = askedCheck('database');
+	// Edit: the form opens only with the details the host sends, filled, with the secrets left empty.
+	settings.querySelector<HTMLButtonElement>('button[aria-label="Edit Staging database"]')!.click();
+	await wait();
+	check(received.some(message => message.type === 'brokers' && message.action === 'details' && message.id === 'database'),
+		'Edit did not ask for the connection\'s details');
+	check(!settings.querySelector('form.broker-form'), 'the edit form opened before its details arrived');
+	send({ type: 'brokers', chatId: state.chatId, details: { id: 'database', kind: 'postgres', name: 'Staging database',
+		host: 'db.test', port: 5432, username: 'readonly', database: 'app', writes: true, hasCa: true, noTls: true } });
+	await wait();
+	const editForm = settings.querySelector<HTMLFormElement>('form.broker-form')!;
+	check(editForm?.querySelector('h3')?.textContent === 'Edit Postgres connection', 'the edit form is not titled as an edit');
+	const editField = (label: string) => [...editForm.querySelectorAll('label')]
+		.find(item => item.querySelector('.broker-form-label')?.textContent === label)!.querySelector('input')!;
+	check(editField('Connection name').value === 'Staging database' && editField('Database').value === 'app'
+		&& editForm.querySelector<HTMLInputElement>('.broker-writes-input')!.checked, 'the edit form is not filled with the connection');
+	check(!editField('Password').required && editField('Password').value === '', 'the edit form asks for the password again');
+	check(!editForm.querySelector<HTMLInputElement>('.broker-tls-input')!.checked && editForm.querySelector<HTMLElement>('.broker-remove-ca')!.hidden,
+		'a connection saved without SSL/TLS opens with the box on, or offers its certificate');
+	editForm.querySelector<HTMLInputElement>('.broker-tls-input')!.click();
+	check(!editForm.querySelector<HTMLElement>('.broker-remove-ca')!.hidden, 'a saved certificate cannot be removed');
+	editField('Hostname or IP').value = 'db2.test';
+	[...editForm.querySelectorAll('button')].find(item => item.textContent === 'Save changes')!.click();
+	await wait();
+	const update = received.find(message => message.type === 'brokers' && message.action === 'update');
+	check(update?.type === 'brokers' && update.action === 'update' && update.id === 'database' && update.form.kind === 'postgres'
+		&& update.form.host === 'db2.test' && update.form.password === '' && update.form.writes === true && !update.form.removeCa && !update.form.noTls,
+		'the edit did not submit the changed form for its connection');
+	if (update?.type === 'brokers' && update.action === 'update') {
+		send({ type: 'brokers', chatId: state.chatId, save: { requestId: update.requestId, ok: true }, feedback: 'Saved changes to “Staging database”.' });
+	}
+	await wait();
+	check(!settings.querySelector('form.broker-form') && settings.textContent?.includes('Saved changes'), 'a saved edit did not close and confirm');
+	send({ type: 'brokers', chatId: state.chatId, checked: { id: 'database', ok: true, requestId: staleCheck } });
+	await wait();
+	check(staleCheck && ![...settings.querySelectorAll<HTMLElement>('.broker-check')].some(item => item.dataset.state === 'ok'), 'a Check asked before the edit marks the edited connection');
+	// A refused SSH edit asks again for the passphrase it cleared.
+	settings.querySelector<HTMLButtonElement>('button[aria-label="Edit App server"]')!.click();
+	await wait();
+	send({ type: 'brokers', chatId: state.chatId, details: { id: 'shell', kind: 'ssh', name: 'App server', host: 'app.test', port: 22,
+		username: 'deploy', fingerprint: 'SHA256:' + 'A'.repeat(43), action: 'Service status', command: 'uptime', hasPassphrase: true } });
+	await wait();
+	const sshEditForm = settings.querySelector<HTMLFormElement>('form.broker-form')!;
+	[...sshEditForm.querySelectorAll('label')].find(item => item.querySelector('.broker-form-label')?.textContent === 'Key passphrase')!.querySelector('input')!.value = 'new-passphrase';
+	[...sshEditForm.querySelectorAll('button')].find(item => item.textContent === 'Save changes')!.click();
+	await wait();
+	const sshUpdate = received.filter(message => message.type === 'brokers' && message.action === 'update').at(-1);
+	if (sshUpdate?.type === 'brokers' && sshUpdate.action === 'update') {
+		send({ type: 'brokers', chatId: state.chatId, save: { requestId: sshUpdate.requestId, ok: false }, feedback: 'Enter the fixed command.' });
+	}
+	await wait();
+	check(sshEditForm.querySelector('.broker-form-status')?.textContent === 'Enter the fixed command. Enter the passphrase again.', 'a refused SSH edit does not say its passphrase was cleared');
 	doc.querySelector<HTMLButtonElement>('button[aria-label="Close settings"]')?.click();
 	frame.style.width = originalWidth;
 	[...doc.querySelectorAll<HTMLButtonElement>('.composer-tab')].find(item => item.textContent === 'Chat')?.click();

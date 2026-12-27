@@ -33,6 +33,13 @@ One deck for all your AI agents: Claude Code, Codex, Gemini CLI, OpenCode, Pi an
 - $(location) **Page markers** — pin notes to page elements and send them to the agent as one prompt.
 - $(settings-gear) **Chat Settings** — use the gear at the top to edit prompts for commit messages, branch names and chat titles, or clean up temporary files.
 
+## 1.2.6 — 2026-12-27
+
+- **Brokers for every agent** — share a saved Postgres or SSH connection with Claude Code, Codex, Gemini CLI, OpenCode or Pi, not only OpenRouter. Each share is still for one chat and one hour.
+- **Edit a saved connection** — press the pencil in Chat Settings → Brokers. A password, key or certificate you leave empty is kept. An edit stops every share of that connection, in other windows too. *Use SSL/TLS* can be turned off for a Postgres server that does not offer it.
+- **See what is running** — a terminal's tab name is animated while a command runs in it, or while its agent works.
+- **Shorter commit errors** — a failed Commit shows its reason in one compact card, and says so when there is no connection.
+
 ## 1.2.5 — 2026-12-16
 
 - **Brokers: Postgres and SSH for your agent** — save a Postgres or SSH connection in Chat Settings → Brokers, then share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R). The agent queries Postgres in a read-only transaction unless you turn on *Allow changes* for that connection, and on SSH runs only the one action you set up. It never sees a password, key or command.

@@ -23,14 +23,9 @@ body {
 	flex: 0 0 var(--titlebar-height);
 	display: flex;
 	align-items: center;
-	justify-content: center;
 	-webkit-app-region: drag;
 	user-select: none;
 	border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, transparent);
-}
-
-.titlebar-title {
-	opacity: 0.7;
 }
 
 /* The chat's title buttons (titleActions.ts), at the title bar's right end, above the chat. */
@@ -39,13 +34,12 @@ body {
 }
 
 .titlebar-actions {
-	position: absolute;
-	right: 8px;
-	top: 0;
-	bottom: 0;
+	flex: 0 0 auto;
 	display: flex;
 	align-items: center;
 	gap: 2px;
+	/* Bare title bar before the buttons: something to move the window by, the address being wide. */
+	margin: 0 8px 0 20px;
 	-webkit-app-region: no-drag;
 }
 
@@ -66,7 +60,12 @@ body {
 	font-size: 16px;
 }
 
-.titlebar-button:hover {
+.titlebar-button:disabled {
+	opacity: 0.35;
+	cursor: default;
+}
+
+.titlebar-button:hover:not(:disabled) {
 	background: color-mix(in srgb, CanvasText 9%, transparent);
 	color: CanvasText;
 }
@@ -77,20 +76,245 @@ body {
 }
 
 /*
- * The open projects (projectBar.ts), at the title bar's left, after the macOS window buttons.
- * They take the place of the centred title, which says the same.
+ * The page in front (addressBar.ts): back, reload and forward, the address over all the room there
+ * is, the ad blocker and extensions, the application's commands and settings.
  */
-.project-tabs {
-	position: absolute;
-	left: var(--titlebar-inset, 8px);
-	right: 230px;
-	top: 0;
-	bottom: 0;
+.titlebar-page {
+	flex: 1 1 0;
+	min-width: 270px;
 	display: flex;
 	align-items: center;
 	gap: 2px;
+	padding-left: 6px;
+}
+
+.titlebar-page > * {
+	flex: 0 0 auto;
+	-webkit-app-region: no-drag;
+}
+
+.titlebar-page > .address-field {
+	flex: 1 1 0;
 	min-width: 0;
-	pointer-events: none;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	box-sizing: border-box;
+	height: 26px;
+	margin: 0 4px;
+	padding: 0 3px 0 10px;
+	border-radius: 8px;
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+	cursor: text;
+}
+
+.address-field:hover {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+}
+
+.address-field.editing {
+	background: Canvas;
+	box-shadow: 0 0 0 2px color-mix(in srgb, Highlight 70%, transparent);
+}
+
+.address-field-text {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.address-field-path,
+.address-field.placeholder .address-field-host {
+	color: color-mix(in srgb, CanvasText 55%, transparent);
+}
+
+.address-field.spaced .address-field-path {
+	margin-left: 8px;
+}
+
+.address-field-input {
+	flex: 1 1 auto;
+	min-width: 0;
+	padding: 0;
+	border: 0;
+	outline: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+}
+
+.address-field-text[hidden],
+.address-field-input[hidden],
+.address-field-hint[hidden],
+.address-field-zoom[hidden],
+.address-field-button[hidden] {
+	display: none;
+}
+
+.address-field-hint {
+	flex: 0 1 auto;
+	min-width: 60px;
+	padding: 0 6px;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	font-size: 11.5px;
+	color: color-mix(in srgb, CanvasText 62%, transparent);
+}
+
+.address-field-hint.error {
+	color: #e5534b;
+}
+
+.address-field-button {
+	display: grid;
+	place-items: center;
+	flex: 0 0 auto;
+	width: 22px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 5px;
+	background: none;
+	color: color-mix(in srgb, CanvasText 55%, transparent);
+	cursor: pointer;
+	opacity: 0;
+}
+
+.address-field:hover .address-field-button,
+.address-field-button.menu-open,
+.address-field-button:focus-visible {
+	opacity: 1;
+}
+
+.address-field-button:hover {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+	color: CanvasText;
+}
+
+.address-field-zoom {
+	flex: 0 0 auto;
+	padding: 1px 6px;
+	border: 0;
+	border-radius: 9px;
+	background: color-mix(in srgb, CanvasText 13%, transparent);
+	color: inherit;
+	font: inherit;
+	font-size: 11px;
+	cursor: pointer;
+}
+
+.address-field.editing .address-field-button,
+.address-field.editing .address-field-zoom {
+	display: none;
+}
+
+.address-field-button:focus-visible,
+.address-field-zoom:focus-visible {
+	outline: 1px solid Highlight;
+	outline-offset: -1px;
+}
+
+/*
+ * The open projects (projectBar.ts): after the macOS window buttons, as wide as the left panel
+ * under it, and as wide when that panel is hidden. A narrow window takes room from it before the
+ * address goes.
+ */
+.project-tabs {
+	position: relative;
+	flex: 0 1 var(--sidebar-width, 260px);
+	box-sizing: border-box;
+	min-width: calc(var(--titlebar-inset, 8px) + 130px);
+	height: 100%;
+	display: flex;
+	align-items: center;
+	padding: 0 8px 0 var(--titlebar-inset, 8px);
+}
+
+/* The narrowest windows (640 px at least): the title bar's right end must stay inside. The commands
+   are on ⇧⌘P and in the menu too. */
+@media (max-width: 720px) {
+	.titlebar-page {
+		min-width: 220px;
+	}
+
+	.titlebar-page > .titlebar-commands {
+		display: none;
+	}
+
+	.titlebar > .titlebar-actions {
+		margin-left: 6px;
+	}
+}
+
+/* The dropdown's button: the project in front. */
+.project-current {
+	flex: 1 1 0;
+	min-width: 0;
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	height: 26px;
+	padding: 0 6px 0 8px;
+	border: 0;
+	border-radius: 6px;
+	background: color-mix(in srgb, CanvasText 7%, transparent);
+	color: CanvasText;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	-webkit-app-region: no-drag;
+}
+
+.project-current:hover,
+.project-current.menu-open {
+	background: color-mix(in srgb, CanvasText 12%, transparent);
+}
+
+.project-current-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+
+.project-current-marks {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	gap: 3px;
+}
+
+.project-current-chevron {
+	flex: 0 0 auto;
+	font-size: 12px;
+	opacity: 0.7;
+}
+
+/* Its list, under it: the left panel's width, whatever room the button has. */
+.project-menu {
+	position: absolute;
+	left: 6px;
+	right: 6px;
+	top: calc(100% + 2px);
+	z-index: 1000;
+	display: flex;
+	flex-direction: column;
+	max-height: calc(100vh - var(--titlebar-height) - 16px);
+	padding: 4px;
+	border-radius: 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+	background: color-mix(in srgb, CanvasText 3%, Canvas);
+	box-shadow: 0 6px 24px rgb(0 0 0 / 28%);
+	outline: none;
+	-webkit-app-region: no-drag;
+}
+
+.project-menu[hidden] {
+	display: none;
 }
 
 body.platform-darwin {
@@ -102,23 +326,13 @@ body.platform-darwin.window-full-screen {
 	--titlebar-inset: 8px;
 }
 
-body.has-projects .titlebar-title {
-	visibility: hidden;
-}
-
 .project-tabs-list {
+	flex: 0 1 auto;
+	min-height: 0;
 	display: flex;
-	align-items: center;
-	gap: 2px;
-	min-width: 0;
-	overflow-x: auto;
-	scrollbar-width: none;
-	pointer-events: auto;
-	-webkit-app-region: no-drag;
-}
-
-.project-tabs-list::-webkit-scrollbar {
-	display: none;
+	flex-direction: column;
+	gap: 1px;
+	overflow-y: auto;
 }
 
 .project-tab {
@@ -126,8 +340,7 @@ body.has-projects .titlebar-title {
 	align-items: center;
 	gap: 5px;
 	flex: 0 0 auto;
-	max-width: 220px;
-	height: 26px;
+	height: 28px;
 	padding: 0 4px 0 8px;
 	border-radius: 6px;
 	color: color-mix(in srgb, CanvasText 62%, transparent);
@@ -147,6 +360,7 @@ body.has-projects .titlebar-title {
 
 .project-tab:focus-visible,
 .project-tabs-add:focus-visible,
+.project-current:focus-visible,
 .project-tabs-sidebar:focus-visible {
 	outline: 1px solid Highlight;
 	outline-offset: -1px;
@@ -157,6 +371,8 @@ body.has-projects .titlebar-title {
 }
 
 .project-tab-name {
+	flex: 1 1 auto;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 }
@@ -228,27 +444,44 @@ body.has-projects .titlebar-title {
 }
 
 .project-tabs-add {
-	display: grid;
-	place-items: center;
+	display: flex;
+	align-items: center;
+	gap: 5px;
 	flex: 0 0 auto;
-	width: 26px;
-	height: 26px;
-	padding: 0;
+	height: 28px;
+	margin-top: 9px;
+	padding: 0 8px;
 	border: 0;
 	border-radius: 6px;
 	background: none;
-	color: color-mix(in srgb, CanvasText 62%, transparent);
+	color: color-mix(in srgb, CanvasText 72%, transparent);
+	font: inherit;
+	text-align: left;
 	cursor: pointer;
-	pointer-events: auto;
-	-webkit-app-region: no-drag;
+	position: relative;
+}
+
+.project-tabs-add .codicon {
+	font-size: 14px;
+}
+
+/* The line between the projects and Open Folder…. */
+.project-tabs-add::before {
+	content: '';
+	position: absolute;
+	left: 4px;
+	right: 4px;
+	top: -5px;
+	height: 1px;
+	background: color-mix(in srgb, CanvasText 12%, transparent);
 }
 
 .project-tabs-add:hover {
-	background: color-mix(in srgb, CanvasText 9%, transparent);
+	background: color-mix(in srgb, CanvasText 7%, transparent);
 	color: CanvasText;
 }
 
-/* The left panel's toggle, first in the strip (asked for), a little apart from the chips. */
+/* The left panel's toggle, first (asked for), a little apart from the projects. */
 .project-tabs-sidebar {
 	display: grid;
 	place-items: center;
@@ -262,7 +495,6 @@ body.has-projects .titlebar-title {
 	background: none;
 	color: color-mix(in srgb, CanvasText 62%, transparent);
 	cursor: pointer;
-	pointer-events: auto;
 	-webkit-app-region: no-drag;
 }
 
@@ -1978,20 +2210,20 @@ button {
  * so both themes work; the space's colour tints the top.
  * ------------------------------------------------------------------------------------------- */
 
-/* dockview's tab strips: the sidebar is the list of tabs; "View: Toggle Tab Bars" brings them back. */
+/* dockview's tab strips: the sidebar is the list of tabs; "View: Toggle Tab and Address Bars"
+   brings them back, and with them each page's own address bar, whose place the title bar's takes. */
 body:not(.tab-bars) .dv-tabs-and-actions-container {
 	display: none !important;
 }
 
-/* The browser's own bar holds back, reload and the address, which the sidebar holds while it shows tabs. */
-body.side-mode-tabs:not(.sidebar-hidden) .browser > .browser-bar {
+body:not(.tab-bars) .browser > .browser-bar {
 	display: none;
 }
 
 .side {
 	--side-hover: color-mix(in srgb, CanvasText 7%, transparent);
 	--side-active: color-mix(in srgb, CanvasText 13%, transparent);
-	--side-card: color-mix(in srgb, CanvasText 7%, transparent);
+	--side-tile: color-mix(in srgb, CanvasText 7%, transparent);
 	--side-muted: color-mix(in srgb, CanvasText 55%, transparent);
 	--space-color: #7c6cf2;
 	display: flex;
@@ -1999,10 +2231,6 @@ body.side-mode-tabs:not(.sidebar-hidden) .browser > .browser-bar {
 	height: 100%;
 	min-height: 0;
 	background: linear-gradient(180deg, color-mix(in srgb, var(--space-color) 12%, transparent), transparent 45%);
-}
-
-.side-grow {
-	flex: 1 1 auto;
 }
 
 .side-button {
@@ -2052,98 +2280,6 @@ body.side-mode-files .side-tabs {
 	gap: 6px;
 }
 
-/* The address card */
-.side-card {
-	flex: 0 0 auto;
-	display: flex;
-	align-items: center;
-	gap: 2px;
-	min-height: 36px;
-	padding: 4px 4px 4px 10px;
-	border-radius: 9px;
-	background: var(--side-card);
-	cursor: text;
-}
-
-.side-card:hover {
-	background: color-mix(in srgb, CanvasText 10%, transparent);
-}
-
-.side-card.editing {
-	background: Canvas;
-	box-shadow: 0 0 0 2px color-mix(in srgb, var(--space-color) 70%, transparent);
-}
-
-.side-card-text {
-	flex: 1 1 auto;
-	min-width: 0;
-}
-
-.side-card-host,
-.side-card-sub {
-	overflow: hidden;
-	white-space: nowrap;
-	text-overflow: ellipsis;
-}
-
-.side-card.placeholder .side-card-host,
-.side-card-sub {
-	color: var(--side-muted);
-}
-
-.side-card-sub {
-	font-size: 11.5px;
-}
-
-.side-card-input {
-	flex: 1 1 auto;
-	min-width: 0;
-	border: 0;
-	outline: 0;
-	background: none;
-	color: inherit;
-	font: inherit;
-}
-
-.side-card-button {
-	width: 24px;
-	height: 24px;
-	opacity: 0;
-}
-
-.side-card:hover .side-card-button,
-.side-card:focus-within .side-card-button {
-	opacity: 1;
-}
-
-.side-card.editing .side-card-button,
-.side-card.editing .side-card-zoom {
-	display: none;
-}
-
-.side-card-zoom {
-	flex: 0 0 auto;
-	padding: 1px 6px;
-	border: 0;
-	border-radius: 9px;
-	background: var(--side-active);
-	color: inherit;
-	font: inherit;
-	font-size: 11px;
-	cursor: pointer;
-}
-
-.side-card-hint {
-	margin-top: -2px;
-	padding: 0 4px;
-	font-size: 11.5px;
-	color: var(--side-muted);
-}
-
-.side-card-hint.error {
-	color: #e5534b;
-}
-
 /* Favorites */
 .side-favs {
 	flex: 0 0 auto;
@@ -2167,7 +2303,7 @@ body.side-mode-files .side-tabs {
 	place-items: center;
 	height: 40px;
 	border-radius: 9px;
-	background: var(--side-card);
+	background: var(--side-tile);
 	cursor: pointer;
 }
 
@@ -2523,7 +2659,7 @@ body.side-mode-files .side-tabs {
 	color: color-mix(in srgb, CanvasText 55%, transparent);
 }
 
-.launcher-input {
+.address-box-input {
 	flex: 1 1 auto;
 	min-width: 0;
 	height: 100%;
@@ -2535,7 +2671,7 @@ body.side-mode-files .side-tabs {
 	outline: none;
 }
 
-.launcher-input::placeholder {
+.address-box-input::placeholder {
 	color: color-mix(in srgb, CanvasText 40%, transparent);
 }
 
@@ -2607,7 +2743,62 @@ body.side-mode-files .side-tabs {
 	visibility: hidden;
 }
 
-/* Suggestions under an address field (addressSuggest.ts): the sidebar's card, a page's bar. */
+/* An empty tab (startPage.ts): the same box in the middle of its panel, sized by the panel, not
+   the window. */
+.start-page {
+	position: absolute;
+	inset: 0;
+	container-type: size;
+	display: flex;
+	justify-content: center;
+	align-items: flex-start;
+	overflow: hidden;
+	background: Canvas;
+}
+
+.start-page[hidden] {
+	display: none;
+}
+
+.start-box {
+	box-sizing: border-box;
+	width: min(680px, calc(100cqw - 32px));
+	margin-top: max(16px, 18cqh);
+	padding: 8px;
+	border-radius: 14px;
+	border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+	background: color-mix(in srgb, CanvasText 4%, Canvas);
+	box-shadow: 0 24px 64px rgb(0 0 0 / 0.35), 0 4px 16px rgb(0 0 0 / 0.2);
+}
+
+.start-box .launcher-list {
+	max-height: max(80px, min(440px, calc(82cqh - 100px)));
+}
+
+.start-box .launcher-field {
+	transition: border-color 0.12s;
+}
+
+/* The caret is elsewhere: the field says so, and answers the pointer. */
+.start-box:not(:focus-within) .launcher-field {
+	border-color: color-mix(in srgb, CanvasText 14%, transparent);
+}
+
+.start-box:not(:focus-within) .launcher-field:hover {
+	border-color: color-mix(in srgb, Highlight 45%, transparent);
+}
+
+.start-note {
+	margin: 8px 14px 2px;
+	color: #e5484d;
+	font-size: 12px;
+}
+
+.start-note[hidden] {
+	display: none;
+}
+
+/* Suggestions under an address field (addressSuggest.ts): the title bar's, a page's bar. */
 .address-suggest {
 	position: fixed;
 	z-index: 1150;
@@ -2839,38 +3030,30 @@ body.side-mode-files .side-tabs {
 	border-top: 1px solid color-mix(in srgb, CanvasText 10%, transparent);
 }
 
-/* A project chip dragged: dimmed in place, and a bar where it would land. */
+/* A project's row dragged: dimmed in place, and a bar where it would land. */
 .project-tab.dragging {
 	opacity: 0.45;
 }
 .project-tabs-drop {
 	flex: none;
-	align-self: center;
-	width: 2px;
-	height: 18px;
-	margin: 0 -1px;
+	height: 2px;
+	margin: -1px 4px;
 	border-radius: 1px;
 	background: Highlight;
 	pointer-events: none;
 }
 
-/* While a project chip is dragged in any window, the whole strip takes it: the title bar is not the
-   window's drag handle meanwhile, or a drop there would never reach the page. */
-body.project-dragging .titlebar,
-body.project-dragging .project-tabs {
+/* While a project is dragged in any window, the whole title bar takes it: it is not the window's drag
+   handle meanwhile, or a drop there would never reach the page. */
+body.project-dragging .titlebar {
 	-webkit-app-region: no-drag;
 }
-body.project-dragging .project-tabs {
-	pointer-events: auto;
-	border-radius: 6px;
-}
-.project-tabs.drop-target {
+.project-tabs.drop-target .project-current {
 	background: color-mix(in srgb, Highlight 14%, transparent);
 	box-shadow: inset 0 0 0 1px color-mix(in srgb, Highlight 55%, transparent);
 }
 
-/* The row at the sidebar's top (tabsSidebar.ts): the page's back, forward and reload above the
-   address, and which zone the sidebar shows at its right. */
+/* The row at the sidebar's top (tabsSidebar.ts): which zone the sidebar shows, two halves of it. */
 .side-nav {
 	flex: 0 0 auto;
 	display: flex;
@@ -2884,12 +3067,14 @@ body.project-dragging .project-tabs {
 }
 
 .side-nav-modes {
+	flex: 1 1 auto;
 	display: flex;
 	gap: 2px;
 }
 
 .side-nav-modes .side-mode {
 	position: relative;
+	flex: 1 1 0;
 }
 
 .side-nav-modes .side-mode.active {
@@ -2899,8 +3084,8 @@ body.project-dragging .project-tabs {
 
 .side-nav-badge {
 	position: absolute;
-	right: -3px;
-	bottom: -2px;
+	left: calc(50% + 3px);
+	bottom: 1px;
 	min-width: 13px;
 	height: 13px;
 	padding: 0 3px;
@@ -3059,4 +3244,199 @@ body.chat-tab-detaching .chat-drop-target {
 	white-space: nowrap;
 	box-sizing: border-box;
 	pointer-events: none;
+}
+
+/* The user's own page filters (filtersPanel.ts). */
+.filters-panel {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	box-sizing: border-box;
+	font-size: 12px;
+}
+
+.filters-panel [hidden] {
+	display: none;
+}
+
+.filters-bar,
+.filters-add {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 12px;
+}
+
+.filters-bar {
+	border-bottom: 1px solid color-mix(in srgb, CanvasText 10%, transparent);
+}
+
+.filters-title {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.filters-search {
+	flex: 1;
+	min-width: 60px;
+	max-width: 420px;
+	margin-left: auto;
+}
+
+.filters-button,
+.filters-icon {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	border-radius: 6px;
+	background: transparent;
+	cursor: pointer;
+	white-space: nowrap;
+}
+
+.filters-button {
+	padding: 4px 10px;
+	border: 1px solid color-mix(in srgb, CanvasText 18%, transparent);
+}
+
+.filters-icon {
+	padding: 4px;
+	border: 0;
+	opacity: 0.6;
+}
+
+.filters-button:hover,
+.filters-icon:hover,
+.filters-button[aria-pressed='true'] {
+	background: color-mix(in srgb, CanvasText 10%, transparent);
+	opacity: 1;
+}
+
+.filter-field {
+	box-sizing: border-box;
+	padding: 4px 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+	border-radius: 6px;
+	background: color-mix(in srgb, CanvasText 4%, transparent);
+	color: inherit;
+	font: inherit;
+}
+
+.filter-where,
+.filter-body,
+.filters-text textarea {
+	font-family: ui-monospace, Menlo, Consolas, monospace;
+	font-size: 11.5px;
+}
+
+.filter-where {
+	flex: 0 1 32%;
+	min-width: 90px;
+}
+
+.filter-body {
+	flex: 1 1 60%;
+	min-width: 120px;
+}
+
+.filters-summary {
+	min-height: 16px;
+	padding: 0 12px 6px;
+}
+
+.filters-list {
+	flex: 1;
+	min-height: 0;
+	overflow: auto;
+	padding: 0 6px 12px;
+}
+
+.filter-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px;
+	border-radius: 8px;
+}
+
+.filter-row:hover {
+	background: color-mix(in srgb, CanvasText 5%, transparent);
+}
+
+.filter-row .filter-field:not(:hover, :focus) {
+	border-color: transparent;
+	background: transparent;
+}
+
+.filter-row.off .filter-field {
+	opacity: 0.5;
+}
+
+.filter-main {
+	flex: 1;
+	min-width: 0;
+}
+
+.filter-fields {
+	display: flex;
+	gap: 4px;
+}
+
+.filter-note {
+	padding: 1px 9px 0;
+	font-size: 11px;
+	opacity: 0.6;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.filter-row.bad .filter-note,
+.filters-summary.bad,
+.filters-text-status.bad {
+	color: #e5534b;
+	opacity: 1;
+}
+
+.filters-empty {
+	padding: 24px;
+	max-width: 480px;
+	margin: 0 auto auto;
+	line-height: 1.5;
+	text-align: center;
+}
+
+.filters-text {
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 0 12px 12px;
+}
+
+.filters-text textarea {
+	flex: 1;
+	min-height: 80px;
+	resize: none;
+	padding: 8px;
+	border: 1px solid color-mix(in srgb, CanvasText 14%, transparent);
+	border-radius: 6px;
+	background: color-mix(in srgb, CanvasText 4%, transparent);
+	color: inherit;
+	white-space: pre;
+}
+
+.filters-foot {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.filters-text-status {
+	flex: 1;
+	opacity: 0.7;
 }

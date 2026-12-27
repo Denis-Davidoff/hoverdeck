@@ -5820,12 +5820,34 @@ button.sched-card:disabled { opacity: .55; cursor: default; }
 
 .git-commit-button { display: flex; align-items: center; gap: 4px; flex: none; padding: 4px; font-size: 11px; }
 .git-commit-button:disabled { opacity: var(--ctl-disabled-opacity); cursor: default; }
-.git-commit-notice { display: flex; align-items: flex-start; gap: 6px; margin: 4px 3px 0; padding: 7px 8px; border: 1px solid var(--border-strong); border-radius: 6px; font-size: 11px; }
+.git-commit-notice {
+	--notice-error: var(--vscode-errorForeground, #f14c4c);
+	display: flex; align-items: center; gap: 8px; margin: 4px 3px 0; padding: 5px 4px 5px 10px;
+	border: 1px solid color-mix(in srgb, var(--notice-error) 35%, transparent); border-radius: 8px;
+	background: color-mix(in srgb, var(--notice-error) 8%, transparent); font-size: 11px; line-height: 1.4;
+}
 .git-commit-notice[hidden], .git-commit-fix[hidden] { display: none; }
-.git-commit-notice[data-phase="error"] { color: var(--vscode-errorForeground, #f14c4c); }
-.git-commit-notice-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
-.git-commit-fix { flex: none; max-width: 120px; padding: 2px 4px; border: 0; background: transparent; color: var(--vscode-textLink-foreground, var(--accent)); font: inherit; cursor: pointer; }
+.git-commit-notice .git-commit-notice-icon { flex: none; font-size: 14px; color: var(--notice-error); }
+.git-commit-notice-body { flex: 1; min-width: 0; cursor: pointer; color: var(--fg-2, var(--fg)); }
+.git-commit-notice-title { font-weight: 600; color: var(--notice-error); margin-right: 6px; }
+.git-commit-notice-text {
+	overflow-wrap: anywhere; white-space: pre-wrap;
+}
+.git-commit-notice:not(.expanded) .git-commit-notice-body {
+	display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.git-commit-notice:not(.expanded) .git-commit-notice-text { white-space: normal; }
+.git-commit-notice.expanded { align-items: flex-start; }
+.git-commit-notice.expanded .git-commit-notice-body { max-height: 160px; overflow: auto; cursor: text; user-select: text; }
+.git-commit-fix {
+	flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 999px;
+	border: 1px solid color-mix(in srgb, var(--vscode-textLink-foreground, var(--accent)) 45%, transparent);
+	background: transparent; color: var(--vscode-textLink-foreground, var(--accent)); font: inherit; cursor: pointer; white-space: nowrap;
+}
+.git-commit-fix .codicon { font-size: 12px; }
+.git-commit-fix:hover:not(:disabled) { background: color-mix(in srgb, var(--vscode-textLink-foreground, var(--accent)) 14%, transparent); }
 .git-commit-fix:disabled { opacity: .55; cursor: default; }
+.git-commit-notice .git-commit-dismiss { flex: none; }
 
 .git-commit-button { gap: 5px; }
 .git-staged-count, .git-unstaged-count { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 10px; }
@@ -6958,6 +6980,59 @@ textarea.form-input {
 
 @media (prefers-reduced-motion: reduce) {
 	.tab-mark.terminal-typing::before { animation: none; }
+}
+
+/*
+ * Something is running in the terminal: a highlight flows along the tab's name — the strip's,
+ * the tab list's and the composer's own Terminal tab. The clip is on the element that holds the
+ * text, never on a child of an ellipsis (nothing is drawn there). Not named `.working`: that is
+ * the thread's working line, a flex row with a gap.
+ */
+.terminal-working,
+.composer-tab.terminal-working {
+	/* With fallbacks: a colour that does not resolve would drop the gradient and leave transparent text on nothing. */
+	--working-base: var(--fg-3, GrayText);
+	--working-glow: var(--vscode-textLink-foreground, LinkText);
+	color: transparent;
+	background: linear-gradient(90deg, var(--working-base) 0%, var(--working-base) 30%, var(--working-glow) 50%, var(--working-base) 70%, var(--working-base) 100%) 0 0 / 200% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	animation: terminal-working-flow 2s linear infinite;
+}
+
+/* The tab in front keeps its own, brighter colour under the highlight. */
+.tab.active .terminal-working,
+.tab-overflow-row.current .terminal-working,
+.composer-tab.terminal-working.active,
+.composer-tab.terminal-working:hover {
+	--working-base: var(--vscode-foreground, CanvasText);
+	color: transparent;
+}
+
+.composer-tab.terminal-working .composer-tab-key { color: inherit; }
+
+@keyframes terminal-working-flow {
+	from { background-position: 200% 0; }
+	to { background-position: 0 0; }
+}
+
+/* The collapsed strip shows no name. */
+.tab-compact.terminal-busy .codicon { animation: terminal-typing-pulse 1.6s ease-in-out infinite; }
+
+/* Still, and still told apart: underlined by dots instead of moving. */
+@media (prefers-reduced-motion: reduce) {
+	.terminal-working,
+	.composer-tab.terminal-working { animation: none; background: none; color: var(--working-base); text-decoration: underline dotted var(--accent); text-underline-offset: 3px; }
+	.composer-tab.terminal-working.active,
+	.composer-tab.terminal-working:hover { color: var(--working-base); }
+	.tab.active .terminal-working,
+	.tab-overflow-row.current .terminal-working { color: var(--working-base); }
+	.tab-compact.terminal-busy .codicon { animation: none; color: var(--accent); }
+}
+
+/* High contrast paints text itself; a transparent one would vanish. */
+@media (forced-colors: active) {
+	.terminal-working { color: CanvasText !important; background: none !important; }
 }
 
 .tab-terminal-pin {
@@ -10435,19 +10510,17 @@ button.logins-quiet { border: 1px solid var(--lg-line); background: transparent;
 .feature-settings .broker-icon-button.ghost:hover:not(:disabled), .broker-icon-button:hover:not(:disabled) { color: var(--vscode-foreground); background: color-mix(in srgb, var(--vscode-foreground) 9%, transparent); }
 .feature-settings .broker-icon-button.ghost.broker-remove:hover:not(:disabled), .broker-icon-button.broker-remove:hover:not(:disabled) { color: var(--vscode-errorForeground); background: color-mix(in srgb, var(--vscode-errorForeground) 12%, transparent); }
 
-/* Feedback and the sharing notice: one slim line each, toned. */
+/* Feedback: one slim line, toned. */
 .broker-feedback:empty { display: none; }
-.broker-feedback, .broker-notice {
+.broker-feedback {
 	display: flex; align-items: flex-start; gap: var(--ds-space-2); margin: 0 2px var(--ds-space-2);
 	padding: 5px 8px; border-radius: var(--ds-radius); font-size: 11.5px; line-height: 1.4; color: var(--fg-2, var(--vscode-foreground));
 }
-.broker-feedback .codicon, .broker-notice .codicon { flex: none; font-size: 13px; margin-top: 1px; }
+.broker-feedback .codicon { flex: none; font-size: 13px; margin-top: 1px; }
 .broker-feedback[data-tone="ok"] { background: color-mix(in srgb, var(--vscode-charts-green, #89d185) 11%, transparent); }
 .broker-feedback[data-tone="ok"] .codicon { color: var(--vscode-charts-green, #89d185); }
 .broker-feedback[data-tone="error"] { background: color-mix(in srgb, var(--vscode-errorForeground) 11%, transparent); }
 .broker-feedback[data-tone="error"] .codicon { color: var(--vscode-errorForeground); }
-.broker-notice { background: color-mix(in srgb, var(--vscode-editorInfo-foreground, #3794ff) 10%, transparent); }
-.broker-notice .codicon { color: var(--vscode-editorInfo-foreground, #3794ff); }
 
 /* Connection rows. */
 .composer-list .broker-row .cl-action { display: inline-flex; align-items: center; gap: 4px; height: 24px; opacity: 1; }
@@ -10567,6 +10640,15 @@ button.logins-quiet { border: 1px solid var(--lg-line); background: transparent;
 .broker-writes-text strong { font-size: 11.5px; font-weight: 600; }
 .broker-writes-warning { font-size: 10.5px; line-height: 1.4; color: var(--vscode-charts-orange, #d18616); }
 .broker-writes-chip { color: var(--vscode-charts-orange, #d18616); }
+.broker-tls { grid-column: span 6; display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--vscode-foreground) 12%, transparent); border-radius: var(--ds-radius); cursor: pointer; }
+.broker-tls.off { border-color: color-mix(in srgb, var(--vscode-errorForeground) 55%, transparent); background: color-mix(in srgb, var(--vscode-errorForeground) 7%, transparent); }
+.feature-settings-content .broker-tls input[type=checkbox] { margin-top: 1px; }
+.broker-tls-warning { font-size: 10.5px; line-height: 1.4; color: var(--vscode-errorForeground); }
+.broker-tls-warning[hidden], .broker-form-field[hidden] { display: none; }
+.broker-notls-chip { color: var(--vscode-errorForeground); }
+.composer-list .cl-chip.broker-notls-chip { background: color-mix(in srgb, var(--vscode-errorForeground) 14%, transparent); }
+.broker-remove-ca { grid-column: span 6; display: flex; align-items: center; gap: 8px; margin-top: -4px; font-size: 11.5px; cursor: pointer; }
+.broker-remove-ca[hidden] { display: none; }
 .composer-list .cl-chip.broker-writes-chip { background: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 16%, transparent); }
 .broker-form-status:empty { display: none; }
 .broker-form-status { padding: 5px 8px; border-radius: var(--ds-radius); font-size: 11.5px; line-height: 1.4; background: color-mix(in srgb, var(--vscode-foreground) 6%, transparent); }

@@ -1,4 +1,4 @@
-// Suggestions for an address field that edits the tab in front (the sidebar's address card, a
+// Suggestions for an address field that edits the tab in front (the title bar's address, a
 // page's address bar): the site completed inline as Chrome does (`3dn` → `3dnews.ru`, Tab or →
 // takes it), and a list under the field of the open tabs, bookmarks and history that match
 // (launcherSuggest.ts, the New Tab box's rules). Nothing is chosen in the list until an arrow

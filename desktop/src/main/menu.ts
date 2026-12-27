@@ -127,6 +127,11 @@ export function installMenu({ dev, recent, openRecent, defaultBrowser }: MenuCon
 				command('Zoom Out', 'CmdOrCtrl+-', 'zoomOut'),
 				command('Actual Size', 'CmdOrCtrl+0', 'zoomReset'),
 				{ type: 'separator' },
+				// The ad blocker's own filters (adblock.ts): pointed at in the page, listed in a tab.
+				command('Hide Element on Page…', 'Alt+Shift+CmdOrCtrl+H', 'hideElement'),
+				command('Find Ads on Page…', '', 'findAds'),
+				command('My Filters', '', 'filters'),
+				{ type: 'separator' },
 				command('Page Developer Tools', 'Alt+CmdOrCtrl+I', 'devtools'),
 				command('Process Explorer', '', 'processExplorer'),
 				{ role: 'togglefullscreen' },

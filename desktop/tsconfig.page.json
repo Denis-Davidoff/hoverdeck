@@ -1,5 +1,5 @@
 {
-	"//": "The page-side preloads (src/preload/adblock.ts, src/preload/swipe.ts): the DOM of a web page, and electron's ipcRenderer and webFrame.",
+	"//": "The page-side preloads (src/preload/adblock.ts, src/preload/swipe.ts, src/preload/page/): the DOM of a web page, and electron's ipcRenderer and webFrame.",
 	"compilerOptions": {
 		"target": "ES2023",
 		"module": "ESNext",
@@ -13,5 +13,5 @@
 		"isolatedModules": true,
 		"noEmit": true
 	},
-	"include": ["src/preload/adblock.ts", "src/preload/swipe.ts"]
+	"include": ["src/preload/adblock.ts", "src/preload/swipe.ts", "src/preload/page/**/*"]
 }

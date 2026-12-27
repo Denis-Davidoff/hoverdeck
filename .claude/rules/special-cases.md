@@ -482,20 +482,58 @@ The composer's **Brokers** tab (Alt+R) and Chat Settings → **Brokers**. Code: 
   and `COMMIT` sent — **without the COMMIT every change is rolled back when `client.end()` runs**, and a COMMIT cannot
   go while the cursor's portal is open. A statement that fails is never committed. The tab and the settings mark such
   a connection "Writes" / "Read and write SQL" in orange; `broker_postgres_query` is hinted `act`, not read-only.
-  There is no edit: to change it, remove the connection and add it again. Measured against Postgres 18 (Postgres.app,
+  Measured against Postgres 18 (Postgres.app,
   TLS with a private CA): read-only refused an INSERT; with writes an INSERT … RETURNING, an UPDATE of no rows and a
   CREATE TABLE were committed and visible to `psql` afterwards; a duplicate key failed and committed nothing.
+- **A saved connection can be edited** (asked for: "freely edit the connection data"): a pencil (`edit:<id>`) between
+  Check and Remove on each settings row. `editBroker` posts `details` and the form opens only when the host answers
+  (`BrokerDetails`, `brokerEditWanted` — a reply for an earlier press is dropped); `showBrokerForm(kind, chatId, edit)`
+  is the add form filled, titled "Edit … connection", saving with `update`. **The secrets never go back to the view**:
+  `details` says only `hasCa` / `hasPassphrase`, and an empty password, key or certificate keeps the saved one
+  (`setupBroker(form, existing)`, under test). With a saved certificate a checkbox removes it (`removeCa`). A new key
+  brings its own passphrase (empty is none); the kept key keeps its passphrase unless one is typed. The type cannot
+  change. `details` carries the SSH command, which the snapshot never does: the view asks for it, editor-only
+  (`brokers` is `editor` in `commands.ts`, and `_brokers` refuses inside a Chrome or website command's scope).
+  `BrokerStore.update` builds the new connection inside the write chain from the stored one and **stops every chat's
+  share of it** (the agent was given the connection as it was; an edit can point it elsewhere or allow writes) — the
+  feedback says so when one was stopped. **Another window's shares are not in this store**, so each share keeps
+  the `revision` (a digest) of the connection it was given for: `run`, `list`, `snapshot` and `grant` drop one whose
+  connection has changed or gone (breaks-silently #628, `brokerStore.test.ts`). The row's Check result is cleared after
+  a saved edit, and a Check carries a `requestId`, so an answer asked for before the edit is dropped. A refused save
+  names every secret the form cleared, the passphrase included.
+- **"Use SSL/TLS" per Postgres connection, on by default** (asked for: a box to connect without SSL, ticked unless
+  cleared). On: `ssl: { rejectUnauthorized: true, ca }` as before. Off (`noTls: true` on the connection, only ever set
+  when the box was cleared, so every older connection keeps TLS): `ssl: false`, the certificate field hidden and not
+  sent, a saved certificate kept for when TLS comes back. The form warns in red that the password and rows travel
+  unencrypted; both lists mark such a connection "No SSL". `broker_list` carries `noTls: true` too (asked for), and its
+  description says what it means. Measured against Postgres 18 (Postgres.app, SSL off): off connected with
+  `pg_stat_ssl.ssl = false`; on was refused with pg's "The server does not support SSL connections", which Check now
+  turns into "turn off Use SSL/TLS" instead of the generic failure.
 - **A bare `<input type=file>` is never shown**: it is the label's control, visually hidden, behind a "Choose file…"
   button and the chosen name (`.broker-file`). Inputs get `form-input broker-input`; `.feature-settings-content` styles
   their size only, not their colours.
 - **`.feature-settings button.ghost:not(.round)` borders every ghost button in settings**; the icon buttons override it
   with the same selector plus `.broker-icon-button`.
-- **Sharing needs the built-in OpenRouter agent**: the broker tools are dispatched in process
-  (`McpServer.dispatchBroker`, called only by `OpenRouterSession`), never over the HTTP MCP server, and `grant` checks
-  `_tabAgent === 'openrouter'`. **A share follows the tab's agent**: a tab nothing was sent from follows the
-  remembered agent, so `_select` runs `_revokeBrokersOffOpenRouter` and every tab whose agent is no longer
-  OpenRouter loses its shares; `_pinnedMcpContext` names `broker_list` to an OpenRouter tab only. Before, a
-  Claude tab kept the chip and "Shared until …" for the hour and its model was told to call a tool it lacked.
+- **Any chat agent can be given a connection** (asked for: Claude Code, Codex and the rest, not only OpenRouter). The
+  three `broker_*` tools are on this window's HTTP MCP server, beside the browser tools (`_tools` in `mcpServer.ts`),
+  and every chat agent already reaches that server with its conversation's `X-AI-Browser-Chat` capability
+  (`chatCapability.ts`). `visibleTo` lists them only to a caller whose capability names a chat open in some surface
+  (`tabOf`), so a `claude` started in a terminal from `.mcp.json`, or another window's agent, sees none; every call
+  still needs that chat's own grant (`BrokerStore.run`). They are the "Other tools" approval category for every agent;
+  Claude Code is started with `ask` rules for the two that act (`brokerActionTools`), or a user's `allow` for the
+  whole server would run them past it.
+  Until 1.2.5 they were dispatched in process for OpenRouter alone (`McpServer.dispatchBroker`, removed) and sharing
+  was refused on any other agent; OpenRouter now goes over HTTP like every other tool. **Sharing needs the MCP server
+  running** (`grant` refuses with `hoverdeck.mcp.enabled` named while `_browserServer()` is empty). A share stays with
+  its chat whatever the agent: picking another agent in a tab no longer revokes it (`_revokeBrokersOffOpenRouter` went).
+  Every agent of a tab with a share is told, with each message, to call the tool whose name **ends in** `broker_list`
+  (`_pinnedMcpContext`; #144 — each CLI prefixes MCP tool names its own way). **The capability is not a boundary
+  against the user's own processes**: it sits in a running Claude Code's `0600` `--mcp-config` file beside the token,
+  so a process of the same user that reads both can call a shared connection during its hour, as it could the
+  `chat_*` tools — the share is still per chat, explicit and bounded. Checked: the compiled tools listed to a chat's
+  Claude / Codex caller and to no other, an unshared call refused, `scripts/test-openrouter.mjs` (the broker call over
+  HTTP with the capability), the headless smoke sharing from a Claude Code chat. **Not run against the real Claude
+  Code and Codex CLIs yet.**
 - **Read-only refuses a user that a read-only transaction cannot hold** (`privilegedRoleQuery`,
   `BrokerRefusal`): a superuser, or a member of `pg_execute_server_program`, `pg_read_server_files`,
   `pg_write_server_files` or `pg_signal_backend`. Measured on Postgres 18: inside `BEGIN READ ONLY`,

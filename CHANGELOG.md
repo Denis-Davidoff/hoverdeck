@@ -1,5 +1,9 @@
 # Changelog
 
+**1.2.6** — Share a saved Postgres or SSH connection with any agent in the chat — Claude Code, Codex, Gemini CLI, OpenCode and Pi, not only OpenRouter. Saved connections can be edited; a password, key or certificate you leave empty is kept, and an edit stops every share of that connection, in other windows too. Use SSL/TLS can be turned off for a Postgres server that does not offer it; such a connection is marked No SSL. A terminal's tab name is animated while a command runs in it or its agent works. A failed Commit shows one short reason instead of the whole command line, and says so when there is no connection.
+
+**Chrome plugin 1.2.6** — The side panel animates a terminal's tab name while a command runs in it or its agent works.
+
 **1.2.5** — Brokers: save a Postgres or SSH connection in Chat Settings → Brokers and share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R); Postgres queries run read-only unless Allow changes is on for that connection, SSH runs only the one action you set up, and the agent never sees a password, key or command. Chat Settings' tabs can be dragged into the order you want.
 
 **Chrome plugin 1.2.5** — Brokers: save a Postgres or SSH connection in Chat Settings → Brokers and share it with an OpenRouter chat for an hour from the composer's Brokers tab (Alt+R); Postgres queries run read-only unless Allow changes is on for that connection, SSH runs only the one action you set up, and the agent never sees a password, key or command. Chat Settings' tabs can be dragged into the order you want.

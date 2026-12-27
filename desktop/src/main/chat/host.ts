@@ -721,7 +721,7 @@ async function startCore(): Promise<ChatCore> {
 		const state = mcp.state;
 		const url = state.kind === 'running' ? state.server.url : undefined;
 		if (state.kind !== 'running' || !url) { return undefined; }
-		return { url, token: state.server.token, dispatchBroker: state.server.dispatchBroker.bind(state.server) };
+		return { url, token: state.server.token };
 	};
 	chatPort.target = ChatViewProvider.mcpControl();
 	const value: ChatCore = {

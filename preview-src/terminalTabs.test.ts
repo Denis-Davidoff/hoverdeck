@@ -74,6 +74,9 @@ test('the tab is refilled only when what it shows changes', () => {
 
 test('the tooltip names the state and the folder', () => {
 	assert.equal(terminalTabTitle(terminal()), 'zsh\nRunning\n/work');
+	assert.equal(terminalTabTitle(terminal({ working: true })), 'zsh\nRunning a command\n/work');
+	assert.equal(terminalTabTitle(terminal({ working: true, agent: 'claude' })), 'zsh\nWorking\n/work');
+	assert.notEqual(terminalTabShown(terminal()), terminalTabShown(terminal({ working: true })));
 	assert.equal(terminalTabTitle(terminal({ status: 'exited', exitCode: 2, agent: 'claude' }), 'Claude Code'), 'zsh — Claude Code\nThe process ended with code 2\n/work');
 	assert.match(terminalTabTitle(terminal({ status: 'exited' })), /The process ended\n/);
 	assert.match(terminalCloseText(terminal()), /still running.*the shell/);

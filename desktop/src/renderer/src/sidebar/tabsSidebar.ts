@@ -1,6 +1,6 @@
-// The sidebar as Arc has it, and the list of tabs of the window: the page's address in a card
-// at the top, favorites as a grid of icons, pinned bookmarks in folders, then "New Tab" and the
-// tabs of today. dockview still lays the panels out (splits, groups); its tab strips are
+// The sidebar as Arc has it, and the list of tabs of the window: favorites as a grid of icons,
+// pinned bookmarks in folders, then "New Tab" and the tabs of today. The page's address and its
+// buttons are the title bar's (addressBar.ts). dockview still lays the panels out (splits, groups); its tab strips are
 // hidden, so this is where a tab is chosen, closed, pinned or moved.
 //
 // What is in the sidebar is the space (`shared/spaces.ts`, kept by `SpaceStore`); what is
@@ -12,11 +12,7 @@
 // Rows are kept by key and changed in place, never rebuilt: a page reports its title and
 // its loading state many times a second, and a row rebuilt between a press and its release
 // loses the click.
-import { focusField } from '../keyboard';
-import { ExtensionBar } from '../extensionBar';
 import type { DockviewApi, IDockviewPanel } from 'dockview-core';
-import type { BrowserTabState } from '../../../shared/api';
-import type { Candidate } from '../../../shared/launcherSuggest';
 import {
 	addFolder,
 	addSpace,
@@ -38,13 +34,13 @@ import {
 	type SpaceNode,
 	type Zone,
 } from '../../../shared/spaces';
-import { attachAddressSuggest, type AddressSuggest } from '../addressSuggest';
 import { browserPanel } from '../browserPanel';
 import { editorPanelId } from '../editor/editorPanel';
 import { fileIconElement, fileIconId } from '../fileIcons';
 import { freezeViews, thawViews } from '../freeze';
 import { codicon, type TabParams } from '../iconTab';
-import { keys, openMenu, toggleMenu, type MenuEntry } from '../menu';
+import { keys, openMenu, type MenuEntry } from '../menu';
+import { panelKind, panelPath } from '../panelKind';
 import { terminalPanel } from '../terminalPanel';
 import { notify } from '../toasts';
 import { viewerPanelId } from '../viewers/viewerPanel';
@@ -54,8 +50,6 @@ export interface SidebarHost {
 	readonly api: DockviewApi;
 	folder(): string | undefined;
 	newBrowserTab(input?: string): void;
-	/** What the address card suggests while it is edited (addressSuggest.ts). */
-	addressCandidates(): Candidate[];
 	/** A terminal tab in the project's folder (the New Tab row's terminal button). */
 	newTerminal(): void;
 	/** Go to File, to open a file of the project as a tab (the New Tab row's file button). */
@@ -65,9 +59,6 @@ export interface SidebarHost {
 	requestClose(panelId: string): Promise<boolean>;
 	/** The tab's own actions: closing, splitting, saving. */
 	tabMenu(panelId: string): MenuEntry[];
-	toggleSidebar(): void;
-	/** Whether the sidebar is hidden. */
-	sidebarHidden(): boolean;
 	/**
 	 * A tab no item stands for began to be dragged: answers whether it may be (a chat tab may, onto
 	 * the side chat); the host shows where it can go.
@@ -94,7 +85,7 @@ function hostOf(url: string): string {
 	}
 }
 
-/** A button of the row above the address: the label as its tooltip. */
+/** A button of the sidebar's top row: the label as its tooltip. */
 function navButton(icon: string, label: string, extra = ''): HTMLButtonElement {
 	return button(icon, label, `side-button side-nav-button ${extra}`.trim());
 }
@@ -127,27 +118,12 @@ export class TabsSidebar {
 	readonly files = document.createElement('div');
 	private readonly tabs = document.createElement('div');
 	/**
-	 * The row at the sidebar's top, above the address: the page's back, forward and reload on the
-	 * left, which zone the sidebar shows — its tabs or the Explorer — on the right. In both zones.
+	 * The row at the sidebar's top: which zone it shows, its tabs or the Explorer. In both zones.
 	 */
 	private readonly nav = document.createElement('nav');
 	private readonly modeTabs = navButton('layers', 'Tabs', 'side-mode');
 	private readonly modeFiles = navButton('files', `Explorer (${keys('⇧⌘E', 'Ctrl+Shift+E')})`, 'side-mode');
 	private readonly tabsBadge = document.createElement('span');
-	private readonly back = navButton('arrow-left', 'Back', 'side-nav-page');
-	private readonly forward = navButton('arrow-right', 'Forward', 'side-nav-page');
-	private readonly reload = navButton('refresh', 'Reload', 'side-nav-page');
-	private readonly extensions = new ExtensionBar(3, 'side-extensions', 'side-button side-nav-button');
-	private readonly card = document.createElement('div');
-	private readonly cardText = document.createElement('div');
-	private readonly cardHost = document.createElement('div');
-	private readonly cardSub = document.createElement('div');
-	private readonly cardInput = document.createElement('input');
-	private cardSuggest: AddressSuggest | undefined;
-	private readonly cardZoom = document.createElement('button');
-	private readonly cardCopy = button('link', 'Copy address', 'side-button side-card-button');
-	private readonly cardMore = button('ellipsis', 'More actions', 'side-button side-card-button');
-	private readonly cardHint = document.createElement('div');
 	private readonly favs = document.createElement('div');
 	private readonly scroll = document.createElement('div');
 	private readonly spaceTitle = document.createElement('div');
@@ -164,8 +140,6 @@ export class TabsSidebar {
 	private readonly rows = new Map<string, Row>();
 	private readonly panelListeners = new Map<string, Array<{ dispose(): void }>>();
 	private frame = 0;
-	private editing = false;
-	private hintTimer = 0;
 	/** No reconciling while a layout is torn down and put back: its panels go and come. */
 	private paused = false;
 	private dragging: string | undefined;
@@ -180,25 +154,19 @@ export class TabsSidebar {
 	) {
 		this.element.className = 'side';
 		this.nav.className = 'side-nav';
-		this.nav.setAttribute('aria-label', 'Page and sidebar');
+		this.nav.setAttribute('aria-label', 'Sidebar');
 		this.tabsBadge.className = 'side-nav-badge';
 		this.tabsBadge.hidden = true;
 		this.modeTabs.append(this.tabsBadge);
 		this.modeTabs.addEventListener('click', () => this.setMode('tabs'));
 		this.modeFiles.addEventListener('click', () => this.setMode('files'));
-		const grow = document.createElement('div');
-		grow.className = 'side-grow';
 		const modes = document.createElement('div');
 		modes.className = 'side-nav-modes';
 		modes.setAttribute('role', 'group');
 		modes.setAttribute('aria-label', 'Sidebar shows');
 		modes.append(this.modeTabs, this.modeFiles);
-		this.nav.append(this.back, this.forward, this.reload, grow, this.extensions.element, modes);
-		this.back.addEventListener('click', () => this.withBrowser((id) => window.hoverdeck.browser.back(id)));
-		this.forward.addEventListener('click', () => this.withBrowser((id) => window.hoverdeck.browser.forward(id)));
-		this.reload.addEventListener('click', () => this.withBrowser((id, state) => (state?.loading ? window.hoverdeck.browser.stop(id) : window.hoverdeck.browser.reload(id))));
+		this.nav.append(modes);
 
-		this.buildCard();
 		this.favs.className = 'side-favs';
 		this.favs.dataset.zone = 'favorites';
 		this.scroll.className = 'side-scroll';
@@ -269,7 +237,7 @@ export class TabsSidebar {
 		this.scroll.append(this.spaceTitle, this.pinned, this.divider, this.newTab, this.today);
 
 		this.tabs.className = 'side-tabs';
-		this.tabs.append(this.card, this.cardHint, this.favs, this.scroll);
+		this.tabs.append(this.favs, this.scroll);
 		this.files.className = 'side-files';
 		this.element.append(this.nav, this.tabs, this.files);
 
@@ -314,24 +282,6 @@ export class TabsSidebar {
 	// Panels and items
 	// ----------------------------------------------------------------------------------------
 
-	/** What a panel is, as far as the sidebar cares. */
-	private kindOf(panelId: string): SpaceItem['kind'] | 'other' {
-		if (panelId.startsWith('file:') || panelId.startsWith('view:')) {
-			return 'file';
-		}
-		if (browserPanel(panelId)) {
-			return 'web';
-		}
-		if (terminalPanel(panelId)) {
-			return 'terminal';
-		}
-		return 'other';
-	}
-
-	private pathOf(panelId: string): string {
-		return panelId.slice(panelId.indexOf(':') + 1);
-	}
-
 	/** The panels showing an item, the active one first. */
 	private panelsOf(item: SpaceItem): string[] {
 		const api = this.host.api;
@@ -349,8 +299,8 @@ export class TabsSidebar {
 	/** The item standing for a panel in the current space, if any. */
 	private itemOf(panelId: string): SpaceItem | undefined {
 		const space = this.store.space;
-		if (this.kindOf(panelId) === 'file') {
-			const path = this.pathOf(panelId);
+		if (panelKind(panelId) === 'file') {
+			const path = panelPath(panelId);
 			const folder = this.host.folder();
 			const find = (list: readonly SpaceNode[]): SpaceItem | undefined => {
 				for (const node of list) {
@@ -386,7 +336,7 @@ export class TabsSidebar {
 			return;
 		}
 		// Asked now, while the panel is still known to be what it was.
-		const kind = this.kindOf(panel.id);
+		const kind = panelKind(panel.id);
 		const item = kind === 'other' ? undefined : this.itemOf(panel.id);
 		if (item) {
 			this.closed(item);
@@ -438,7 +388,7 @@ export class TabsSidebar {
 		const space = this.store.space;
 		const folder = this.host.folder();
 		for (const panel of this.host.api.panels) {
-			const kind = this.kindOf(panel.id);
+			const kind = panelKind(panel.id);
 			if (kind === 'other') {
 				continue;
 			}
@@ -451,7 +401,7 @@ export class TabsSidebar {
 						: kind === 'terminal'
 							? { type: 'item', id: panel.id, kind, title, target: terminalPanel(panel.id)?.cwd ?? '' }
 							: folder
-								? { type: 'item', id: mintId('i'), kind, title, target: this.pathOf(panel.id), root: folder }
+								? { type: 'item', id: mintId('i'), kind, title, target: panelPath(panel.id), root: folder }
 								: undefined;
 				if (fresh) {
 					this.store.apply((s) => addTab(s, space.id, fresh));
@@ -563,7 +513,6 @@ export class TabsSidebar {
 	private render(): void {
 		const space = this.store.space;
 		this.element.style.setProperty('--space-color', space.color);
-		this.renderCard();
 		this.renderFavs(space.favorites);
 		this.spaceName.textContent = `${space.icon} ${space.name}`;
 		const tree: HTMLElement[] = [];
@@ -581,13 +530,13 @@ export class TabsSidebar {
 		};
 		walk(space.pinned, 0);
 		arrange(this.pinned, tree, space.pinned.length ? [] : [this.pinnedEmpty]);
-		const loose = this.host.api.panels.filter((p) => this.kindOf(p.id) === 'other').map((p) => this.row({ key: `panel:${p.id}`, kind: 'panel', panelId: p.id }));
+		const loose = this.host.api.panels.filter((p) => panelKind(p.id) === 'other').map((p) => this.row({ key: `panel:${p.id}`, kind: 'panel', panelId: p.id }));
 		const todayRows = space.tabs.map((item) => this.row({ key: item.id, kind: 'item', item, zone: 'tabs', depth: 0 }));
 		// Tabs of today first, newest on top; what no item stands for (a comparison) after them.
 		const all = [...todayRows, ...loose];
 		arrange(this.today, all, all.length ? [] : [this.todayEmpty]);
 		this.openCount = all.length;
-		this.renderToolbar();
+		this.renderBadge();
 		this.divider.classList.toggle('has-tabs', all.length > 0);
 		// Forget rows that are gone.
 		const shown = new Set<string>([...tree, ...all, ...this.favs.children].map((el) => (el as HTMLElement).dataset.key ?? ''));
@@ -599,17 +548,7 @@ export class TabsSidebar {
 		}
 	}
 
-	private renderToolbar(): void {
-		const browser = this.activeBrowser();
-		const state = browser?.state;
-		this.back.disabled = !state?.canGoBack;
-		this.forward.disabled = !state?.canGoForward;
-		this.reload.disabled = !browser;
-		this.extensions.setTab(browser?.id);
-		const loading = !!state?.loading;
-		this.reload.replaceChildren(codicon(loading ? 'close' : 'refresh'));
-		this.reload.title = loading ? 'Stop' : 'Reload';
-		this.reload.setAttribute('aria-label', this.reload.title);
+	private renderBadge(): void {
 		const count = this.openCount;
 		this.tabsBadge.hidden = count === 0;
 		this.tabsBadge.textContent = count > 99 ? '99+' : String(count);
@@ -789,216 +728,6 @@ export class TabsSidebar {
 	}
 
 	// ----------------------------------------------------------------------------------------
-	// The address card
-	// ----------------------------------------------------------------------------------------
-
-	private buildCard(): void {
-		this.card.className = 'side-card';
-		this.cardText.className = 'side-card-text';
-		this.cardHost.className = 'side-card-host';
-		this.cardSub.className = 'side-card-sub';
-		this.cardText.append(this.cardHost, this.cardSub);
-		this.cardInput.className = 'side-card-input';
-		this.cardInput.hidden = true;
-		this.cardInput.spellcheck = false;
-		this.cardInput.placeholder = 'Search or enter an address';
-		this.cardInput.setAttribute('aria-label', 'Address');
-		this.cardZoom.className = 'side-card-zoom';
-		this.cardZoom.hidden = true;
-		this.cardZoom.addEventListener('click', (event) => {
-			event.stopPropagation();
-			this.withBrowser((id) => window.hoverdeck.browser.zoom(id, 'reset'));
-		});
-		this.cardHint.className = 'side-card-hint';
-		this.cardHint.hidden = true;
-		this.cardHint.setAttribute('role', 'status');
-		this.card.append(this.cardText, this.cardInput, this.cardZoom, this.cardCopy, this.cardMore);
-		this.card.title = `Address (${keys('⌘L', 'Ctrl+L')})`;
-		this.card.addEventListener('click', (event) => {
-			if (!(event.target as HTMLElement).closest('button')) {
-				this.focusAddress();
-			}
-		});
-		this.cardCopy.addEventListener('click', (event) => {
-			event.stopPropagation();
-			void this.copyAddress();
-		});
-		this.cardMore.addEventListener('click', (event) => {
-			event.stopPropagation();
-			const browser = this.activeBrowser();
-			if (browser) {
-				toggleMenu(this.cardMore, browserPanel(browser.id)?.menuEntries() ?? [], 'Browser tab actions', event.detail === 0, 'end');
-			}
-		});
-		this.cardInput.addEventListener('keydown', (event) => {
-			if (event.key === 'Enter' && !event.isComposing) {
-				event.preventDefault();
-				void this.go(this.cardInput.value);
-			} else if (event.key === 'Escape') {
-				event.preventDefault();
-				this.stopEditing(true);
-			}
-		});
-		this.cardInput.addEventListener('blur', () => this.stopEditing(false));
-		this.cardSuggest = attachAddressSuggest(this.cardInput, this.card, {
-			candidates: () => this.host.addressCandidates(),
-			choose: (candidate) => {
-				const panel = candidate.kind === 'tab' && candidate.id ? this.host.api.getPanel(candidate.id) : undefined;
-				if (panel) {
-					this.stopEditing(false);
-					panel.api.setActive();
-					window.hoverdeck.browser.focus(panel.id);
-				} else {
-					this.cardInput.value = candidate.url;
-					void this.go(candidate.url);
-				}
-			},
-		});
-	}
-
-	/**
-	 * Focuses the address; answers whether the sidebar has it (it is shown, with tabs).
-	 */
-	focusAddress(): boolean {
-		if (document.body.classList.contains('sidebar-hidden') || this.mode !== 'tabs') {
-			return false;
-		}
-		const browser = this.activeBrowser();
-		this.editing = true;
-		this.card.classList.add('editing');
-		this.cardText.hidden = true;
-		this.cardInput.hidden = false;
-		const url = browser?.state?.url;
-		this.cardInput.value = url && url !== 'about:blank' ? url : '';
-		focusField(this.cardInput, true);
-		return true;
-	}
-
-	private stopEditing(refocusPage: boolean): void {
-		if (!this.editing) {
-			return;
-		}
-		this.editing = false;
-		this.cardSuggest?.close();
-		this.card.classList.remove('editing');
-		this.cardText.hidden = false;
-		this.cardInput.hidden = true;
-		this.renderCard();
-		const browser = this.activeBrowser();
-		if (refocusPage && browser) {
-			window.hoverdeck.browser.focus(browser.id);
-		}
-	}
-
-	private async go(input: string): Promise<void> {
-		const text = input.trim();
-		if (!text) {
-			return;
-		}
-		const browser = this.activeBrowser();
-		if (!browser) {
-			this.stopEditing(false);
-			this.host.newBrowserTab(text);
-			return;
-		}
-		const error = await window.hoverdeck.browser.navigate(browser.id, text);
-		if (error) {
-			this.say(error, 'error');
-			return;
-		}
-		this.stopEditing(true);
-	}
-
-	private async copyAddress(): Promise<void> {
-		const browser = this.activeBrowser();
-		if (browser) {
-			if (await window.hoverdeck.browser.copyAddress(browser.id)) {
-				this.say('Address copied.');
-			}
-			return;
-		}
-		const panelId = this.host.api.activePanel?.id ?? '';
-		if (this.kindOf(panelId) === 'file') {
-			const absolute = await window.hoverdeck.workspace.absolute(this.pathOf(panelId));
-			if (absolute) {
-				window.hoverdeck.clipboard.writeText(absolute);
-				this.say('Path copied.');
-			}
-		}
-	}
-
-	/** A line under the card: a refusal stays until the next edit, a confirmation goes by itself. */
-	private say(text: string | undefined, kind: 'error' | 'info' = 'info'): void {
-		clearTimeout(this.hintTimer);
-		this.cardHint.hidden = !text;
-		this.cardHint.textContent = text ?? '';
-		this.cardHint.classList.toggle('error', kind === 'error');
-		if (text && kind === 'info') {
-			this.hintTimer = window.setTimeout(() => this.say(undefined), 2500);
-		}
-	}
-
-	private renderCard(): void {
-		if (this.editing) {
-			return;
-		}
-		const panelId = this.host.api.activePanel?.id;
-		const kind = panelId ? this.kindOf(panelId) : undefined;
-		let main = 'Search or enter an address';
-		let sub = '';
-		const browser = this.activeBrowser();
-		if (browser) {
-			const url = browser.state?.url ?? '';
-			if (url && url !== 'about:blank') {
-				try {
-					const parsed = new URL(url);
-					main = parsed.hostname.replace(/^www\./, '') || url;
-					sub = parsed.pathname.length > 1 || parsed.search ? `${parsed.pathname}${parsed.search}` : '';
-				} catch {
-					main = url;
-				}
-			}
-		} else if (panelId && kind === 'file') {
-			const path = this.pathOf(panelId);
-			main = path.slice(path.lastIndexOf('/') + 1);
-			sub = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-		} else if (panelId && kind === 'terminal') {
-			main = 'Terminal';
-			sub = terminalPanel(panelId)?.cwd ?? '';
-		} else if (panelId) {
-			main = this.host.api.getPanel(panelId)?.api.title ?? '';
-		}
-		this.card.classList.toggle('placeholder', !browser?.state?.url && kind !== 'file' && kind !== 'terminal' && !panelId);
-		if (this.cardHost.textContent !== main) {
-			this.cardHost.textContent = main;
-		}
-		if (this.cardSub.textContent !== sub) {
-			this.cardSub.textContent = sub;
-		}
-		this.cardSub.hidden = !sub;
-		const zoom = browser?.state?.zoom ?? 100;
-		this.cardZoom.hidden = zoom === 100;
-		this.cardZoom.textContent = `${zoom}%`;
-		this.cardZoom.title = `Zoom ${zoom}%. Click to reset`;
-		this.cardCopy.hidden = !(browser?.state?.url && browser.state.url !== 'about:blank') && kind !== 'file';
-		this.cardCopy.title = kind === 'file' ? 'Copy path' : 'Copy address';
-		this.cardMore.hidden = !browser;
-	}
-
-	private activeBrowser(): { id: string; state: BrowserTabState | undefined } | undefined {
-		const id = this.host.api.activePanel?.id;
-		const panel = id ? browserPanel(id) : undefined;
-		return panel ? { id: panel.id, state: panel.tabState } : undefined;
-	}
-
-	private withBrowser(run: (id: string, state: BrowserTabState | undefined) => void): void {
-		const browser = this.activeBrowser();
-		if (browser) {
-			run(browser.id, browser.state);
-		}
-	}
-
-	// ----------------------------------------------------------------------------------------
 	// Pointer, keys, menus
 	// ----------------------------------------------------------------------------------------
 
@@ -1074,9 +803,6 @@ export class TabsSidebar {
 			}
 		});
 		this.tabs.addEventListener('contextmenu', (event) => {
-			if ((event.target as HTMLElement).closest('.side-card')) {
-				return;
-			}
 			event.preventDefault();
 			const hit = this.rowAt(event.target);
 			const at = { x: event.clientX, y: event.clientY };

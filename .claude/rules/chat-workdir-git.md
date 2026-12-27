@@ -103,6 +103,20 @@ the folder and GitHub rows only, and nothing is chosen by default, query or not 
   banner or extra success entry is added to the chat. Failures remain visible with an explicit
   action to send their diagnostics to the current chat for repair; no repair turn starts automatically. See `gitAccess.ts`, `gitIndex.ts`,
   `gitCommit.ts`, `commitMessage.ts`, and `_commitWorkdir` in `chatView.ts`.
+  **A failure is one compact card under the footer** (asked for, after an offline Commit filled the
+  composer with red text): an error icon, "Commit failed", the reason cut to two lines (a click unfolds
+  it, up to 160 px with a scroll), a pill **Fix** (the old "Fix with current model") and ×. **The reason
+  is never Node's `execFile` message**, which is `Command failed: ` plus the whole command line,
+  system prompt included (breaks-silently #626): `commitFailureText` in `commitMessage.ts` (under test)
+  reads the CLI's own reason from stdout (Claude's JSON `result`, Codex's `turn.failed`), else the last
+  three lines of stderr, else "exited with code N". At the timeout stderr is not read: Codex prints advice about
+  approvals there on every run. A reason that reads as the network (`isNetworkFailure`:
+  `ENOTFOUND`, `fetch failed`, "Connection error", "error sending request"…, **not** Codex's "stream disconnected",
+  which it also puts before a provider's own error and a content filter) becomes one sentence,
+  `offlineCommitText`, and the state carries `network: true`, which hides Fix (a model cannot fix a
+  missing connection, nor be reached). Measured on Claude Code with an unreachable API: it retries in
+  silence for over 100 s, so offline usually ends at our 2-minute timeout, whose sentence names the
+  connection as well.
 - **Publish, Push and Pull live in the Branches window**, a row under its search for the current
   branch (`renderBranchSync`, `_gitRemoteAction`). Its state comes from the same `for-each-ref`
   the list reads (`branchRefFormat`: upstream, its remote, `[ahead N, behind M]`, `[gone]`) and

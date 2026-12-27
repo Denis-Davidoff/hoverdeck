@@ -89,11 +89,11 @@ export function withPendingTitle(tab: StripTab, title: string): StripTab {
 
 /** What a terminal tab shows; the label is refilled only when this changes. */
 export function terminalTabShown(t: TerminalTabSummary): string {
-	return JSON.stringify([t.name, t.status, t.exitCode, t.agent, t.cwd, t.unread, t.pinnedBy, t.agentControl, t.agentActive, t.remote, t.remoteViewers, t.remoteControl]);
+	return JSON.stringify([t.name, t.status, t.exitCode, t.agent, t.cwd, t.working, t.unread, t.pinnedBy, t.agentControl, t.agentActive, t.remote, t.remoteViewers, t.remoteControl]);
 }
 
 export function terminalStatusText(t: TerminalTabSummary): string {
-	if (t.status === 'running') { return 'Running'; }
+	if (t.status === 'running') { return !t.working ? 'Running' : t.agent ? 'Working' : 'Running a command'; }
 	return t.exitCode === undefined ? 'The process ended' : `The process ended with code ${t.exitCode}`;
 }
 

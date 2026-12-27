@@ -62,14 +62,14 @@ try {
 	};
 	const tabTitles = () => ui.evaluate('[...document.querySelectorAll(".dv-tab")].map(t => t.textContent)');
 	const type = (text) => ui.evaluate(`(() => {
-		const input = document.activeElement?.classList.contains('browser-address') ? document.activeElement : [...document.querySelectorAll('.browser-address')].find(i => i.offsetParent);
+		const input = document.activeElement?.matches('.browser-address, .start-input') ? document.activeElement : [...document.querySelectorAll('.browser-address')].find(i => i.offsetParent);
 		input.focus(); input.value = ${JSON.stringify(text)};
 		input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
 	})()`);
 
 	await ui.evaluate(`document.querySelector('.new-browser-tab').click()`);
 	await sleep(400);
-	check('a new tab focuses its address bar', await ui.evaluate(`document.activeElement?.className === 'browser-address'`));
+	check('a new tab shows its address box in the page, the caret in it', await ui.evaluate(`(() => { const i = document.activeElement; return !!i?.classList.contains('start-input') && !!i.closest('.browser-stage') && i.getBoundingClientRect().width > 100; })()`), await ui.evaluate(`document.activeElement?.className`));
 
 	await type('127.0.0.1:' + base.split(':').pop() + '/a');
 	const a = await app.waitFor((t) => t.type !== 'page' || !t.url.startsWith('hoverdeck://') ? t.url.startsWith(`${base}/a`) : false, 'page A');

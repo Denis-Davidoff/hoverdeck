@@ -8,11 +8,17 @@
 // - as classes and ids appear, asks for the generic rules matching them (uBlock Origin's and
 //   Brave's way: the generic list is far too long to insert whole);
 // - applies the page's procedural filters (`:has-text`, `:upward`, `:remove()`, `:style()`, …) on
-//   load and after changes, a few times a second at most.
+//   load and after changes, a few times a second at most;
+// - applies the user's own filters (page/ownFilters.ts), which main changes while the page is open,
+//   and in the top frame draws the picker that makes them (page/picker.ts).
 //
 // Nothing here parses markup; selectors go to `querySelectorAll` / `matches`, which refuse what
 // they cannot read.
 import { ipcRenderer, webFrame } from 'electron';
+import type { Operator } from '../shared/pageFilters';
+import { OwnFilters, type OwnFilter } from './page/ownFilters';
+import { PagePicker, type PickRequest } from './page/picker';
+import { select } from './page/procedural';
 
 interface Cosmetic {
 	css: string;
@@ -22,31 +28,68 @@ interface Cosmetic {
 	exceptions: string[];
 }
 
-interface Operator {
-	type: string;
-	arg: string;
-}
-
 interface Procedural {
 	selector: Operator[];
 	action?: { type: 'remove' | 'style' | 'remove-attr' | 'remove-class'; arg?: string } | null;
 }
 
+/** What main answers at document start: the lists' rules (none while the blocker is off here) and the user's own. */
+interface Answer {
+	rules: Cosmetic | null;
+	own: OwnFilter[];
+}
+
 function start(): void {
 	if (!/^https?:$/.test(location.protocol)) return;
-	let rules: Cosmetic | null = null;
+	let answer: Answer | null = null;
 	try {
-		rules = ipcRenderer.sendSync('hoverdeck-adblock:cosmetic', location.href) as Cosmetic | null;
+		answer = ipcRenderer.sendSync('hoverdeck-adblock:cosmetic', location.href) as Answer | null;
 	} catch {
 		return;
 	}
-	if (!rules) return;
-	if (rules.css) hide(rules.css);
-	if (rules.script) void webFrame.executeJavaScript(rules.script).catch(() => undefined);
-	if (!rules.generichide) watchGeneric(rules.exceptions);
-	const procedural = rules.procedural.map(parse).filter((p): p is Procedural => !!p);
-	if (procedural.length) runProcedural(procedural);
-	watchCount();
+	if (!answer) return;
+	const rules = answer.rules;
+	if (rules) {
+		if (rules.css) hide(rules.css);
+		if (rules.script) void webFrame.executeJavaScript(rules.script).catch(() => undefined);
+		if (!rules.generichide) watchGeneric(rules.exceptions);
+		const procedural = rules.procedural.map(parse).filter((p): p is Procedural => !!p);
+		if (procedural.length) runProcedural(procedural);
+	}
+	setOwn(answer.own);
+	if (rules) watchCount();
+	// One added by the picker, one switched off in My Filters, the blocker switched off or on.
+	ipcRenderer.on('hoverdeck-adblock:own', (_event, list: OwnFilter[]) => setOwn(list));
+	if (window.top === window) installPicker();
+}
+
+// ---- the user's own filters -----------------------------------------------------------------------
+
+let own: OwnFilters | undefined;
+
+function setOwn(list: OwnFilter[]): void {
+	if (!own) {
+		if (!list.length) return;
+		own = new OwnFilters(scheduleCount, whenShown);
+		watchCount();
+	}
+	own.set(list);
+}
+
+function installPicker(): void {
+	let picker: PagePicker | undefined;
+	ipcRenderer.on('hoverdeck-adblock:pick', (_event, request: PickRequest) => {
+		if (!document.body) return;
+		picker?.close();
+		const opened: PagePicker = new PagePicker(request, () => {
+			if (picker === opened) picker = undefined;
+		});
+		picker = opened;
+	});
+	// Registered before the page's first script, so its shortcuts do not hear what is typed in the picker.
+	for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+		addEventListener(type, (event) => picker?.key(event), { capture: true });
+	}
 }
 
 // ---- what is hidden, counted for the toolbar's shield -------------------------------------------
@@ -116,6 +159,7 @@ function count(): void {
 			}
 		}
 	}
+	own?.collect(found);
 	const total = found.size + proceduralHits;
 	countCost = performance.now() - started;
 	if (total !== reported) {
@@ -124,7 +168,11 @@ function count(): void {
 	}
 }
 
+let watching = false;
+
 function watchCount(): void {
+	if (watching) return;
+	watching = true;
 	const begin = () => {
 		new MutationObserver(scheduleCount).observe(document.documentElement, { childList: true, subtree: true });
 		scheduleCount();
@@ -223,104 +271,6 @@ function parse(json: string): Procedural | undefined {
 	}
 }
 
-/** `/re/flags` as a RegExp, anything else as a plain substring test. */
-function textTest(arg: string): (text: string) => boolean {
-	const m = /^\/(.+)\/([imsu]*)$/.exec(arg);
-	if (m) {
-		try {
-			const re = new RegExp(m[1]!, m[2]);
-			return (text) => re.test(text);
-		} catch {
-			return () => false;
-		}
-	}
-	return (text) => text.includes(arg);
-}
-
-function step(elements: Element[], op: Operator, first: boolean): Element[] {
-	const out: Element[] = [];
-	const add = (el: Element | null | undefined) => {
-		if (el && !out.includes(el)) out.push(el);
-	};
-	switch (op.type) {
-		case 'css-selector': {
-			if (first) return [...document.querySelectorAll(op.arg)];
-			const arg = op.arg.trim();
-			for (const el of elements) {
-				if (arg.startsWith('+') || arg.startsWith('~')) {
-					const rest = arg.slice(1).trim();
-					for (let s = el.nextElementSibling; s; s = s.nextElementSibling) {
-						if (s.matches(rest)) add(s);
-						if (arg.startsWith('+')) break;
-					}
-				} else {
-					el.querySelectorAll(`:scope ${arg}`).forEach(add);
-				}
-			}
-			return out;
-		}
-		case 'has-text': {
-			const test = textTest(op.arg);
-			return elements.filter((el) => test(el.textContent ?? ''));
-		}
-		case 'min-text-length': {
-			const min = Number(op.arg);
-			return elements.filter((el) => (el.textContent ?? '').length >= min);
-		}
-		case 'matches-attr': {
-			const m = /^"?(.+?)"?(?:="?(.*?)"?)?$/.exec(op.arg);
-			if (!m) return [];
-			const name = textTest(m[1]!);
-			const value = m[2] === undefined ? undefined : textTest(m[2]);
-			return elements.filter((el) => [...el.attributes].some((a) => name(a.name) && (!value || value(a.value))));
-		}
-		case 'matches-path': {
-			const test = textTest(op.arg);
-			return test(location.pathname + location.search) ? elements : [];
-		}
-		case 'upward': {
-			const n = Number(op.arg);
-			for (const el of elements) {
-				if (Number.isInteger(n) && n > 0) {
-					let up: Element | null = el;
-					for (let k = 0; k < n && up; k++) up = up.parentElement;
-					add(up);
-				} else {
-					add(el.parentElement?.closest(op.arg));
-				}
-			}
-			return out;
-		}
-		case 'xpath': {
-			const roots = first ? [document] : elements;
-			for (const root of roots) {
-				const result = document.evaluate(op.arg, root, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-				for (let k = 0; k < result.snapshotLength; k++) {
-					const node = result.snapshotItem(k);
-					if (node instanceof Element) add(node);
-				}
-			}
-			return out;
-		}
-		default:
-			// matches-css(-before/-after) need computed styles of every candidate: not applied.
-			return [];
-	}
-}
-
-function select(filter: Procedural): Element[] {
-	let elements: Element[] = [];
-	filter.selector.forEach((op, index) => {
-		if (index && !elements.length) return;
-		try {
-			elements = step(elements, op, index === 0);
-		} catch {
-			elements = [];
-		}
-	});
-	return elements;
-}
-
 const safeStyle = /^[^{}<>\\]*$/;
 
 function apply(filter: Procedural, el: Element): void {
@@ -355,7 +305,7 @@ function runProcedural(filters: Procedural[]): void {
 		last = Date.now();
 		const started = performance.now();
 		for (const filter of filters) {
-			for (const el of select(filter)) {
+			for (const el of select(filter.selector)) {
 				let applied = done.get(el);
 				if (!applied) done.set(el, (applied = new Set()));
 				// A style or attribute action is kept applied; hiding once is enough.

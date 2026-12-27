@@ -15,6 +15,53 @@ export function cleanCommitMessage(text: string): string {
 	return message;
 }
 
+export const offlineCommitText = 'No connection to the model service. Check your internet connection and try again.';
+// Not "stream disconnected": Codex puts it before every failure of a stream, a provider's own error and a
+// content filter included. A real loss of the network says "error sending request" after it.
+const networkPattern = /\b(ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|getaddrinfo|fetch failed|connection error|network error|unable to connect|socket hang up|error sending request)\b/i;
+
+/** Whether a failure reads as the model service being unreachable (no internet, DNS, proxy). */
+export function isNetworkFailure(text: string): boolean {
+	return networkPattern.test(text);
+}
+
+/** The model's own reason in what the CLI printed, read from Claude's JSON or Codex's events. */
+function reasonInOutput(agent: AgentId, stdout: string): string | undefined {
+	if (agent === 'claude') {
+		try {
+			const result = JSON.parse(stdout);
+			return result?.is_error && typeof result.result === 'string' && result.result.trim() ? result.result.trim() : undefined;
+		} catch { return undefined; }
+	}
+	let reason: string | undefined;
+	for (const line of stdout.split('\n')) {
+		try {
+			const event = JSON.parse(line);
+			if (event?.type === 'turn.failed' || event?.type === 'error') { reason = event.error?.message || event.message || reason; }
+		} catch { /* not an event line */ }
+	}
+	return typeof reason === 'string' && reason.trim() ? reason.trim() : undefined;
+}
+
+/**
+ * A short, readable reason for a commit-message request that failed. Never Node's
+ * `error.message`: for `execFile` that is "Command failed: " and the whole command line,
+ * system prompt included — a wall of text that says nothing (asked for: compact).
+ */
+export function commitFailureText(agent: AgentId, error: { code?: unknown; killed?: boolean; signal?: unknown } | null, stdout: string, stderr: string): string {
+	const name = agent === 'claude' ? 'Claude Code' : agent === 'codex' ? 'Codex' : 'The agent';
+	const told = reasonInOutput(agent, stdout);
+	const reason = told ?? String(stderr).trim().split('\n').filter(Boolean).slice(-3).join('\n').slice(-600);
+	if (isNetworkFailure(reason)) { return offlineCommitText; }
+	// Offline, both CLIs retry in silence until our 2-minute timeout kills them (measured on
+	// Claude Code with an unreachable API: nothing printed for over 100 s), so the usual cause is named.
+	// Not stderr's last lines: Codex prints advice about its approval settings there on every run.
+	if (error?.killed || error?.signal === 'SIGTERM') { return told || `${name} did not answer within 2 minutes. Check your internet connection and try again.`; }
+	if (reason) { return reason; }
+	if (typeof error?.code === 'number') { return `${name} exited with code ${error.code} without saying why.`; }
+	return typeof error?.code === 'string' && /^E[A-Z]+$/.test(error.code) ? `${name} could not be started (${error.code}).` : `${name} could not be started.`;
+}
+
 /** A single text-only request on the selected model, independent of the chat's history and tools. */
 export async function requestCommitMessage(binary: string, agent: AgentId, model: string, effort: string | undefined, context: string, signal: AbortSignal, runtime?: string, systemPrompt = instructions): Promise<string> {
 	signal.throwIfAborted();
@@ -40,7 +87,7 @@ export async function requestCommitMessage(binary: string, agent: AgentId, model
 		const output = await new Promise<string>((resolve, reject) => {
 			const child = execFile(binary, args, { cwd: directory, env, signal, timeout: 120_000, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
 				if (error) {
-					reject(new Error(signal.aborted ? 'Commit message generation was cancelled.' : String(stderr).trim().slice(-2000) || error.message));
+					reject(new Error(signal.aborted ? 'Commit message generation was cancelled.' : commitFailureText(agent, error as { code?: unknown; killed?: boolean; signal?: unknown }, String(stdout), String(stderr))));
 				} else { resolve(stdout); }
 			});
 			child.stdin?.on('error', () => { /* execFile reports aborts and process exits. */ });
@@ -48,17 +95,26 @@ export async function requestCommitMessage(binary: string, agent: AgentId, model
 		});
 		if (agent === 'claude') {
 			const result = JSON.parse(output);
-			if (result.is_error) { throw new Error(typeof result.result === 'string' ? result.result : 'The model could not generate a commit message.'); }
+			if (result.is_error) {
+				const reason = typeof result.result === 'string' ? result.result : '';
+				throw new Error(isNetworkFailure(reason) ? offlineCommitText : reason || 'The model could not generate a commit message.');
+			}
 			return cleanCommitMessage(typeof result.result === 'string' ? result.result : '');
 		}
 		let message = '';
+		// An `error` event can be progress ("Reconnecting… 1/5") that the turn then recovers from:
+		// it is the reason only when no message came. `turn.failed` always is.
+		let trouble: string | undefined;
+		let failed = false;
 		for (const line of output.split('\n').filter(Boolean)) {
 			const event = JSON.parse(line);
 			if (event.type === 'turn.failed' || event.type === 'error') {
-				throw new Error(event.error?.message || event.message || 'The model could not generate a commit message.');
+				trouble = String(event.error?.message || event.message || '') || 'The model could not generate a commit message.';
+				failed ||= event.type === 'turn.failed';
 			}
 			if (event.type === 'item.completed' && event.item?.type === 'agent_message') { message = event.item.text; }
 		}
+		if (trouble && (failed || !message)) { throw new Error(isNetworkFailure(trouble) ? offlineCommitText : trouble); }
 		return cleanCommitMessage(message);
 	} finally {
 		await fs.rm(directory, { recursive: true, force: true }).catch(() => undefined);

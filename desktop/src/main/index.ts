@@ -242,14 +242,23 @@ function createWindow(options: WindowOptions = {}): BrowserWindow {
 		}
 		// The overlay that closed still hides the page for a frame or two, and a hidden view that
 		// takes the keyboard gives it back at once (`giveFocusBack`): wait until it is shown.
+		// And an overlay closed as soon as it opened (a frame or so) hides the page only after it was
+		// given the keyboard, which leaves it with nobody: watched for a moment, and given again.
 		const started = Date.now();
+		let given = false;
 		const give = (): void => {
-			if (!from || from.isDestroyed() || !tabs.ownsShown(from) || !contents.isFocused() || keyboardFrom) {
+			if (!from || from.isDestroyed() || !tabs.ownsShown(from) || keyboardFrom) {
 				return;
 			}
-			if (tabs.isShownNow(from)) {
+			const lost = given && window.isFocused() && !webContents.getFocusedWebContents();
+			if (given ? !lost && !from.isFocused() : !contents.isFocused()) {
+				return;
+			}
+			if (!from.isFocused() && tabs.isShownNow(from)) {
 				from.focus();
-			} else if (Date.now() - started < 1000) {
+				given = true;
+			}
+			if (Date.now() - started < (given && !lost ? 300 : 1000)) {
 				setTimeout(give, 30);
 			}
 		};
@@ -684,6 +693,30 @@ app.whenReady().then(async () => {
 	});
 	ipcMain.handle(Channel.AdblockUpdate, async (event) => {
 		if (allowedWindow(event)) await adblock.update(true);
+	});
+	ipcMain.handle(Channel.AdblockPick, async (event, tabId: unknown, mode: unknown) => {
+		const tabs = browserTabs.get(event.sender);
+		const contents = allowedWindow(event) && tabs && typeof tabId === 'string' ? tabs.contentsOf(tabId) : undefined;
+		if (!tabs || !contents || (mode !== 'element' && mode !== 'scan') || !adblock.canPick(contents)) return false;
+		// The menu it was chosen in still hides the page for a frame or two: a hidden page gives the
+		// keyboard back at once, and may have no size for the scan to measure.
+		for (let waited = 0; waited < 1000 && !contents.isDestroyed() && !tabs.isShownNow(contents); waited += 30) {
+			await new Promise((resolve) => setTimeout(resolve, 30));
+		}
+		return adblock.pick(contents, mode);
+	});
+	ipcMain.handle(Channel.AdblockFilters, (event) => (allowedWindow(event) ? [...adblock.own.all()] : []));
+	ipcMain.handle(Channel.AdblockFilterSave, (event, id: unknown, draft: unknown) => {
+		const d = draft as { where?: unknown; body?: unknown; enabled?: unknown } | null;
+		if (!allowedWindow(event) || (id !== null && typeof id !== 'string') || typeof d?.where !== 'string' || typeof d.body !== 'string') return 'This filter cannot be read.';
+		return adblock.own.save(id ?? undefined, { where: d.where, body: d.body, enabled: d.enabled !== false });
+	});
+	ipcMain.handle(Channel.AdblockFilterRemove, (event, ids: unknown) => {
+		if (allowedWindow(event) && Array.isArray(ids)) adblock.own.remove(ids.filter((id): id is string => typeof id === 'string'));
+	});
+	ipcMain.handle(Channel.AdblockFiltersText, (event, text: unknown, known: unknown) => {
+		if (!allowedWindow(event) || typeof text !== 'string' || text.length > 4_000_000 || !Array.isArray(known)) throw new Error('The filters could not be read.');
+		return adblock.own.replaceText(text, known.filter((id): id is string => typeof id === 'string'));
 	});
 	ipcMain.handle(Channel.ExtensionsToolbarGet, (event, tabId: unknown) => {
 		const tabs = browserTabs.get(event.sender);

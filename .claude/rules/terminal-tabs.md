@@ -75,6 +75,33 @@ the review's confirmed findings are breaks-silently #526 onwards.
   Connect Gemini CLI, which HoverDeck does not have (the menu row says which); a held-back folder
   gets `GEMINI_CLI_TRUST_WORKSPACE=false`, as the chat's own Gemini does. The three remote command readers accept `gemini` too.
 
+#### Something is running in it: the tab's name flows
+
+Asked for: a terminal with something running shows it on its tab. `TerminalTabSummary.working` (set from
+`ActivityTracker` in `terminalControl.ts`, under test) puts the class `terminal-working` — a highlight flowing along
+the name — on the composer's **Terminal** tab (the front conversation's own terminal), the strip's terminal tabs and
+the tab list; the collapsed strip pulses its icon instead. Tooltips say "Running a command" / "Working".
+
+- **A shell is asked, not guessed at**: `TerminalSession.foregroundBusy` compares the terminal's foreground process
+  group with the shell's pid (`ps -o tpgid=` on macOS, `/proc/<pid>/stat` on Linux; Node has no `tcgetpgrp`).
+  Measured on zsh (`-l`, `-f`), bash and sh: equal at the prompt and with a `&` job, different during `sleep` and
+  `cat`. So a silent command counts, a dev server and an open vim count for as long as they run, and **a background
+  job does not**. The process *name* was turned down: a script run by the same shell, or an `exec fish` in a
+  profile, reads wrong.
+- **No timer at an idle prompt**: a look comes 250 ms after an Enter or output (at most one a second), and every
+  5 s while a command runs. The first yes is confirmed by a second look, or every `ls` would flash the tab.
+  A look that fails on a shell that has answered before changes nothing and is repeated a second later; the third in
+  a row (`activityMissLimit`) gives the shell over to the output rule below.
+- **An agent's own CLI (`agent` set) is judged by its output**, since it has the terminal for as long as it lives:
+  0.7 s of continuing output that is not the echo of typing starts it, 2 s of quiet ends it. Windows, where nobody
+  can be asked, uses the same rule for shells. A `claude` typed into a plain shell is a command, so its tab flows until it exits.
+- **The class must not be called `working`**: `.working` is the thread's working line (a flex row with a gap) and
+  pulled "T erminal" apart. `background-clip: text` sits on the element with the text (#360).
+- Chrome and the website get `working` too (`remoteTerminalView`); the Workspaces panel leaves it out of its signature.
+  Reduced motion: a dotted underline, no movement.
+- Checked: `scripts/test-terminal.mjs` (real zsh), `terminalWorkingSmoke.ts` in headless Chrome
+  (`node scripts/test-visualizations-browser.mjs --brokers`). **Not run inside VS Code or on Windows yet.**
+
 #### The host: node-pty, the shell, flow control
 
 - **node-pty is staged, not installed**: `scripts/stage-terminal.mjs` copies `lib/` and the four

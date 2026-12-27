@@ -12,6 +12,7 @@
 // strings that travel, because that is what the view can count. The names say "bytes" where the
 // message contract does.
 
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 // Types only: this module is loaded by `npm test` without a relative value import. The model itself arrives through
@@ -559,6 +560,29 @@ export interface TerminalSessionOptions extends PtySpawn {
 type SessionOptions = Omit<TerminalSessionOptions, keyof PtySpawn>;
 
 /** One shell: batches its output, pauses it while the view is behind, keeps a tail for a view that reloads. */
+/** `tpgid` out of `/proc/<pid>/stat`: the sixth field after the name, which is in parentheses and may hold any character. */
+export function procStatForeground(stat: string): number | undefined {
+	return positive(stat.slice(stat.lastIndexOf(')') + 1).trim().split(/\s+/)[5]);
+}
+
+function positive(text: string | undefined): number | undefined {
+	const value = Number(text?.trim() || Number.NaN);
+	return Number.isInteger(value) && value > 0 ? value : undefined;
+}
+
+/** The foreground process group of the terminal `pid` is on. Node has no `tcgetpgrp`, so `ps` is asked (about 3 ms on macOS). */
+function foregroundGroup(pid: number): Promise<number | undefined> {
+	if (process.platform === 'win32') {
+		return Promise.resolve(undefined);
+	}
+	if (process.platform === 'linux') {
+		return fs.promises.readFile(`/proc/${pid}/stat`, 'utf8').then(procStatForeground, () => undefined);
+	}
+	return new Promise(resolve => {
+		execFile('/bin/ps', ['-o', 'tpgid=', '-p', String(pid)], { timeout: 2000 }, (error, stdout) => resolve(error ? undefined : positive(stdout)));
+	});
+}
+
 export class TerminalSession {
 	private readonly _pty: PtyProcess;
 	private readonly _onData: (chunk: string, seq: number) => void;
@@ -617,6 +641,20 @@ export class TerminalSession {
 
 	get disposed(): boolean {
 		return this._disposed;
+	}
+
+	/**
+	 * Whether a command has the terminal rather than the shell itself: the shell is a session leader, so at its
+	 * prompt the terminal's foreground process group is its own, and an interactive shell gives every job a group of
+	 * its own. A job sent to the background does not count. `undefined` where nobody can be asked (Windows, no pid).
+	 */
+	async foregroundBusy(): Promise<boolean | undefined> {
+		if (this._exited || this._disposed) {
+			return false;
+		}
+		const pid = this.pid;
+		const group = pid !== undefined ? await foregroundGroup(pid) : undefined;
+		return group === undefined ? undefined : group !== pid;
 	}
 
 	/** Keys and pastes for the shell; ignored once it has ended. */

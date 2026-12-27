@@ -2446,3 +2446,26 @@ a title read from the page, never in `BrowserTab.title`. What actually removes i
 625. **A download behaviour left set** → it is the browser profile's, not the tab's, so every later
      download in every browser tab — the user's own — goes silently into a staging folder named by
      GUID. `_clickDownload` resets it to `default` in a `finally`, bounded, on every exit.
+626. **Showing `execFile`'s `error.message` to the user** → for a process that exits non-zero or is
+     killed by the timeout it is `Command failed: ` and the whole argument list, so an offline Commit
+     showed the CLI's path, its flags and the entire system prompt, in red, taller than the composer —
+     while the real reason sat unread in stdout (Claude's `--output-format json` result). Read the
+     reason from the output (`commitFailureText`), never the message.
+627. **Removing or renaming a member of `src/` that `desktop/src/main/chat/host.ts` uses** → both builds
+     pass (electron-vite does not type-check) and every desktop chat agent throws at its first use:
+     `dispatchBroker` was removed from `McpServer` and from `extension.ts`, and its twin there stayed. Only
+     `npm run typecheck` in `desktop/` sees it; `npm run check` runs it first now.
+628. **A broker share checked by its connection's id alone** → saved connections belong to every window,
+     shares to one, so an edit in window A left window B's read-only share alive with writes allowed or
+     another host behind it. A share holds the connection's `revision`, compared wherever the list is read.
+629. **Testing `normalizeWhere` (desktop) in Node only** → Node keeps the `*` of `http://google.*/`, Chromium
+     writes `%2A`, so the pattern passed its test and was refused in every form of the application.
+630. **Hiding a `showModal()` dialog with CSS** → it stays modal, and the page under it answers no click with
+     nothing to be seen. `OwnFilters.release` closes it as well; the picker never stands inside what it hides.
+631. **Counting a page's reverts by text node** (desktop's translator) → `textContent = …` makes a new node
+     each time and an attribute has none, so two observers undid each other in microtasks for ever and the
+     tab froze (#300 again). Count by the place that changed, and until the browser runs its next task.
+632. **Saving "what it was" of one element twice** → the picker's preview hid an element two groups shared,
+     and the second time kept `display: none` as its original, so Show again left it hidden. Once per element.
+633. **Reading any `[…]` line as a filter list's header** → `[::1]/##[data-ad]` has the same ends, was skipped
+     with nothing said, and saving the list as text then deleted that filter. A header holds no `#`.

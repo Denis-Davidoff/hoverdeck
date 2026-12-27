@@ -5,7 +5,7 @@
 
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
-import { AgentTypingGate, FinishTracker, UnreadTracker, agentActiveMs, finishEchoMs, finishMinBusyMs, finishQuietMs, finishStartGraceMs, typingQuietMs, unreadQuietMs } from './terminalControl.ts';
+import { ActivityTracker, AgentTypingGate, FinishTracker, activityGapMs, activityLookMs, activityMinMs, activityMissLimit, activityPollMs, activityQuietMs, UnreadTracker, agentActiveMs, finishEchoMs, finishMinBusyMs, finishQuietMs, finishStartGraceMs, typingQuietMs, unreadQuietMs } from './terminalControl.ts';
 
 function clock(start = 1_000_000) {
 	let now = start;
@@ -182,5 +182,141 @@ suite('FinishTracker', () => {
 		assert.strictEqual(t.armed(), false);
 		t.advance(finishQuietMs);
 		assert.strictEqual(t.count(), 0);
+	});
+});
+
+suite('ActivityTracker', () => {
+	/** `busy` is what the shell answers; `undefined` that it cannot be asked. */
+	const make = (withProbe = true) => {
+		let now = 100_000;
+		let pending: { fn: () => void; at: number } | undefined;
+		const tracker = new ActivityTracker(() => now, (fn, ms) => { pending = { fn, at: now + ms }; return pending; }, h => { if (pending === h) { pending = undefined; } });
+		const r = { tracker, busy: false as boolean | undefined, asked: 0, changes: 0, armed: () => pending !== undefined, advance: async (ms: number) => {
+			const end = now + ms;
+			while (pending && pending.at <= end) { const p = pending; pending = undefined; now = Math.max(now, p.at); p.fn(); await new Promise(resolve => setImmediate(resolve)); }
+			now = end;
+		} };
+		tracker.onChange(() => { r.changes++; });
+		tracker.started(withProbe ? async () => { r.asked++; return r.busy; } : undefined);
+		return r;
+	};
+
+	test('a silent command is running until the shell has the terminal back', async () => {
+		const r = make();
+		await r.advance(activityLookMs);
+		r.tracker.input('sleep 60\r');
+		r.busy = true;
+		await r.advance(activityLookMs);
+		assert.strictEqual(r.tracker.active, false, 'the first yes is confirmed');
+		await r.advance(activityLookMs);
+		assert.strictEqual(r.tracker.active, true);
+		await r.advance(activityPollMs * 3);
+		assert.strictEqual(r.tracker.active, true, 'quiet is not the end');
+		r.busy = false;
+		r.tracker.output();
+		await r.advance(activityGapMs);
+		assert.strictEqual(r.tracker.active, false);
+		assert.strictEqual(r.changes, 2);
+	});
+
+	test('a quick command never shows, and a shell at its prompt is not asked again', async () => {
+		const r = make();
+		r.tracker.input('ls\r');
+		r.busy = true;
+		await r.advance(activityLookMs);
+		r.busy = false;
+		await r.advance(activityLookMs);
+		assert.strictEqual(r.changes, 0);
+		assert.strictEqual(r.armed(), false);
+		const asked = r.asked;
+		await r.advance(60_000);
+		assert.strictEqual(r.asked, asked);
+	});
+
+	test('a stream of output asks at most once per gap', async () => {
+		const r = make();
+		r.busy = true;
+		for (let i = 0; i < 100; i++) { r.tracker.output(); await r.advance(100); }
+		assert.strictEqual(r.tracker.active, true);
+		assert.ok(r.asked <= 10_000 / activityGapMs + 2, String(r.asked));
+	});
+
+	test('a command that ends without a word is noticed by the slow look', async () => {
+		const r = make();
+		r.busy = true;
+		await r.advance(activityLookMs * 2);
+		assert.strictEqual(r.tracker.active, true);
+		r.busy = false;
+		await r.advance(activityPollMs);
+		assert.strictEqual(r.tracker.active, false);
+	});
+
+	test('an agent CLI is judged by its output: a redraw is nothing, a spinner is work, quiet ends it', async () => {
+		const r = make(false);
+		r.tracker.output(); await r.advance(100); r.tracker.output();
+		await r.advance(activityQuietMs);
+		assert.strictEqual(r.changes, 0);
+		for (let i = 0; i <= activityMinMs / 100; i++) { r.tracker.output(); await r.advance(100); }
+		assert.strictEqual(r.tracker.active, true);
+		await r.advance(activityQuietMs);
+		assert.strictEqual(r.tracker.active, false);
+	});
+
+	test('typing into an agent CLI is not its work', async () => {
+		const r = make(false);
+		for (let i = 0; i < 30; i++) { r.tracker.input('x'); r.tracker.output(); await r.advance(100); }
+		assert.strictEqual(r.tracker.active, false);
+	});
+
+	test('a shell that cannot be asked falls back to its output', async () => {
+		const r = make();
+		r.busy = undefined;
+		await r.advance(activityLookMs);
+		for (let i = 0; i <= activityMinMs / 100; i++) { r.tracker.output(); await r.advance(100); }
+		assert.strictEqual(r.tracker.active, true);
+		assert.strictEqual(r.asked, 1);
+		await r.advance(activityQuietMs);
+		assert.strictEqual(r.tracker.active, false);
+	});
+
+	test('one look that failed does not end a silent command, nor the looking', async () => {
+		const r = make();
+		r.busy = true;
+		await r.advance(activityLookMs * 2);
+		assert.strictEqual(r.tracker.active, true);
+		r.busy = undefined;
+		await r.advance(activityPollMs);
+		assert.strictEqual(r.tracker.active, true, 'still shown after a failed look');
+		r.busy = true;
+		await r.advance(activityPollMs * 6);
+		assert.strictEqual(r.tracker.active, true);
+		r.busy = false;
+		await r.advance(activityPollMs);
+		assert.strictEqual(r.tracker.active, false, 'the end is still seen');
+	});
+
+	test('a shell that stops answering for good is judged by its output', async () => {
+		const r = make();
+		await r.advance(activityLookMs);
+		r.busy = undefined;
+		r.tracker.output();
+		await r.advance(60_000);
+		assert.strictEqual(r.asked, 1 + activityMissLimit);
+		assert.strictEqual(r.armed(), false);
+		for (let i = 0; i <= activityMinMs / 100; i++) { r.tracker.output(); await r.advance(100); }
+		assert.strictEqual(r.tracker.active, true);
+	});
+
+	test('an answer that arrives after the process ended changes nothing', async () => {
+		let answer: (busy: boolean) => void = () => undefined;
+		const timers: (() => void)[] = [];
+		const tracker = new ActivityTracker(() => 0, fn => { timers.push(fn); return fn; }, () => undefined);
+		tracker.started(() => new Promise(resolve => { answer = resolve; }));
+		timers.shift()!();
+		tracker.stop();
+		answer(true);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.strictEqual(tracker.active, false);
+		assert.strictEqual(timers.length, 0);
 	});
 });

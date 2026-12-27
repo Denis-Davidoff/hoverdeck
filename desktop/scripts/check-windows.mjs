@@ -91,13 +91,16 @@ try {
 	await mainChat.send('Input.insertText', { text: 'draft for alpha' });
 	await sleep(1200);
 
-	// Dropping beta's chip before alpha's puts it first.
+	// The dropdown's list open, dropping beta's row before alpha's puts it first.
+	await ui.evaluate(`document.querySelector('.project-current').click()`);
+	check('the dropdown opens its list', await ui.evaluate(`!document.querySelector('.project-menu').hidden`));
 	await ui.evaluate(`(() => {
 		const [a, b] = [...document.querySelectorAll('.project-tab')];
 		const dt = new DataTransfer();
 		dt.setData('application/x-hoverdeck-project', JSON.stringify({ folder: b.dataset.path, key: 'main' }));
 		const r = a.getBoundingClientRect();
 		a.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 2, clientY: r.top + 5 }));
+		document.querySelector('.project-current').click();
 	})()`);
 	check('a chip dropped before another moves there', (await until(() => chips(ui), (c) => c === 'beta|*alpha')) === 'beta|*alpha');
 
@@ -171,19 +174,25 @@ try {
 	// Let go of in the new window, before alpha: main moves it there, in that place.
 	await third.evaluate(`(() => {
 		const strip = document.querySelector('.project-tabs');
+		const field = document.querySelector('.address-field');
 		const chip = document.querySelector('.project-tab');
 		const dt = new DataTransfer();
 		dt.setData('application/x-hoverdeck-project', JSON.stringify({ folder: ${JSON.stringify(beta)}, key: 'main' }));
+		// Anywhere on the title bar first, the address included: the list opens under the drag.
+		field.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+		window.__opened = !document.querySelector('.project-menu').hidden;
 		const r = chip.getBoundingClientRect();
-		strip.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 2, clientY: r.top + 5 }));
+		chip.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 2, clientY: r.top + 5 }));
 		window.__lit = strip.classList.contains('drop-target');
-		strip.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 2, clientY: r.top + 5 }));
+		chip.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: r.left + 2, clientY: r.top + 5 }));
 	})()`);
-	check('the strip is lit as the place it would go', await third.evaluate('window.__lit'));
+	check('a project over the title bar opens the list under it', await third.evaluate('window.__opened'));
+	check('the dropdown is lit as the place it would go', await third.evaluate('window.__lit'));
 	await ui.evaluate(`(() => { const chip = document.querySelector('.project-tab.dragging'); chip?.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: window.__dt, screenX: window.screenX + 50, screenY: window.screenY + 10 })); })()`);
 	check('a chip dropped on another window goes where it was let go', (await until(() => chips(third), (c) => c === '*beta|alpha')) === '*beta|alpha');
 	check('leaving the main window with none', (await until(() => chips(ui), (c) => c === '')) === '');
 	check('and the title bars are the windows\' handles again', !(await until(() => third.evaluate(`document.body.classList.contains('project-dragging')`), (v) => !v)));
+	check('and the list it opened is closed', await until(() => third.evaluate(`document.querySelector('.project-menu').hidden`), Boolean));
 	third.close();
 
 	// A restart: both windows come back with their projects.

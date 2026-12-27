@@ -17,7 +17,7 @@ class Node {
 	title = '';
 	private text = '';
 	private clickHandler: (() => void) | undefined;
-	classList = { contains: (_name: string) => false, toggle: (_name: string, _on: boolean) => {} };
+	classList = { contains: (_name: string) => false, toggle: (_name: string, _on?: boolean) => {}, remove: (_name: string) => {} };
 	set textContent(value: string) { this.text = value; this.children = []; }
 	get textContent(): string { return this.text + this.children.map(n => typeof n === 'string' ? n : n.textContent).join(''); }
 	append(...nodes: (Node | string)[]): void { this.children.push(...nodes); }
@@ -130,7 +130,7 @@ test('the combined trigger remains accessible with staged files while the chat i
 		gitFolder: '/repo', gitStatus: new Node(), commitButton: new Node(), commitIcon: new Node(), branchButton: new Node(),
 		renderGitChanges() {}, workdirButton: new Node(), workdirMode: new Node(), workdirLocationText: new Node(),
 		workdirLocation: new Node(), workdirSummary: new Node(), workdirFooter: new Node(), workdirPopup: new Node(),
-		commitNotice: new Node(), commitNoticeText: new Node(), commitFix: new Node(),
+		commitNotice: new Node(), commitNoticeText: new Node(), commitNoticeBody: new Node(), commitFix: new Node(),
 		gitManualSent: undefined, gitManual: false, gitMessage: { value: '' },
 		syncGithubFolder() {}, renderRepoButton() {}, repoSwitching: false, gitFlow: undefined,
 	};
@@ -150,6 +150,19 @@ test('the combined trigger remains accessible with staged files while the chat i
 		});
 		assert.equal(context.commitNotice.hidden, phase !== 'error');
 	}
+	// The reason is shown without its "Commit failed:" prefix (the card has its own title),
+	// and no model is offered to fix a missing connection.
+	render({
+		workdir: { current: { path: '/repo' }, workspace: [{ path: '/repo' }], references: [], commit: { id: 'job', phase: 'error', message: 'Commit failed: hook refused', network: false } },
+		agents: [], selection: {}, running: false,
+	});
+	assert.equal(context.commitNoticeText.textContent, 'hook refused');
+	assert.equal(context.commitFix.hidden, false);
+	render({
+		workdir: { current: { path: '/repo' }, workspace: [{ path: '/repo' }], references: [], commit: { id: 'job', phase: 'error', message: 'Commit failed: offline', network: true } },
+		agents: [], selection: {}, running: false,
+	});
+	assert.equal(context.commitFix.hidden, true);
 });
 
 test('a message written by hand needs no agent, only text, and the footer switches between the two', () => {

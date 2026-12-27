@@ -119,6 +119,22 @@ if (!windows) {
     t.session.dispose();
   });
 
+  await check("a command has the terminal while it runs, and the shell has it back after", async () => {
+    const t = open({ shell: { file: "/bin/zsh", args: ["-f"] } });
+    await sleep(500);
+    assert.equal(await t.session.foregroundBusy(), false, "at the prompt");
+    t.session.write("sleep 1; echo DO''NE\r");
+    await sleep(400);
+    assert.equal(await t.session.foregroundBusy(), true, "while it runs");
+    await waitFor("DONE", () => t.text.includes("DONE"));
+    await sleep(200);
+    assert.equal(await t.session.foregroundBusy(), false, "after it");
+    t.session.write("sleep 2 &\r");
+    await sleep(300);
+    assert.equal(await t.session.foregroundBusy(), false, "a background job");
+    t.session.dispose();
+  });
+
   await check("resize reaches the shell, clamped", async () => {
     const t = open({ cols: 80, rows: 24 });
     t.session.write("stty size\n");

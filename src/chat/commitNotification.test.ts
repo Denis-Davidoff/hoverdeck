@@ -31,7 +31,7 @@ for (const failed of [false, true]) {
 			_featureSelection: () => ({ agent: 'claude', model: { id: 'selected' }, effort: 'low' }), _untrusted: () => false, _post() {}, async _refreshWorkdirGit() {},
 		};
 		const commit = runInNewContext(code, {
-			overlaps: realOverlaps,
+			overlaps: realOverlaps, offlineCommitText: 'offline',
 			AbortController, generateUuid: () => 'job', gitBinary: async () => '/git',
 			async commitChanges(_run: unknown, generate: (context: string) => Promise<string>) {
 				assert.equal(await generate('changes'), 'Update footer');

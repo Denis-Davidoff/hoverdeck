@@ -184,6 +184,11 @@ const api: HoverDeckApi = {
 		setEnabled: (enabled: boolean) => ipcRenderer.invoke(Channel.AdblockEnable, enabled),
 		setSiteAllowed: (tabId: TabId, allowed: boolean) => ipcRenderer.invoke(Channel.AdblockSite, tabId, allowed),
 		updateLists: () => ipcRenderer.invoke(Channel.AdblockUpdate),
+		pick: (tabId: TabId, mode) => ipcRenderer.invoke(Channel.AdblockPick, tabId, mode),
+		filters: () => ipcRenderer.invoke(Channel.AdblockFilters),
+		saveFilter: (id, draft) => ipcRenderer.invoke(Channel.AdblockFilterSave, id ?? null, draft),
+		removeFilters: (ids) => ipcRenderer.invoke(Channel.AdblockFilterRemove, [...ids]),
+		replaceFilters: (text: string, known) => ipcRenderer.invoke(Channel.AdblockFiltersText, text, [...known]),
 		onChanged: (listener) => listen<TabId | null>(Channel.AdblockChanged, (tabId) => listener(tabId ?? undefined)),
 	},
 };

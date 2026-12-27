@@ -21,6 +21,8 @@ const { OpenRouterBackend } = require('../out/chat/openrouterAgent.js');
 let script = []; // queue of responders for /chat/completions
 const modelRequests = [];
 const mcpLog = [];
+/** The fake server lists broker_list to a chat's caller only while this is set (the broker test). */
+let brokerListed = false;
 const sse = (res, chunks) => { res.writeHead(200, { 'content-type': 'text/event-stream' }); for (const c of chunks) res.write(c === '[DONE]' ? 'data: [DONE]\n\n' : typeof c === 'string' && c.startsWith(':') ? c + '\n\n' : `data: ${JSON.stringify(c)}\n\n`); res.end(); };
 const delta = (d, finish = null, extra = {}) => ({ id: 'g', choices: [{ index: 0, delta: d, finish_reason: finish }], ...extra });
 
@@ -34,7 +36,9 @@ const server = http.createServer((req, res) => {
 			if (m.method === 'notifications/initialized') { res.writeHead(202).end(); return; }
 			const send = result => { res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' }); res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result })); };
 			if (m.method === 'initialize') return send({ protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'ai-browser' } });
-			if (m.method === 'tools/list') return send({ tools: [{ name: 'browser_state', description: 'state', inputSchema: { type: 'object', properties: {} } }, { name: 'terminal_send', description: 'type', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] });
+			if (m.method === 'tools/list') return send({ tools: [{ name: 'browser_state', description: 'state', inputSchema: { type: 'object', properties: {} } }, { name: 'terminal_send', description: 'type', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+				...(brokerListed && req.headers['x-ai-browser-chat'] ? [{ name: 'broker_list', description: 'List connections', inputSchema: { type: 'object', properties: {} } }] : [])] });
+			if (m.method === 'tools/call' && m.params?.name === 'broker_list') return send({ content: [{ type: 'text', text: 'broker result' }] });
 			if (m.method === 'tools/call') return send({ content: [{ type: 'text', text: 'PAGE ' + 'x'.repeat(30000) }] });
 			return send({});
 		}
@@ -250,20 +254,11 @@ let n = 0; const ok = name => console.log(`ok ${++n} ${name}`);
 	noKey(ev); s.dispose(); be.dispose(); ok('local model: own server, no key, bad global endpoint ignored');
 }
 
-// Broker calls use the host dispatcher and its session chat ID.
+// Broker tools come from the window's MCP server, like every other tool, and carry the chat's capability.
 {
 	mcpLog.length = 0;
-	const calls = [];
-	const be = new OpenRouterBackend(config(), () => ({
-		...bs(),
-		dispatchBroker: async (chatId, method, params) => {
-			calls.push({ chatId, method, params });
-			const result = method === 'tools/list'
-				? { tools: [{ name: 'broker_list', description: 'List connections', inputSchema: { type: 'object', properties: {} } }] }
-				: { content: [{ type: 'text', text: 'broker result' }] };
-			return { jsonrpc: '2.0', id: 1, result };
-		},
-	}));
+	brokerListed = true;
+	const be = new OpenRouterBackend(config(), bs);
 	const session = be.openSession('/', undefined, undefined, '/', [], true, 'broker-chat');
 	const ev = collect(session);
 	session.onEvent(e => { if (e.type === 'approval') { setTimeout(() => session.answer(e.request.id, true), 5); } });
@@ -271,13 +266,12 @@ let n = 0; const ok = name => console.log(`ok ${++n} ${name}`);
 	script.push(res => sse(res, [delta({ content: 'Done' }, 'stop'), '[DONE]']));
 	await session.send(input('List my broker connections'), 'fake/model', undefined);
 	await until(() => ended(ev));
-	assert.deepEqual(calls, [
-		{ chatId: 'broker-chat', method: 'tools/list', params: {} },
-		{ chatId: 'broker-chat', method: 'tools/call', params: { name: 'broker_list', arguments: {} } },
-	]);
-	assert.ok(!mcpLog.some(entry => entry.method === 'tools/call'));
+	const call = mcpLog.find(entry => entry.method === 'tools/call');
+	assert.equal(call?.params?.name, 'broker_list', 'the broker call goes to the MCP server');
+	assert.ok(call.chat, 'the broker call carries the chat capability');
 	assert.ok(modelRequests.at(-1).body.messages.some(message => message.role === 'tool' && message.content.includes('broker result')));
-	session.dispose(); be.dispose(); ok('broker discovery and execution stay in the host');
+	brokerListed = false;
+	session.dispose(); be.dispose(); ok('broker tools go through the MCP server with the chat capability');
 }
 
 server.close(); server.closeAllConnections?.();

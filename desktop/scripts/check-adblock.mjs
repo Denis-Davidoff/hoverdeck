@@ -86,6 +86,8 @@ async function run(phase) {
 		}
 		check(phase === 'first' ? 'the engine is built from the list' : 'after a restart the engine is back from disk', state?.ready === true, JSON.stringify(state));
 		if (phase === 'second') check('without waiting for the network', Date.now() - started < 3000, `${Date.now() - started} ms`);
+		// Back from disk the engine is ready before the window listens to commands.
+		await sleep(1000);
 		const open = async () => {
 			await app.mainEval(`process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].webContents.send('app:command', 'newBrowserTab')`);
 			await sleep(400);

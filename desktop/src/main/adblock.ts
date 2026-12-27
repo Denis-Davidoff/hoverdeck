@@ -12,8 +12,10 @@
 // the engine is built from them in a utility process (adblockBuilder.ts) and kept serialized in
 // `userData/adblock/engine.dat`, which loads in a few milliseconds at the next start.
 //
-// The user can switch it off, or off for one site (`settings.json` beside the lists).
-import { app, ipcMain, net, utilityProcess, type IpcMainEvent, type IpcMainInvokeEvent, type OnBeforeRequestListenerDetails, type Session, type WebContents, type WebFrameMain } from 'electron';
+// The user can switch it off, or off for one site (`settings.json` beside the lists), and has
+// filters of their own (ownFilters.ts, "My Filters"), made by pointing at an element in the page.
+// Those need no engine: they go to the page as they are, and change there without a reload.
+import { app, ipcMain, net, utilityProcess, webContents, type IpcMainEvent, type IpcMainInvokeEvent, type OnBeforeRequestListenerDetails, type Session, type WebContents, type WebFrameMain } from 'electron';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -27,6 +29,8 @@ import { fetchResources } from './adblockResources';
 import { resourceTypeOf } from './dnr';
 import { lowerPriority } from './lowPriority';
 import { netHooks } from './netHooks';
+import { OwnFilterStore } from './ownFilters';
+import { normalizeDraft, whereMatches, type FilterDraft } from '../shared/pageFilters';
 
 const updateEveryMs = 24 * 60 * 60 * 1000;
 const maxListBytes = 30 * 1024 * 1024;
@@ -75,14 +79,27 @@ export class AdBlocker {
 	private updating: Promise<void> | undefined;
 	private error: string | undefined;
 	private timer: NodeJS.Timeout | undefined;
+	/** The user's own filters. */
+	readonly own: OwnFilterStore;
+	/** Tabs whose page has the picker open, and what it added there, for its Undo. A page may add nothing otherwise. */
+	private readonly picks = new Map<number, { serial: number; added: { id: string; was: 'absent' | 'off' }[] }>();
+	private pickSerial = 0;
 
-	constructor(private readonly session: () => Session) {}
+	constructor(private readonly session: () => Session) {
+		this.own = new OwnFilterStore(join(this.root, 'my-filters.json'), () => {
+			this.sendOwn();
+			this.stateChanged();
+		});
+	}
 
 	private get root(): string {
 		return join(app.getPath('userData'), 'adblock');
 	}
 
 	start(): void {
+		// Before anything can return: My Filters is there without the blocker too, and a list that
+		// was never read would be written over by the first filter added.
+		this.own.load();
 		this.native = adblockNative();
 		if (!this.native) return;
 		try {
@@ -105,7 +122,7 @@ export class AdBlocker {
 		serveDataRedirects(ses);
 		ses.registerPreloadScript({ id: 'hoverdeck-adblock', type: 'frame', filePath: join(__dirname, '../preload/adblock.cjs'), matches: ['http://*/*', 'https://*/*'] });
 		ipcMain.on('hoverdeck-adblock:cosmetic', (event, url: unknown) => {
-			event.returnValue = this.cosmetic(event, url);
+			event.returnValue = typeof url === 'string' && this.fromTab(event) ? { rules: this.cosmetic(event, url), own: this.onFor(event.sender) ? this.own.forHost(hostOf(url)) : [] } : null;
 		});
 		ipcMain.on('hoverdeck-adblock:hidden', (event, count: unknown) => {
 			if (!this.fromTab(event) || typeof count !== 'number' || !Number.isInteger(count) || count < 0) return;
@@ -121,6 +138,26 @@ export class AdBlocker {
 			this.notify(id);
 		});
 		ipcMain.handle('hoverdeck-adblock:generic', (event, classes: unknown, ids: unknown, exceptions: unknown) => this.generic(event, classes, ids, exceptions));
+		ipcMain.on('hoverdeck-adblock:own-used', (event, ids: unknown) => {
+			if (this.fromTab(event) && Array.isArray(ids)) this.own.used(ids.filter((id): id is string => typeof id === 'string').slice(0, 500));
+		});
+		ipcMain.handle('hoverdeck-adblock:own-add', (event, drafts: unknown) => this.addPicked(event, drafts));
+		// What the last Hide made (`ids`), of what this picker made: "Hide another" keeps the ones before.
+		ipcMain.handle('hoverdeck-adblock:own-undo', (event, ids: unknown) => {
+			const pick = this.pickOf(event);
+			if (!pick || !Array.isArray(ids)) return;
+			const undone = pick.added.filter((a) => ids.includes(a.id));
+			pick.added = pick.added.filter((a) => !undone.includes(a));
+			for (const { id, was } of undone) {
+				const filter = this.own.all().find((f) => f.id === id);
+				if (was === 'absent') this.own.remove([id]);
+				else if (filter) this.own.save(id, { ...filter, enabled: false });
+			}
+		});
+		// By its number: a picker opened over another ends that one, whose end arrives after the new one began.
+		ipcMain.on('hoverdeck-adblock:pick-end', (event, serial: unknown) => {
+			if (this.pickOf(event)?.serial === serial) this.picks.delete(event.sender.id);
+		});
 		this.hook();
 		// The shield names the page's site: told when a tab arrives at another page.
 		app.on('web-contents-created', (_event, contents) => {
@@ -129,10 +166,13 @@ export class AdBlocker {
 			contents.on('did-navigate', (_e, url) => {
 				if (this.tops.size > 2000) this.tops.clear();
 				this.tops.set(id, hostOf(url));
+				// The picker went with its page.
+				this.picks.delete(id);
 				this.notify(id);
 			});
 			contents.once('destroyed', () => {
 				this.tops.delete(id);
+				this.picks.delete(id);
 				this.blocked.delete(id);
 				this.hidden.delete(id);
 			});
@@ -155,8 +195,10 @@ export class AdBlocker {
 	/** The state for a tab's page (`contents`), or the blocker's own without one. */
 	state(contents?: WebContents): AdblockState {
 		let host = '';
+		let url = '';
 		try {
-			host = contents && !contents.isDestroyed() ? hostOf(contents.getURL()) : '';
+			url = contents && !contents.isDestroyed() ? contents.getURL() : '';
+			host = hostOf(url);
 		} catch {
 			// gone
 		}
@@ -172,6 +214,9 @@ export class AdBlocker {
 			updatedAt: this.meta.updatedAt,
 			updating: !!this.updating,
 			error: this.error,
+			canPick: !!contents && this.canPick(contents),
+			ownHere: host ? this.own.countFor(url) : 0,
+			ownTotal: this.own.all().length,
 		};
 	}
 
@@ -220,6 +265,7 @@ export class AdBlocker {
 	async setEnabled(enabled: boolean): Promise<void> {
 		this.settings = { ...this.settings, enabled };
 		this.hook();
+		this.sendOwn();
 		this.stateChanged();
 		await this.saveSettings();
 	}
@@ -232,8 +278,60 @@ export class AdBlocker {
 		if (allowed) allow.push(h);
 		this.settings = { ...this.settings, allow };
 		this.allowSet = new Set(allow);
+		this.sendOwn();
 		this.stateChanged();
 		await this.saveSettings();
+	}
+
+	// ---- the user's own filters ---------------------------------------------------------------
+
+	/** Whether the picker can be drawn in a tab: a web page, with the blocker on there (a filter would do nothing otherwise). */
+	canPick(contents: WebContents): boolean {
+		return !!this.native && !contents.isDestroyed() && contents.session === this.session() && /^https?:/.test(contents.getURL()) && this.onFor(contents);
+	}
+
+	/** Opens the picker in a tab's page: at a point (a right click there), to be pointed, or on what looks like advertising. */
+	pick(contents: WebContents, mode: 'element' | 'scan', point?: { x: number; y: number }): boolean {
+		if (!this.canPick(contents)) return false;
+		const serial = ++this.pickSerial;
+		this.picks.set(contents.id, { serial, added: [] });
+		// The page takes the keyboard: the picker's keys are pressed there.
+		contents.focus();
+		contents.mainFrame.send('hoverdeck-adblock:pick', { serial, mode, ...(point ? { x: point.x, y: point.y } : {}) });
+		return true;
+	}
+
+	private pickOf(event: IpcMainEvent | IpcMainInvokeEvent): { serial: number; added: { id: string; was: 'absent' | 'off' }[] } | undefined {
+		return this.fromTab(event) && event.senderFrame && event.senderFrame === event.sender.mainFrame ? this.picks.get(event.sender.id) : undefined;
+	}
+
+	/** What the picker made. Only while main itself has it open there, and only for places that cover that page. */
+	private addPicked(event: IpcMainInvokeEvent, drafts: unknown): string[] {
+		const added = this.pickOf(event)?.added;
+		const url = event.senderFrame?.url ?? '';
+		if (!added || !Array.isArray(drafts) || !drafts.length || drafts.length > 60) throw new Error('No element is being picked here.');
+		const good = drafts.map((d: Partial<Record<keyof FilterDraft, unknown>> | null) => (d && typeof d.where === 'string' && typeof d.body === 'string' ? normalizeDraft({ where: d.where, body: d.body, ...(typeof d.note === 'string' ? { note: d.note } : {}) }) : undefined));
+		if (good.some((d) => !d || !whereMatches(d.where, url))) throw new Error('Not a filter for this page.');
+		const now = this.own.add(good as FilterDraft[]);
+		added.push(...now);
+		return now.map((a) => a.id);
+	}
+
+	/** Every open page's own filters again, in each of its frames. */
+	private sendOwn(): void {
+		if (!this.native) return;
+		const ses = this.session();
+		for (const contents of webContents.getAllWebContents()) {
+			try {
+				if (contents.isDestroyed() || contents.session !== ses) continue;
+				const on = this.onFor(contents);
+				for (const frame of contents.mainFrame.framesInSubtree) {
+					if (/^https?:/.test(frame.url)) frame.send('hoverdeck-adblock:own', on ? this.own.forHost(hostOf(frame.url)) : []);
+				}
+			} catch {
+				// a frame that went meanwhile
+			}
+		}
 	}
 
 	private async saveSettings(): Promise<void> {
@@ -426,7 +524,7 @@ export class AdBlocker {
 	private beforeRequest(details: OnBeforeRequestListenerDetails): { cancel: true } | { redirectURL: string } | undefined {
 		const native = this.native;
 		const engine = this.engine;
-		if (!native || !engine || !this.settings.enabled) return undefined;
+		if (!native || !this.settings.enabled) return undefined;
 		const type = resourceTypeOf(details.resourceType);
 		const contentsId = details.webContentsId;
 		if (type === 'main_frame') {
@@ -458,6 +556,11 @@ export class AdBlocker {
 				// not an address
 			}
 		}
+		if (this.own.blocksRequest(details.url, topHost || hostOf(initiator ?? ''))) {
+			this.countBlocked(contentsId);
+			return { cancel: true };
+		}
+		if (!engine) return undefined;
 		const source = sourceOf(details, type) || (topHost ? `https://${topHost}/` : details.url);
 		const method = details.method.toUpperCase();
 		let result;
@@ -474,16 +577,19 @@ export class AdBlocker {
 			return { redirectURL: result.rewritten_url };
 		}
 		if (!result.should_block) return undefined;
-		if (contentsId !== undefined) {
-			const count = (this.blocked.get(contentsId) ?? 0) + 1;
-			if (this.blocked.size > 2000) this.blocked.clear();
-			this.blocked.set(contentsId, count);
-			this.notify(contentsId);
-		}
+		this.countBlocked(contentsId);
 		if (result.redirect) {
 			return { redirectURL: result.redirect.startsWith('data:') ? dataRedirect(this.session(), result.redirect) : result.redirect };
 		}
 		return { cancel: true };
+	}
+
+	private countBlocked(contentsId: number | undefined): void {
+		if (contentsId === undefined) return;
+		const count = (this.blocked.get(contentsId) ?? 0) + 1;
+		if (this.blocked.size > 2000) this.blocked.clear();
+		this.blocked.set(contentsId, count);
+		this.notify(contentsId);
 	}
 
 	private notify(contentsId: number): void {
@@ -501,19 +607,22 @@ export class AdBlocker {
 	}
 
 	private activeFor(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
-		if (!this.engine || !this.settings.enabled || !this.fromTab(event)) return false;
-		let top = '';
+		return !!this.engine && this.fromTab(event) && this.onFor(event.sender);
+	}
+
+	/** Whether the blocker is on for a tab's page, with or without an engine. */
+	private onFor(contents: WebContents): boolean {
+		if (!this.settings.enabled) return false;
 		try {
-			top = event.sender.getURL();
+			const host = hostOf(contents.getURL());
+			return !host || !this.isAllowed(host);
 		} catch {
 			return false;
 		}
-		const host = hostOf(top);
-		return !host || !this.isAllowed(host);
 	}
 
-	private cosmetic(event: IpcMainEvent, url: unknown): CosmeticAnswer | null {
-		if (typeof url !== 'string' || !/^https?:/.test(url) || url.length > 8192 || !this.activeFor(event)) return null;
+	private cosmetic(event: IpcMainEvent, url: string): CosmeticAnswer | null {
+		if (!/^https?:/.test(url) || url.length > 8192 || !this.activeFor(event)) return null;
 		const host = hostOf(url);
 		const cached = this.cosmeticCache.get(host);
 		if (cached) {

@@ -26,7 +26,7 @@ interface Destination {
 }
 
 export type BrokerConnection =
-	| (BrokerSummary & Destination & { kind: 'postgres'; database: string; password: string; ca?: string })
+	| (BrokerSummary & Destination & { kind: 'postgres'; database: string; password: string; ca?: string; noTls?: boolean })
 	| (BrokerSummary & Destination & { kind: 'ssh'; privateKey: string; passphrase?: string; fingerprint: string; command: string; action: string });
 
 const maxOutput = 64 * 1024;
@@ -43,7 +43,8 @@ export async function brokerPostgres(
 	signal.throwIfAborted();
 	const client = new Postgres({
 		host: connection.host, port: connection.port, user: connection.username, database: connection.database,
-		password: connection.password, ssl: { rejectUnauthorized: true, ca: connection.ca },
+		// TLS with the server's certificate checked, unless the user saved the connection "without SSL/TLS".
+		password: connection.password, ssl: connection.noTls ? false : { rejectUnauthorized: true, ca: connection.ca },
 		connectionTimeoutMillis: timeoutMs, statement_timeout: timeoutMs - 1000, application_name: 'hoverdeck-broker',
 	});
 	let fail!: (error: Error) => void;

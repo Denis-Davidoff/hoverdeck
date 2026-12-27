@@ -36,6 +36,8 @@ export interface TerminalSessionLike {
 	readonly exited: boolean;
 	readonly exitCode: number | undefined;
 	dispose(): void;
+	/** Whether a command of the shell has the terminal, as against the shell at its prompt; `undefined` where that cannot be told. */
+	foregroundBusy?(): Promise<boolean | undefined>;
 	/**
 	 * What an agent reads: the host-side screen model (`TerminalSession.readScreen` / `waitFor`,
 	 * `src/terminal`). Optional so a session without a model — a test's fake — still serves the view.
@@ -78,11 +80,23 @@ export interface TerminalFinish {
 	stop(): void;
 }
 
+/** The slice of `ActivityTracker` (`terminalControl.ts`) a tab uses: whether something is running in it right now. */
+export interface TerminalActivity {
+	readonly active: boolean;
+	onChange(listener: (() => void) | undefined): void;
+	started(probe?: () => Promise<boolean | undefined>): void;
+	input(data: string): void;
+	output(): void;
+	stop(): void;
+}
+
 export interface TerminalControls {
 	readonly gate: TerminalGate;
 	readonly unread: TerminalUnread;
 	/** Absent (tests, `closedControls`): no finish is ever reported. */
 	readonly finish?: TerminalFinish;
+	/** Absent (tests, `closedControls`): the tab never says something is running in it. */
+	readonly activity?: TerminalActivity;
 }
 
 /**
@@ -194,6 +208,7 @@ export class TerminalTab {
 	private readonly _gate: TerminalGate;
 	private readonly _unread: TerminalUnread;
 	private readonly _finish: TerminalFinish | undefined;
+	private readonly _activity: TerminalActivity | undefined;
 	private _isFront: () => boolean;
 	private readonly _now: () => number;
 	private _activeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -205,6 +220,8 @@ export class TerminalTab {
 		this._gate = controls.gate;
 		this._unread = controls.unread;
 		this._finish = controls.finish;
+		this._activity = controls.activity;
+		this._activity?.onChange(() => { if (!this._disposed) { this._changed(); } });
 		// The finish sound: the view decides whether it plays (tab out of sight, setting on).
 		this._finish?.onFinish(() => { if (!this._disposed) { this._post({ type: 'terminalFinished', id: this.id }); } });
 		this._isFront = options.isFront ?? (() => false);
@@ -233,6 +250,7 @@ export class TerminalTab {
 			id: this.id, name: this._name, cwd: this.cwd, status: this._status,
 			...(this._exitCode !== undefined ? { exitCode: this._exitCode } : {}),
 			...(this.agent ? { agent: this.agent } : {}),
+			...(this._activity?.active ? { working: true as const } : {}),
 			...(this._unread.unread ? { unread: true as const } : {}),
 			...(this._gate.allowed ? {} : { agentControl: 'paused' as const }),
 			...(this._gate.agentActive() ? { agentActive: true as const } : {}),
@@ -268,6 +286,7 @@ export class TerminalTab {
 		this._status = 'running';
 		this._exitCode = undefined;
 		this._finish?.started();
+		this._activity?.stop();
 		this._inflight = 0;
 		this._owed = 0;
 		for (const consumer of this._consumers.values()) { consumer.outstanding = 0; }
@@ -294,6 +313,9 @@ export class TerminalTab {
 		if (this._size.cols !== requested.cols || this._size.rows !== requested.rows) {
 			started.session.resize(this._size.cols, this._size.rows);
 		}
+		// An agent's CLI has the terminal for as long as it lives, so asking who has it says nothing: its output does.
+		const session = started.session;
+		this._activity?.started(this.agent || !session.foregroundBusy ? undefined : () => session.foregroundBusy!());
 		// A process that ended before it was handed over.
 		if (started.session.exited) { this._exited(started.session.exitCode); }
 	}
@@ -348,6 +370,7 @@ export class TerminalTab {
 		if (!data || data.length > terminalInputLimit || !this.running) { return; }
 		this._gate.userInput();
 		this._finish?.input(data);
+		this._activity?.input(data);
 		this._session?.write(data);
 	}
 
@@ -429,6 +452,7 @@ export class TerminalTab {
 		if (typeof data !== 'string' || !data || data.length > terminalInputLimit || !this.running) { return; }
 		this._gate.userInput();
 		this._finish?.input(data);
+		this._activity?.input(data);
 		this._session?.write(data);
 		for (const listener of [...this._editorInput]) { listener(data); }
 	}
@@ -449,6 +473,7 @@ export class TerminalTab {
 			return { ok: false, reason: 'paused', message: 'There is nothing to type, or it is too long.' };
 		}
 		this._finish?.input(data);
+		this._activity?.input(data);
 		this._session?.write(data);
 		this._agentWrites++;
 		this._gate.agentTyped();
@@ -508,6 +533,8 @@ export class TerminalTab {
 		this._editorInput.clear();
 		this._finish?.stop();
 		this._finish?.onFinish(undefined);
+		this._activity?.stop();
+		this._activity?.onChange(undefined);
 		this._stop();
 	}
 
@@ -515,6 +542,7 @@ export class TerminalTab {
 		// Output a quiet terminal gives while another tab is in front: the strip marks it.
 		if (this._unread.output(this._isFront())) { this._changed(); }
 		this._finish?.output();
+		this._activity?.output();
 		this._owed += chunk.length;
 		if (this._attached) {
 			this._inflight += chunk.length;
@@ -544,6 +572,7 @@ export class TerminalTab {
 		this._status = 'exited';
 		this._exitCode = code;
 		this._finish?.stop();
+		this._activity?.stop();
 		this._release();
 		this._runCleanup();
 		if (this._attached) {

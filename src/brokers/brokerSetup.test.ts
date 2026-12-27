@@ -39,3 +39,40 @@ test('changes are allowed only when the box was ticked', () => {
 	assert.ok(typeof on !== 'string' && on.kind === 'postgres' && on.writes === true);
 	assert.ok(typeof odd !== 'string' && odd.kind === 'postgres' && odd.writes === undefined);
 });
+
+test('an edit keeps the id and the secrets left empty', () => {
+	const saved = setupBroker({ kind: 'postgres', name: 'Db', host: 'db.test', port: '5432', username: 'app', database: 'app', password: 'secret', ca: 'CA' });
+	assert.ok(typeof saved !== 'string');
+	const edited = setupBroker({ kind: 'postgres', name: 'Db 2', host: 'db2.test', port: '6432', username: 'app', database: 'other', password: '', writes: true }, saved);
+	assert.ok(typeof edited !== 'string' && edited.kind === 'postgres');
+	assert.strictEqual(edited.id, saved.id);
+	assert.strictEqual(edited.password, 'secret');
+	assert.strictEqual(edited.ca, 'CA');
+	assert.strictEqual(edited.host, 'db2.test');
+	assert.strictEqual(edited.writes, true);
+	const replaced = setupBroker({ kind: 'postgres', name: 'Db', host: 'db.test', port: '5432', username: 'app', database: 'app', password: 'new', removeCa: true }, saved);
+	assert.ok(typeof replaced !== 'string' && replaced.kind === 'postgres' && replaced.password === 'new' && replaced.ca === undefined);
+});
+
+test('an SSH edit keeps the key and its passphrase unless a new key comes', () => {
+	const saved = setupBroker({ ...ssh, passphrase: 'pp' });
+	assert.ok(typeof saved !== 'string');
+	const kept = setupBroker({ ...ssh, privateKey: '', passphrase: '', command: 'df -h' }, saved);
+	assert.ok(typeof kept !== 'string' && kept.kind === 'ssh' && kept.privateKey === 'KEY' && kept.passphrase === 'pp' && kept.command === 'df -h');
+	const newKey = setupBroker({ ...ssh, privateKey: 'KEY2', passphrase: '' }, saved);
+	assert.ok(typeof newKey !== 'string' && newKey.kind === 'ssh' && newKey.privateKey === 'KEY2' && newKey.passphrase === undefined);
+	assert.match(String(setupBroker({ kind: 'postgres', name: 'Db', host: 'db.test', port: '5432', username: 'a', database: 'a', password: 'x' }, saved)), /type/);
+	assert.match(String(setupBroker({ ...ssh, privateKey: '' })), /private key/);
+});
+
+test('SSL/TLS stays on unless the box was cleared, and a saved certificate outlives turning it off', () => {
+	const base = { kind: 'postgres' as const, name: 'Db', host: 'db.test', port: '5432', username: 'app', database: 'app', password: 'x', ca: 'CA' };
+	const on = setupBroker(base);
+	const off = setupBroker({ ...base, noTls: true });
+	const odd = setupBroker({ ...base, noTls: 'yes' as unknown as boolean });
+	assert.ok(typeof on !== 'string' && on.kind === 'postgres' && on.noTls === undefined);
+	assert.ok(typeof odd !== 'string' && odd.kind === 'postgres' && odd.noTls === undefined);
+	assert.ok(typeof off !== 'string' && off.kind === 'postgres' && off.noTls === true);
+	const back = setupBroker({ ...base, ca: undefined, password: '' }, off as Exclude<typeof off, string>);
+	assert.ok(typeof back !== 'string' && back.kind === 'postgres' && back.noTls === undefined && back.ca === 'CA');
+});

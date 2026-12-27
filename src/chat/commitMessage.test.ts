@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { cleanCommitMessage, commitContextLimit, requestCommitMessage } from './commitMessage.ts';
+import { cleanCommitMessage, commitContextLimit, commitFailureText, offlineCommitText, requestCommitMessage } from './commitMessage.ts';
 
 test('commit messages accept a subject and body but reject empty, control and oversized output', () => {
 	assert.equal(cleanCommitMessage(' fix: update footer\n\nExplain the change.\n'), 'fix: update footer\n\nExplain the change.');
@@ -48,4 +48,26 @@ test('generation errors and cancellation are reported instead of substituting a 
 	const controller = new AbortController(); controller.abort();
 	await assert.rejects(requestCommitMessage('/missing', 'codex', 'selected', 'high', 'diff', controller.signal));
 	await assert.rejects(requestCommitMessage('/missing', 'claude', 'selected', undefined, 'diff', new AbortController().signal), /ENOENT/);
+});
+
+test('a failed request reads as its reason, never as the command line', () => {
+	const exited = { code: 1 };
+	// Offline: Claude Code prints its JSON result with the API error and exits 1, stderr empty.
+	assert.equal(commitFailureText('claude', exited, JSON.stringify({ type: 'result', is_error: true, result: 'API Error: Connection error.' }), ''), offlineCommitText);
+	assert.equal(commitFailureText('codex', exited, '{"type":"turn.failed","error":{"message":"stream disconnected before completion: error sending request"}}\n', ''), offlineCommitText);
+	assert.equal(commitFailureText('claude', exited, '', 'getaddrinfo ENOTFOUND api.anthropic.com'), offlineCommitText);
+	assert.equal(commitFailureText('claude', exited, JSON.stringify({ is_error: true, result: 'Invalid model: opus-9' }), ''), 'Invalid model: opus-9');
+	assert.equal(commitFailureText('codex', exited, '', 'a\nb\nc\nlast three lines\n'), 'b\nc\nlast three lines');
+	assert.equal(commitFailureText('claude', exited, '', ''), 'Claude Code exited with code 1 without saying why.');
+	assert.equal(commitFailureText('claude', { killed: true, signal: 'SIGTERM' }, '', ''), 'Claude Code did not answer within 2 minutes. Check your internet connection and try again.');
+	// Codex puts the same words before a provider's own error and a content filter: those are not the network.
+	for (const reason of ['Incomplete response returned, reason: content_filter', 'The server had an error']) {
+		const message = `stream disconnected before completion: ${reason}`;
+		assert.equal(commitFailureText('codex', exited, JSON.stringify({ type: 'turn.failed', error: { message } }), ''), message);
+	}
+	// Killed at the timeout: what Codex always prints to stderr is not why.
+	assert.equal(commitFailureText('codex', { killed: true, signal: 'SIGTERM' }, '', 'To disable approval prompts, pass X'), 'Codex did not answer within 2 minutes. Check your internet connection and try again.');
+	for (const text of [commitFailureText('claude', exited, 'not json', ''), commitFailureText('claude', { code: 'ENOENT' }, '', '')]) {
+		assert.doesNotMatch(text, /Command failed|--system-prompt/);
+	}
 });

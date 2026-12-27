@@ -5,6 +5,7 @@
  * Keep it narrow. Everything here is reachable from the renderer, so every member is a
  * deliberate capability, checked again in the main process.
  */
+import type { FilterDraft, PageFilter } from './pageFilters';
 
 /** A browser tab's id: minted by the renderer, or by main for a tab a page opened. */
 export type TabId = string;
@@ -34,6 +35,8 @@ export interface BrowserTabState {
 	readonly unresponsive: boolean;
 	/** DevTools for this page, shown in the tab's own panel beside the page. */
 	readonly devtools: boolean;
+	/** An empty tab: the workbench draws its address field in place of the blank page. */
+	readonly empty: boolean;
 }
 
 /** A question a tab asks the user, drawn as a bar between its address bar and its page. */
@@ -107,7 +110,10 @@ export type AppCommand =
 	| 'revert'
 	| 'compareWithSaved'
 	| 'openPreview'
-	| 'processExplorer';
+	| 'processExplorer'
+	| 'hideElement'
+	| 'findAds'
+	| 'filters';
 
 export interface BrowserApi {
 	/** Make the view for a new tab. `url` is what was typed; main decides what it opens. */
@@ -579,6 +585,11 @@ export interface AdblockState {
 	readonly updatedAt: number;
 	readonly updating: boolean;
 	readonly error?: string;
+	/** An element can be picked on the tab's page. */
+	readonly canPick: boolean;
+	/** The user's own filters: those at work on the tab's page, and all of them. */
+	readonly ownHere: number;
+	readonly ownTotal: number;
 }
 
 export interface AdblockApi {
@@ -587,6 +598,15 @@ export interface AdblockApi {
 	/** Leaves the tab's site alone (`allowed`) or blocks there again, then reloads the tab. */
 	setSiteAllowed(tabId: TabId, allowed: boolean): Promise<void>;
 	updateLists(): Promise<void>;
+	/** Opens the picker in the tab's page (preload/page/picker.ts); answers whether it could. */
+	pick(tabId: TabId, mode: 'element' | 'scan'): Promise<boolean>;
+	/** The user's own filters (shared/pageFilters.ts). */
+	filters(): Promise<PageFilter[]>;
+	/** Changes a filter, or adds one (no id); answers why not, or nothing. */
+	saveFilter(id: string | undefined, draft: FilterDraft): Promise<string | undefined>;
+	removeFilters(ids: readonly string[]): Promise<void>;
+	/** The whole list as text; `known` are the ids it was written from, and in the answer the ids it holds now. */
+	replaceFilters(text: string, known: readonly string[]): Promise<{ count: number; refused: { line: number; text: string }[]; known: string[] }>;
 	/** A count or the state changed: ask `state` again (`tabId` absent: for every tab). */
 	onChanged(listener: (tabId: TabId | undefined) => void): () => void;
 }
@@ -762,6 +782,11 @@ export const Channel = {
 	AdblockSite: 'adblock:site',
 	AdblockUpdate: 'adblock:update',
 	AdblockChanged: 'adblock:changed',
+	AdblockPick: 'adblock:pick',
+	AdblockFilters: 'adblock:filters',
+	AdblockFilterSave: 'adblock:filterSave',
+	AdblockFilterRemove: 'adblock:filterRemove',
+	AdblockFiltersText: 'adblock:filtersText',
 	OpenExternal: 'browser:openExternal',
 	State: 'browser:state',
 	Opened: 'browser:opened',

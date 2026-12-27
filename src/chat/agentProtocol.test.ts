@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { suite, test } from 'node:test';
 import {
-	LineSplitter, chatControlTools, terminalInputTools, terminalReadTools, chatTitle, claudeApproval, claudeApprovalAnswer, claudeContextWindow, claudeEvents, claudeModels, claudeRateLimit, claudeRateLimitWindows, claudeUsage,
+	LineSplitter, brokerActionTools, chatControlTools, terminalInputTools, terminalReadTools, chatTitle, claudeApproval, claudeApprovalAnswer, claudeContextWindow, claudeEvents, claudeModels, claudeRateLimit, claudeRateLimitWindows, claudeUsage,
 	claudeCommands, claudeTool, codexAgentThreadEvents, codexSkillItems, codexSkills, codexApproval, codexApprovalAnswer, codexEvents, codexPatchPaths, codexQuestions, outsideProject, questionSkipped, validAnswers, codexModels, codexUsage, compareCliVersions, geminiApproval, geminiApprovalAnswer, geminiCommands, geminiErrorText, geminiEvents, geminiExitText, geminiModels, geminiTurnEnd, ourToolClass, parseCliVersion, parseLine, toolDetail, unwrapShell, windowLabel,
 } from './agentProtocol.ts';
 
@@ -1374,9 +1374,16 @@ suite('Gemini CLI', () => {
 		assert.deepStrictEqual(list('terminalToolNames'), [...terminalInputTools, ...terminalReadTools].sort());
 	});
 
-	test('Claude is launched with ask rules for the tools that type, and not for the ones that look', () => {
+	test('the broker tools that act are Other tools, and the list names every one of them', () => {
+		const source = fs.readFileSync('src/mcp/brokerTools.ts', 'utf8');
+		const names = [...source.matchAll(/\bname: '(broker_[a-z_]+)'/g)].map(match => match[1]);
+		assert.deepStrictEqual(names.filter(name => name !== 'broker_list').sort(), [...brokerActionTools].sort());
+		for (const name of names) { assert.strictEqual(terminalClaude(name).what, 'other', name); }
+	});
+
+	test('Claude is launched with ask rules for the tools that type or act, and not for the ones that look', () => {
 		const source = fs.readFileSync('src/chat/claudeAgent.ts', 'utf8');
-		assert.ok(/\[\.\.\.chatControlTools, \.\.\.terminalInputTools\]\.map\(tool => `mcp__\$\{server\}__\$\{tool\}`\)/.test(source));
+		assert.ok(/\[\.\.\.chatControlTools, \.\.\.terminalInputTools, \.\.\.brokerActionTools\]\.map\(tool => `mcp__\$\{server\}__\$\{tool\}`\)/.test(source));
 		assert.ok(!/terminalReadTools/.test(source));
 	});
 

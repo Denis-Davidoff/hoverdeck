@@ -6,7 +6,7 @@
 import * as assert from 'node:assert';
 import { suite, test } from 'node:test';
 import {
-	TerminalHost, TerminalSession, plainText, resolveShell, safeTailStart, scrubEnv, terminalAvailability,
+	TerminalHost, TerminalSession, plainText, procStatForeground, resolveShell, safeTailStart, scrubEnv, terminalAvailability,
 } from './terminalHost.ts';
 import type { PtyProcess, PtySpawn } from './terminalHost.ts';
 import { createScreenModel } from './screenModel.ts';
@@ -744,5 +744,20 @@ suite('TerminalSession flow control with the screen', () => {
 		session.ack(2000);
 		assert.strictEqual(pty.resumed, 1);
 		session.dispose();
+	});
+});
+
+suite('who has the terminal', () => {
+	test('the foreground group is read past a name that holds spaces and parentheses', () => {
+		assert.strictEqual(procStatForeground('42 (a) b (c) S 1 42 42 34816 77 4194304 0'), 77);
+		assert.strictEqual(procStatForeground('42 (zsh) S 1 42 42 0 -1 4194304 0'), undefined);
+		assert.strictEqual(procStatForeground(''), undefined);
+	});
+
+	test('a session with no process id cannot be asked, and an ended one runs nothing', async () => {
+		const r = rig();
+		assert.strictEqual(await r.session.foregroundBusy(), undefined);
+		r.pty.exit(0);
+		assert.strictEqual(await r.session.foregroundBusy(), false);
 	});
 });

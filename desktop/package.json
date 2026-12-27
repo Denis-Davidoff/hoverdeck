@@ -21,7 +21,7 @@
 		"check:devtools": "node scripts/check-devtools.mjs",
 		"check:overlays": "node scripts/check-overlays.mjs",
 		"check:terminal": "node scripts/check-terminal.mjs",
-		"check": "npm run build && npm run check:browser -- /tmp && npm run check:extras && npm run check:devtools -- /tmp && npm run check:overlays -- /tmp && npm run check:terminal -- /tmp && npm run check:workspace -- /tmp && npm run check:editor -- /tmp && npm run check:viewers -- /tmp && npm run check:sidebar -- /tmp && npm run check:chat && npm run check:fullscreen && npm run check:metrics -- /tmp && npm run check:windows -- /tmp && npm run check:chattabs -- /tmp && npm run check:dnr && npm run check:adblock",
+		"check": "npm run typecheck && npm run build && npm run check:browser -- /tmp && npm run check:extras && npm run check:devtools -- /tmp && npm run check:overlays -- /tmp && npm run check:terminal -- /tmp && npm run check:workspace -- /tmp && npm run check:editor -- /tmp && npm run check:viewers -- /tmp && npm run check:sidebar -- /tmp && npm run check:chat && npm run check:fullscreen && npm run check:metrics -- /tmp && npm run check:windows -- /tmp && npm run check:chattabs -- /tmp && npm run check:dnr && npm run check:adblock && npm run check:filters && npm run check:translate",
 		"check:workspace": "node scripts/check-workspace.mjs",
 		"check:editor": "node scripts/check-editor.mjs",
 		"check:viewers": "node scripts/check-viewers.mjs",
@@ -33,6 +33,8 @@
 		"check:chattabs": "node scripts/check-chattabs.mjs",
 		"check:extensions": "node scripts/check-extensions.mjs",
 		"check:adblock": "node scripts/check-adblock.mjs",
+		"check:filters": "node scripts/check-filters.mjs",
+		"check:translate": "node scripts/check-translate.mjs",
 		"check:dnr": "node scripts/check-dnr.mjs",
 		"notices:adblock": "node scripts/adblock-notices.mjs",
 		"test": "node --test \"src/**/*.test.ts\""

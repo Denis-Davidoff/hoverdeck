@@ -12,7 +12,7 @@ import { promises as fs, writeFileSync } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { JsonLineProcess, withTimeout } from './agentProcess';
-import { chatControlTools, terminalInputTools, claudeApproval, claudeApprovalAnswer, claudeCommands, claudeEvents, claudeModels, claudeUsage, extraRoots, type AgentEvent } from './agentProtocol';
+import { brokerActionTools, chatControlTools, terminalInputTools, claudeApproval, claudeApprovalAnswer, claudeCommands, claudeEvents, claudeModels, claudeUsage, extraRoots, type AgentEvent } from './agentProtocol';
 import type { AgentBackend, AgentSession, BrowserServer, TurnInput } from './agents';
 import type { AgentUsage, ChatCommand, ChatModel, QuestionAnswers } from './chatProtocol';
 import { claudeMcpServers, type McpServerSummary } from './mcpServers';
@@ -52,11 +52,12 @@ import { generateUuid } from '../core/uuid';
 // `--allowedTools` and with `--setting-sources=user` alike. The two terminal
 // tools that type (`terminalInputTools`) are in the list for the same reason;
 // the three that only look are not, since the chat answers those without a card.
+// So are the two broker tools that act (`brokerActionTools`): committed SQL, a saved command.
 // A function, not a constant: the server's name depends on the build, which is
 // known only once `activate` has run, after every module has loaded. Both names
 // are listed, since a migrated chat or a project config may still say ai-browser.
 const args = (): string[] => ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--thinking-display', 'summarized', '--permission-mode', 'default', '--permission-prompt-tool', 'stdio',
-	'--settings', JSON.stringify({ permissions: { ask: [...new Set([mcpServerName(), 'ai-browser', 'hoverdeck'])].flatMap(server => [...chatControlTools, ...terminalInputTools].map(tool => `mcp__${server}__${tool}`)) } })];
+	'--settings', JSON.stringify({ permissions: { ask: [...new Set([mcpServerName(), 'ai-browser', 'hoverdeck'])].flatMap(server => [...chatControlTools, ...terminalInputTools, ...brokerActionTools].map(tool => `mcp__${server}__${tool}`)) } })];
 
 const controlTimeoutMs = 20_000;
 /** How long an acknowledged interrupt may take to end the turn before the process is ended. */

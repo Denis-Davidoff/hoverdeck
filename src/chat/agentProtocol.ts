@@ -1875,6 +1875,13 @@ export const terminalInputTools: ReadonlySet<string> = new Set(['terminal_send',
 export const terminalReadTools: ReadonlySet<string> = new Set(['terminal_list', 'terminal_read', 'terminal_wait']);
 
 /**
+ * Our `broker_*` tools that act: a statement on a shared database, a saved SSH command. Other
+ * tools for the approval menu; named here so Claude Code is started with `ask` rules for them,
+ * or a user's `allow` for the whole server would run them past that category.
+ */
+export const brokerActionTools: ReadonlySet<string> = new Set(['broker_postgres_query', 'broker_ssh_run_action']);
+
+/**
  * Every tool of our server that is not chat control or a terminal tool, each
  * named: the category AI Browser means a page, the code editor, or a read of
  * the chat. **Fail closed**: a name that is in none of the lists is `other`,

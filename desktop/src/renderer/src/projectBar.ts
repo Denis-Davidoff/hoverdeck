@@ -1,18 +1,23 @@
-// The open projects, at the left of the window's title bar: one chip per project folder, the one
-// in front lit. It is the window's choice of project — the Explorer, the editor layout and the
-// chat all follow it — so the chat draws no project bar of its own (`projectsInTitle`).
+// The open projects, in one dropdown at the left of the window's title bar, as wide as the left
+// panel under it. The button names the project in front — the window's choice, which the Explorer,
+// the editor layout and the chat all follow, so the chat draws no project bar of its own
+// (`projectsInTitle`) — and its list holds one row per project folder, then Open Folder….
 //
-// Each chip carries what the chat says of the project's conversations: how many are at work, how
-// many finished unseen, one waiting for an answer, one that failed. Its colour is the folder
-// colour the chat would have given it (`projectColors`, chosen in main and kept with the projects).
+// Each row carries what the chat says of the project's conversations: how many are at work, how
+// many finished unseen, one waiting for an answer, one that failed; the button carries the sum,
+// so a project behind that wants something is seen with the list closed. A row's colour is the
+// folder colour the chat would have given it (`projectColors`, chosen in main and kept with the
+// projects).
 //
-// A chip is dragged to change the order, out of the window to open the project in a window of
-// its own, or onto another window's title bar to move it there; its context menu does the same.
+// A row is dragged to change the order, out of the window to open the project in a window of its
+// own, or onto another window's title bar, whose list opens under it, to move it there; its
+// context menu does the same.
 //
-// Before the chips, the left panel's toggle (⌘B), pressed while the panel is shown.
+// Before the button, the left panel's toggle (⌘B), pressed while the panel is shown.
 import type { ChatProjectMarks, ProjectDrag, ProjectTarget, WorkspaceState } from '../../shared/api';
 import { codicon } from './iconTab';
 import { keys, openMenu, type MenuEntry } from './menu';
+import { trackOverlay } from './overlays';
 
 export interface ProjectBarHost {
 	/** Brings an open project to the front (unsaved editors settled first). */
@@ -53,6 +58,18 @@ export class ProjectBar {
 	readonly element = document.createElement('div');
 	private readonly list = document.createElement('div');
 	private readonly addButton = document.createElement('button');
+	/** The dropdown's button: the project in front. */
+	private readonly button = document.createElement('button');
+	private readonly buttonIcon = codicon('folder');
+	private readonly buttonName = document.createElement('span');
+	private readonly buttonMarks = document.createElement('span');
+	/** The dropdown's list. Kept in the document while closed; its rows are the open projects. */
+	private readonly popup = document.createElement('div');
+	private untrack: (() => void) | undefined;
+	/** Opened by a drag over the title bar: it goes with the drag. */
+	private sprung = false;
+	/** A press inside the list: its rows are not rebuilt under it, or the click would be lost. */
+	private pressed = false;
 	private readonly sidebarButton = document.createElement('button');
 	private state: WorkspaceState = { recent: [], projects: [] };
 	private marks = new Map<string, ChatProjectMarks>();
@@ -64,16 +81,48 @@ export class ProjectBar {
 	/** A chip being dragged in any window, as main tells every window (`dragProject`). */
 	private external: ProjectDrag | null = null;
 
-	constructor(private readonly host: ProjectBarHost) {
+	constructor(titlebar: HTMLElement, private readonly host: ProjectBarHost) {
 		this.element.className = 'project-tabs';
+		this.button.type = 'button';
+		this.button.className = 'project-current';
+		this.button.setAttribute('aria-haspopup', 'menu');
+		this.button.setAttribute('aria-expanded', 'false');
+		this.buttonIcon.classList.add('project-tab-icon');
+		this.buttonName.className = 'project-current-name';
+		this.buttonMarks.className = 'project-current-marks';
+		this.button.append(this.buttonIcon, this.buttonName, this.buttonMarks, codicon('chevron-down', 'project-current-chevron'));
+		this.button.addEventListener('click', (event) => {
+			if (!this.popup.hidden) {
+				this.close(true);
+			} else if (this.state.projects.length) {
+				this.open(event.detail === 0);
+			} else {
+				this.host.add();
+			}
+		});
+		this.button.addEventListener('keydown', (event) => {
+			if (event.key === 'ArrowDown' && this.state.projects.length) {
+				event.preventDefault();
+				this.open(true);
+			}
+		});
+		this.popup.className = 'project-menu';
+		this.popup.hidden = true;
+		this.popup.tabIndex = -1;
+		this.popup.setAttribute('role', 'menu');
+		this.popup.setAttribute('aria-label', 'Open projects');
 		this.list.className = 'project-tabs-list';
-		this.list.setAttribute('role', 'tablist');
-		this.list.setAttribute('aria-label', 'Open projects');
+		this.list.setAttribute('role', 'group');
+		this.addButton.type = 'button';
 		this.addButton.className = 'project-tabs-add';
-		this.addButton.title = 'Open Folder…';
-		this.addButton.setAttribute('aria-label', 'Open Folder');
-		this.addButton.append(codicon('add'));
-		this.addButton.addEventListener('click', () => this.host.add());
+		this.addButton.tabIndex = -1;
+		this.addButton.setAttribute('role', 'menuitem');
+		this.addButton.append(codicon('add'), 'Open Folder…');
+		this.addButton.addEventListener('click', () => {
+			this.close(false);
+			this.host.add();
+		});
+		this.popup.append(this.list, this.addButton);
 		this.sidebarButton.className = 'project-tabs-sidebar';
 		this.sidebarButton.title = `Toggle Sidebar (${keys('⌘B', 'Ctrl+B')})`;
 		this.sidebarButton.setAttribute('aria-label', 'Toggle Sidebar');
@@ -84,28 +133,56 @@ export class ProjectBar {
 		};
 		pressed();
 		new MutationObserver(pressed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
-		this.element.append(this.sidebarButton, this.list, this.addButton);
-		this.list.addEventListener('keydown', (event) => this.key(event));
+		this.element.append(this.sidebarButton, this.button, this.popup);
+		this.popup.addEventListener('keydown', (event) => this.key(event));
+		this.list.addEventListener('pointerdown', () => {
+			this.pressed = true;
+		});
+		const released = (): void => {
+			if (this.pressed) {
+				// After the click that this release makes.
+				setTimeout(() => {
+					this.pressed = false;
+					this.render();
+				});
+			}
+		};
+		window.addEventListener('pointerup', released, true);
+		window.addEventListener('pointercancel', released, true);
+		document.addEventListener('pointerdown', (event) => {
+			if (!this.popup.hidden && event.target instanceof Node && !this.popup.contains(event.target) && !this.button.contains(event.target)) {
+				this.close(false);
+			}
+		}, true);
+		window.addEventListener('blur', () => {
+			// A row being dragged to another window leaves this one: its list must outlive that.
+			if (!this.dragged && !this.external) {
+				this.close(false);
+			}
+		});
 		this.dropMark.className = 'project-tabs-drop';
-		this.element.addEventListener('dragover', (event) => this.dragOver(event));
-		this.element.addEventListener('dragleave', (event) => {
-			if (!this.element.contains(event.relatedTarget as Node | null)) {
+		// While a project is dragged in any window, the whole title bar takes it (`body.project-dragging`):
+		// otherwise it is the system's handle for moving the window, which gets no drag events. Over it
+		// the list opens, so the project can be put in its place there.
+		titlebar.addEventListener('dragover', (event) => this.dragOver(event));
+		titlebar.addEventListener('dragleave', (event) => {
+			if (!titlebar.contains(event.relatedTarget as Node | null)) {
 				this.dropMark.remove();
 				this.element.classList.remove('drop-target');
 			}
 		});
-		// While a chip is dragged anywhere, the whole strip takes drops (`body.project-dragging`):
-		// the rest of the title bar is the system's handle for moving the window, which gets no drag
-		// events, so a chip from another window could otherwise only land on a chip.
+		titlebar.addEventListener('drop', (event) => this.drop(event));
 		window.hoverdeck.workspace.onProjectDrag((drag) => {
 			this.external = drag;
 			document.body.classList.toggle('project-dragging', !!drag);
 			if (!drag) {
 				this.dropMark.remove();
 				this.element.classList.remove('drop-target');
+				if (this.sprung) {
+					this.close(false);
+				}
 			}
 		});
-		this.element.addEventListener('drop', (event) => this.drop(event));
 		window.hoverdeck.chat.onAction((action) => {
 			if (action.kind === 'projects') {
 				this.marks = new Map(action.marks.map((m) => [m.id, m]));
@@ -116,11 +193,46 @@ export class ProjectBar {
 
 	update(state: WorkspaceState): void {
 		this.state = state;
-		document.body.classList.toggle('has-projects', state.projects.length > 0);
 		this.render();
 	}
 
+	private open(fromKeyboard: boolean, sprung = false): void {
+		if (!this.popup.hidden) {
+			return;
+		}
+		this.sprung = sprung;
+		this.popup.hidden = false;
+		this.button.classList.add('menu-open');
+		this.button.setAttribute('aria-expanded', 'true');
+		// Over a page when the left panel is hidden: that page is a picture meanwhile.
+		this.untrack = trackOverlay(this.popup, () => this.close(false));
+		const active = this.list.querySelector<HTMLElement>('.project-tab.active');
+		active?.scrollIntoView({ block: 'nearest' });
+		if (!sprung) {
+			(fromKeyboard ? active ?? this.addButton : this.popup).focus({ preventScroll: true });
+		}
+	}
+
+	private close(restoreFocus: boolean): void {
+		if (this.popup.hidden) {
+			return;
+		}
+		this.sprung = false;
+		this.popup.hidden = true;
+		this.button.classList.remove('menu-open');
+		this.button.setAttribute('aria-expanded', 'false');
+		this.untrack?.();
+		this.untrack = undefined;
+		if (restoreFocus) {
+			this.button.focus({ preventScroll: true });
+		}
+	}
+
 	private render(): void {
+		// Rebuilt under a press, a row loses its click; rebuilt while dragged, the end of its drag.
+		if (this.pressed || this.dragged) {
+			return;
+		}
 		const projects = this.state.projects;
 		const shape = JSON.stringify([this.state.folder, projects, projects.map((p) => this.marks.get(p.id))]);
 		if (shape === this.shape) {
@@ -138,7 +250,35 @@ export class ProjectBar {
 		if (focused) {
 			this.list.querySelector<HTMLElement>(`.project-tab[data-path="${CSS.escape(focused)}"]`)?.focus();
 		}
-		this.list.querySelector('.project-tab.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+		this.renderButton(names);
+		if (!projects.length) {
+			this.close(false);
+		}
+	}
+
+	/** The project in front, and what any of the open ones wants. */
+	private renderButton(names: ReadonlyMap<string, number>): void {
+		const front = this.state.projects.find((p) => p.path === this.state.folder);
+		this.buttonIcon.style.color = front ? colorOf(front.color) : '';
+		this.buttonName.textContent = !front ? 'Open Folder…' : (names.get(front.name) ?? 0) > 1 ? `${front.name} — ${parentName(front.path)}` : front.name;
+		const sum = { waiting: 0, working: 0, unread: 0, failed: 0 };
+		const tip = front ? [front.path] : ['Open a folder as a project'];
+		for (const project of this.state.projects) {
+			const marks = this.marks.get(project.id);
+			if (marks) {
+				sum.waiting += Number(marks.waiting);
+				sum.working += marks.working;
+				sum.unread += marks.unread;
+				sum.failed += Number(marks.failed);
+				const words = wordsOf(marks);
+				if (words.length) {
+					tip.push(`${project.name}: ${words.join(', ')}`);
+				}
+			}
+		}
+		this.buttonMarks.replaceChildren(...marksOf(sum));
+		this.button.title = tip.join('\n');
+		this.button.setAttribute('aria-label', front ? `Project ${this.buttonName.textContent}` : 'Open Folder');
 	}
 
 	private chip(project: WorkspaceState['projects'][number], ambiguous: boolean): HTMLElement {
@@ -147,37 +287,21 @@ export class ProjectBar {
 		chip.className = `project-tab${active ? ' active' : ''}`;
 		chip.dataset.path = project.path;
 		chip.dataset.id = project.id;
-		chip.tabIndex = active ? 0 : -1;
-		chip.setAttribute('role', 'tab');
-		chip.setAttribute('aria-selected', String(active));
+		chip.tabIndex = -1;
+		chip.setAttribute('role', 'menuitemradio');
+		chip.setAttribute('aria-checked', String(active));
 		const folder = codicon('folder');
 		folder.classList.add('project-tab-icon');
-		folder.style.color = `hsl(${hues[project.color % hues.length]} 70% 62%)`;
+		folder.style.color = colorOf(project.color);
 		const name = document.createElement('span');
 		name.className = 'project-tab-name';
 		name.textContent = ambiguous ? `${project.name} — ${parentName(project.path)}` : project.name;
 		chip.append(folder, name);
 		const marks = this.marks.get(project.id);
-		const tip = [project.path];
 		if (marks) {
-			if (marks.waiting) {
-				chip.append(mark('waiting', '', 'waiting for an answer'));
-				tip.push('waiting for your answer');
-			}
-			if (marks.working) {
-				chip.append(mark('working', String(marks.working), `${marks.working} at work`));
-				tip.push(`${marks.working} at work`);
-			}
-			if (marks.unread) {
-				chip.append(mark('unread', String(marks.unread), `${marks.unread} finished, not read yet`));
-				tip.push(`${marks.unread} unread`);
-			}
-			if (marks.failed) {
-				chip.append(mark('failed', '', 'ended in an error'));
-				tip.push('an error');
-			}
+			chip.append(...marksOf({ waiting: Number(marks.waiting), working: marks.working, unread: marks.unread, failed: Number(marks.failed) }));
 		}
-		chip.title = tip.join(' · ');
+		chip.title = [project.path, ...(marks ? wordsOf(marks) : [])].join(' · ');
 		const close = document.createElement('button');
 		close.className = 'project-tab-close';
 		close.tabIndex = -1;
@@ -190,6 +314,7 @@ export class ProjectBar {
 		});
 		chip.append(close);
 		chip.addEventListener('click', () => {
+			this.close(false);
 			if (!active) {
 				this.host.open(project.path);
 			}
@@ -223,9 +348,15 @@ export class ProjectBar {
 			window.hoverdeck.workspace.dragProject(null);
 			const path = this.dragged;
 			this.dragged = undefined;
+			this.pressed = false;
+			this.render();
 			// Dropped nowhere that took it, outside this window: the project gets a window of its own
 			// there. A drop on another window's title bar is that window's (`drop`), and answers `move`.
-			if (path && event.dataTransfer?.dropEffect === 'none' && this.outside(event.screenX, event.screenY)) {
+			const outside = this.outside(event.screenX, event.screenY);
+			if (outside) {
+				this.close(false);
+			}
+			if (path && event.dataTransfer?.dropEffect === 'none' && outside) {
 				this.host.move(path, { kind: 'new', x: event.screenX, y: event.screenY });
 			}
 		});
@@ -241,15 +372,22 @@ export class ProjectBar {
 		return x < window.screenX || x > window.screenX + window.outerWidth || y < window.screenY || y > window.screenY + window.outerHeight;
 	}
 
-	/** The chip a drop at `x` would go before, `undefined` for the end of the list. */
-	private dropBefore(x: number): HTMLElement | undefined {
+	/** The row a drop would go before, `undefined` for the end of the list (the title bar itself). */
+	private dropBefore(event: DragEvent): HTMLElement | undefined {
+		if (!this.overList(event)) {
+			return undefined;
+		}
 		for (const chip of this.list.querySelectorAll<HTMLElement>('.project-tab')) {
 			const box = chip.getBoundingClientRect();
-			if (x < box.left + box.width / 2) {
+			if (event.clientY < box.top + box.height / 2) {
 				return chip;
 			}
 		}
 		return undefined;
+	}
+
+	private overList(event: DragEvent): boolean {
+		return event.target instanceof Node && this.popup.contains(event.target);
 	}
 
 	/** Whether a drag is a project chip's: by its data, or by main's word when the data is not readable here. */
@@ -263,18 +401,24 @@ export class ProjectBar {
 		}
 		event.preventDefault();
 		event.dataTransfer!.dropEffect = 'move';
-		// Another window's chip: the strip is lit as the place it would go.
+		this.open(false, true);
+		// Another window's project: the dropdown is lit as the place it would go.
 		const foreign = this.external ? this.external.key !== (this.state.key ?? 'main') : false;
 		this.element.classList.toggle('drop-target', foreign);
-		const before = this.dropBefore(event.clientX);
+		const before = this.dropBefore(event);
 		if (before) {
 			this.list.insertBefore(this.dropMark, before);
-		} else {
+		} else if (foreign || this.overList(event)) {
 			this.list.append(this.dropMark);
+		} else {
+			this.dropMark.remove();
 		}
 	}
 
 	private drop(event: DragEvent): void {
+		if (!this.isProjectDrag(event)) {
+			return;
+		}
 		const dragged = readDragged(event.dataTransfer?.getData(projectMime) ?? '') ?? (this.external ? { ...this.external } : undefined);
 		this.dropMark.remove();
 		this.element.classList.remove('drop-target');
@@ -286,15 +430,16 @@ export class ProjectBar {
 		const paths = this.state.projects.map((p) => p.path);
 		if (dragged.key !== own) {
 			// Another window's chip: that window moves the project here, where it was let go.
-			const before = this.dropBefore(event.clientX)?.dataset.path;
+			const before = this.dropBefore(event)?.dataset.path;
 			const at = before ? paths.indexOf(before) : paths.length;
 			window.hoverdeck.workspace.requestMove(dragged.folder, dragged.key, at < 0 ? paths.length : at);
 			return;
 		}
-		if (!paths.includes(dragged.folder)) {
+		// Its own project let go of on the title bar, not in the list: it stays where it was.
+		if (!paths.includes(dragged.folder) || !this.overList(event)) {
 			return;
 		}
-		const before = this.dropBefore(event.clientX)?.dataset.path;
+		const before = this.dropBefore(event)?.dataset.path;
 		const order = paths.filter((p) => p !== dragged.folder);
 		const at = before && before !== dragged.folder ? order.indexOf(before) : before === dragged.folder ? paths.indexOf(dragged.folder) : order.length;
 		order.splice(at < 0 ? order.length : at, 0, dragged.folder);
@@ -320,27 +465,67 @@ export class ProjectBar {
 		openMenu({ x, y }, entries, `${name} project`, fromKeyboard);
 	}
 
-	/** ←/→ move between the chips, Enter or Space opens, Delete closes. */
+	/** ↑/↓ move through the list, Enter or Space opens, Delete closes a project, Escape the list. */
 	private key(event: KeyboardEvent): void {
-		const chips = [...this.list.querySelectorAll<HTMLElement>('.project-tab')];
-		const at = chips.indexOf(document.activeElement as HTMLElement);
-		if (at < 0) {
-			return;
+		const rows = [...this.list.querySelectorAll<HTMLElement>('.project-tab'), this.addButton];
+		const at = rows.indexOf(document.activeElement as HTMLElement);
+		const path = rows[at]?.dataset.path;
+		switch (event.key) {
+			case 'ArrowDown':
+				rows[(at + 1) % rows.length].focus();
+				break;
+			case 'ArrowUp':
+				rows[at <= 0 ? rows.length - 1 : at - 1].focus();
+				break;
+			case 'Home':
+				rows[0].focus();
+				break;
+			case 'End':
+				rows[rows.length - 1].focus();
+				break;
+			case 'Enter':
+			case ' ':
+				if (at >= 0) {
+					rows[at].click();
+				}
+				break;
+			case 'Delete':
+			case 'Backspace':
+				if (path) {
+					this.host.close(path);
+				}
+				break;
+			case 'Escape':
+			case 'Tab':
+				this.close(true);
+				break;
+			default:
+				return;
 		}
-		const path = chips[at].dataset.path!;
-		if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-			event.preventDefault();
-			chips[(at + (event.key === 'ArrowRight' ? 1 : chips.length - 1)) % chips.length].focus();
-		} else if (event.key === 'Enter' || event.key === ' ') {
-			event.preventDefault();
-			if (path !== this.state.folder) {
-				this.host.open(path);
-			}
-		} else if (event.key === 'Delete' || event.key === 'Backspace') {
-			event.preventDefault();
-			this.host.close(path);
-		}
+		event.preventDefault();
+		event.stopPropagation();
 	}
+}
+
+const colorOf = (slot: number): string => `hsl(${hues[slot % hues.length]} 70% 62%)`;
+
+/** What the chat says of a project, in words for a tooltip. */
+function wordsOf(marks: ChatProjectMarks): string[] {
+	return [
+		...(marks.waiting ? ['waiting for your answer'] : []),
+		...(marks.working ? [`${marks.working} at work`] : []),
+		...(marks.unread ? [`${marks.unread} unread`] : []),
+		...(marks.failed ? ['an error'] : []),
+	];
+}
+
+function marksOf(count: { waiting: number; working: number; unread: number; failed: number }): HTMLElement[] {
+	return [
+		...(count.waiting ? [mark('waiting', '', 'waiting for an answer')] : []),
+		...(count.working ? [mark('working', String(count.working), `${count.working} at work`)] : []),
+		...(count.unread ? [mark('unread', String(count.unread), `${count.unread} finished, not read yet`)] : []),
+		...(count.failed ? [mark('failed', '', 'ended in an error')] : []),
+	];
 }
 
 function mark(kind: string, text: string, label: string): HTMLElement {

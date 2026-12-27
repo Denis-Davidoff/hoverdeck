@@ -4,6 +4,7 @@ import { checkArtifactCards } from './artifactSmoke';
 import { checkComposerControls, checkExpandInput } from './composerControlsSmoke';
 import { checkBrokersTab } from './brokersTabSmoke';
 import { checkSettingsTabOrder } from './settingsTabOrderSmoke';
+import { checkTerminalWorking } from './terminalWorkingSmoke';
 import { checkMcpTab } from './mcpTabSmoke';
 import { checkComposerTabDrag } from './composerTabDragSmoke';
 import type { ViewToHost } from '../src/chat/chatProtocol';
@@ -70,6 +71,7 @@ window.addEventListener('message', event => {
                                 try {
 					await checkBrokersTab(frame, state, received);
 					await checkSettingsTabOrder(frame);
+					await checkTerminalWorking(frame, state);
 					if (!new URLSearchParams(location.search).has('brokers')) {
 						await checkArtifactCards(frame, state, received);
 						await checkRichCards(frame, state, received);

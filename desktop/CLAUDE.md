@@ -27,16 +27,18 @@ npm run check:terminal  a real shell in a tab: typing, size, a flood, paste clea
 npm run check:workspace a folder reopened at start, the Explorer and its watch, Go to File, the palette, restore after a restart, confinement
 npm run check:editor    Monaco: colours, save, changes on disk, conflicts, compare, encodings, unsaved on close
 npm run check:viewers   the file protocol, images, PDF, audio and video, CSV and XLSX, Markdown, JSON, restore
-npm run check:sidebar   spaces and the tab sidebar: the store in main, the card, bookmarks, favorites, folders, drag, the mini window, a restart
+npm run check:sidebar   spaces and the tab sidebar: the store in main, the title bar (the projects' dropdown, the address), bookmarks, favorites, folders, drag, the mini window, a restart
 npm run check:chat      the HoverDeck chat beside the content: its frame, texts and diffs it opens, its QuickPicks, Git, the title bar's buttons, the browser tools over MCP, two projects open and their workbenches kept, the toggle and ⌥⌘B, the chat on the left, a restart
 npm run check:fullscreen the window's full screen (the workbench kept, Esc left to the page) and a page's own (the whole window, the hint, the keyboard kept, Esc, a refusing page, a mini window, a closed tab)
 npm run check:metrics   the Process Explorer: the tree of processes, a busy page measured, sorting, pause, one tab, a restart
-npm run check:windows   projects across windows: a chip dropped to reorder, Move to New Window from its menu (its page not reloaded, its shell and its conversations along), back to the main window, dragged out over the desktop, every title bar opened to a chip being dragged, dropped between another window's chips and put there, a restart
+npm run check:windows   projects across windows: a row of the projects' dropdown dropped to reorder, Move to New Window from its menu (its page not reloaded, its shell and its conversations along), back to the main window, dragged out over the desktop, every title bar opened to a chip being dragged, dropped between another window's chips and put there, a restart
 npm run check:chattabs  chat tabs in the workbench: Move to a new tab (with its draft), back onto the side chat, dragged out of the chat's strip onto the left panel (by the pointer at the drag's end) and back by its row, a chat terminal the same way, a forged drop refused, a restart
 npm run check:extensions Chrome Web Store extensions against the live store: the store page's bar, an install, a content script at work, the toolbar button, its badge and popup bubble, the chrome.* APIs HoverDeck provides (tabs, windows, permissions, contextMenus, notifications), a restart, removal, then AdBlock blocking an advertising script and hiding an advertising block (needs the network; not in `check`)
 npm run check:dnr        declarativeNetRequest on a local test extension, no network: block, redirect to data: and to the extension's file, request and response headers, allowAllRequests in a frame, a ruleset switched on, a rule switched off, a dynamic rule, all kept after a restart
 npm run check:adblock    the built-in ad blocker on a list served on loopback, no network: a script blocked, an exception, site, generic, procedural and :remove() rules (in a frame from another origin too), a tracking parameter removed, a scriptlet before the page's first script, the counts and the shield, a site allowed, the engine back from disk after a restart
-npm run check           build, then all fifteen
+npm run check:filters    the user's own page filters, no network: the picker from a real right click (also in an ad's frame, the page zoomed), preview, undo, places, the scan, a host blocked, a scroll lock lifted, a forged message refused, My Filters, a restart
+npm run check:translate  Translate Page and Translate Selection, no network (a stand-in for Google on loopback), from the page's own right-click menu: whole sentences, what is left alone, added and redrawn text, a clock, a page that puts its words back, Show Original, the selection's card and its Copy, a refusal, a reload
+npm run check           build, then all eighteen
 npm test                the pure modules (`src/**/*.test.ts`) under node --test, no Electron
 ```
 
@@ -127,7 +129,10 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   and an editor's Find. **An overlay closed with nothing done gives it back** (`rememberKeyboard`,
   `app:return-keyboard`): main remembers the page it took the keyboard from and focuses it again
   once its view is shown — the overlay hides the page for a frame or two after it closes, and a
-  hidden view that takes the keyboard hands it straight back (`giveFocusBack`). Main decides, not
+  hidden view that takes the keyboard hands it straight back (`giveFocusBack`). It also watches for
+  300 ms after: an overlay closed within a frame or two of opening (Escape 15 ms after ⌘T, as a
+  check sends it) hides the page only after the page was given the keyboard, which left it with
+  nobody (measured). Main decides, not
   the renderer: `document.hasFocus()` lagged the change in a check and read "the workbench had it".
   So ⌘T then Escape leaves the keys with the page, as in Chrome. A mini window's ⌘L focuses its
   bar's WebContents in main before telling it (`miniCommand`). `check:sidebar` gives a page the
@@ -433,6 +438,25 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   on (`BrowserPanel.applyState`); "Browser: Clear Browsing History" in the palette. The checks that
   typed into a new tab's address bar accept the box's field (`launcher-input`) as well; a value set
   by a script is read as typed on the next key.
+- **An empty tab shows that same box in its page** (`startPage.ts`, asked for: "one to one as on ⌘T",
+  the caret in it), in place of a white `about:blank`. The field, its list and its keys are one module,
+  `addressBox.ts`, which the New Tab box (`launcher.ts`) draws too: change them there, never in one of
+  the two. What is chosen opens in the same tab. The rules:
+  - **Main says which tab is empty** (`BrowserTabState.empty`): blank, no error, no DevTools open, and
+    **not opened by a page** (`Tab.popup`) — a popup's `about:blank` is its opener's to write into,
+    and the box over it would hide what was written. Its `title` goes out empty, so the tab is
+    "New Tab" and not "about:blank".
+  - **The box is HTML in `.browser-stage`, so the tab's view is hidden while it shows** (`measure` and
+    `areas` answer nothing, as for an error).
+  - **The caret goes there** when the tab opens, comes to the front, or Back returns to it (not while
+    the user is in another field or the chat). ⌘L still takes the address bar; Escape there comes
+    back (`focusPage`, which every "keyboard to the page" of the renderer goes through).
+  - **`focus` for a hidden view waits until it is shown** (`Tab.focusUntil`, 1 s): an address typed in
+    an empty tab asks for the page's focus before its view is on screen, and a hidden view hands the
+    keyboard straight back, so the opened page would not have had it.
+  - ⌘T with an empty tab in front focuses its box instead of drawing a second one over it.
+  - The box has classes of its own (`start-box`, `start-input`), so a check that waits for `.launcher`
+    or `.launcher-input` never takes one for the other. `check:sidebar` covers all of this.
 - **The palette is an overlay** (`trackOverlay`), so the pages it covers are pictures while it
   is open, and a click on one closes it. A leading `>` asks for commands, recent ones first.
 - **Editor tabs are Monaco with shiki's TextMate grammars for colour** (`src/renderer/src/editor/`).
@@ -592,10 +616,31 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   (another `version`), is renamed `spaces.json.unreadable-<time>` before the first write, never
   written over: a downgrade loses nothing.
 - **The sidebar is the list of tabs, and dockview's tab strips are hidden** (`body:not(.tab-bars)`;
-  "View: Toggle Tab Bars Above the Content" in the palette, `localStorage` `hoverdeck.tabBars`, brings them back). The
-  page's own address bar is hidden too while the sidebar shows tabs: its address is the card at
-  the top (`tabsSidebar.ts`), and ⌘L focuses the card (⌘T opens the New Tab box) (`setAddressFocus`, which falls back to
-  the page's bar when the sidebar is hidden or on the Explorer). Splits stay dockview's.
+  "View: Toggle Tab and Address Bars Above the Content" in the palette, `localStorage`
+  `hoverdeck.tabBars`, brings them back). A page's own address bar (`.browser-bar`) goes and comes
+  with them, whatever the sidebar shows: the title bar has the address. Splits stay dockview's.
+- **The title bar is the window's one row of controls** (asked for: the projects in one dropdown
+  over the left panel and as wide, then the address over all the room there is, back, reload and
+  forward before it, the ad blocker and the settings after). `renderer/index.html` holds an empty
+  `<header class="titlebar">`; `main.ts` puts three blocks in it, a flex row:
+  - **`.project-tabs`** (`projectBar.ts`): `--sidebar-width` wide, the macOS window buttons' room
+    (`--titlebar-inset`) and the panel's toggle counted in, so its right edge is the panel's. It
+    keeps that width with the panel hidden, or the address would jump on every ⌘B.
+  - **`.titlebar-page`** (`addressBar.ts`): Back, Reload, Forward, the address, the extensions' bar
+    (the shield first), Commands and Settings (⇧⌘P, the sliders icon; the gear among the chat's
+    buttons is the chat's settings). One for the window, drawn from the active panel of the project
+    in front: a file shows its path, a terminal its folder. The zoom, Copy address and the page's
+    "…" menu are inside the field.
+  - **`.titlebar-actions`** (`titleActions.ts`): the chat's buttons.
+
+  What holds it together:
+  - **⌘L goes to the title bar's address**, and to the page's own bar while those are shown
+    (`setTitleAddress` / `ownBarShown` in `browserPanel.ts`; a setter, to avoid an import cycle).
+  - **A refusal or "Address copied" is said inside the field** (`say`), at its end: a line under the
+    title bar would be over the page, which would stop for it.
+  - **Bare title bar is left before the chat's buttons** (20 px): with the address this wide it is,
+    beside the macOS buttons, what the window is moved by. Do not close that gap.
+  - Under 720 px (the window's least is 640) the commands button goes, so the right corner stays in.
 - **Chrome's field trials, switched on by hand** (`index.ts`; asked for: Chrome scored 71 on
   Speedometer 3.1, we 69 at best). What the gap is made of, as far as it could be found:
   - **Not the build any more**: Electron's release builds once used Chrome's PGO profile (useless
@@ -639,8 +684,8 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     `crashReporter`), no Safe Browsing, no variations seed, no component or self update. Measured
     with Chromium's net log (`netLog.startLogging`, every process) over a minute idle and one page:
     the only hosts were the ad blocker's list servers and the page itself. Our own code reaches
-    out for the filter lists, the Chrome Web Store (an install the user asked for) and the search
-    engine of the address bar — nothing else. Repeat the net-log check after an Electron upgrade.
+    out for the filter lists, the Chrome Web Store (an install the user asked for), the search
+    engine of the address bar and Google Translate (only when the user presses Translate) — nothing else. Repeat the net-log check after an Electron upgrade.
   - **The Privacy Sandbox ad APIs are switched off** (`index.ts`): Topics, Protected Audience
     (interest groups, ad auctions), Attribution Reporting, Shared Storage, Fenced Frames, Private
     State Tokens were all exposed to pages in Electron's Chromium (measured:
@@ -772,16 +817,16 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     if the mouse-down picture landed (it usually does); otherwise the page jumps once it draws.
     Captures fail while the screen is locked ("Current display surface not available") — no picture
     then, a plain reload.
-- **The sidebar's address card and a page's address bar suggest as the New Tab box does**
+- **The title bar's address and a page's address bar suggest as the New Tab box does**
   (`addressSuggest.ts`, asked for): the site completed inline (Tab or → takes it) and a list
   under the field of matching open tabs, bookmarks and history (`addressCandidates` in `main.ts`,
-  the box's own source; handed to `browserPanel.ts` through `setAddressCandidates` and to the
-  sidebar through its host, both to avoid an import cycle). **Nothing in the list is chosen until
+  the box's own source; handed to `browserPanel.ts` through `setAddressCandidates` and to
+  `addressBar.ts` through its host, both to avoid an import cycle). **Nothing in the list is chosen until
   an arrow key picks a row**, so Enter still opens what the field holds and a search stays a
   search (#397's rule in the root file). A chosen open tab is switched to rather than loaded
   again. The keys are taken in the capture phase, ahead of the field's own Enter and Escape; the
-  first Escape closes only the list. The list is an overlay (`trackOverlay`): under the card it
-  covers nothing, under a page's bar the page is a picture while it is open.
+  first Escape closes only the list. The list is an overlay (`trackOverlay`): the page under
+  it is a picture while it is open.
 - **Every suggestion row starts with one 16 px icon slot** (`renderer/src/suggestIcon.ts`, asked
   for: "icons at the start where there are some, otherwise an indent, so the text looks right"):
   the New Tab box, an address field's list, the palette and the chat's questions. A site's icon,
@@ -794,8 +839,8 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   again at 32 px as a PNG and kept by origin in `localStorage` `hoverdeck.favicons`, the newest
   200, so a page no tab shows any more is still suggested with its icon; bookmarks without an icon
   of their own take it too. Clearing the browsing history clears them.
-- **Files mode is the same sidebar** (⇧⌘E, its icon at the right of the row above the address): the Explorer replaces the tabs
-  and the pages get their bars back, since nothing else then shows an address.
+- **Files mode is the same sidebar** (⇧⌘E, the right half of the row at its top): the Explorer replaces the tabs.
+  The address stays in the title bar.
 - **`package:mac` makes a bundle that holds everything it runs** (`scripts/package-mac.mjs`),
   unlike `bundle:dev`, which links to this folder. `Contents/Resources/app` is the application —
   `out/`, `resources/` and only the packages main requires at run time (node-pty with its macOS
@@ -814,13 +859,10 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   and the installed one starts with no projects or conversations of the development copy's. Checked by running a copy outside the repository: the window,
   the chat drawn from the package's `media/`, a shell from its node-pty.
 - **No activity bar** (removed on request; there was one left of the sidebar, as VS Code's). The
-  sidebar's top row (`.side-nav`, in both zones) holds the active page's back, forward and reload
-  on the left — above the address card — and the zone icons on the right: Tabs, with a badge
+  sidebar's top row (`.side-nav`, in both zones) is the zone switch, two halves: Tabs, with a badge
   counting today's rows (the loose ones included), and Explorer. A zone icon only switches the
   zone; it no longer hides the sidebar, since it lives inside it (⌘B hides and shows it). The
-  commands (⇧⌘P) are a button in the title bar's top right corner, beside the chat's toggle and
-  apart from the chat's buttons, so it stays when the chat is hidden; its icon is the sliders
-  (`settings`), not the gear, which is the chat's own settings beside it. The zone buttons keep
+  page's buttons and address, once in this row and a card under it, are in the title bar. The zone buttons keep
   the `side-mode` class the older checks click. The sidebar sash measures the width from the
   sidebar's own left edge.
 - **A sidebar item and a dockview panel share an id** for web and terminal tabs; a file item
@@ -938,17 +980,27 @@ view over the window, outside the renderer's own picture. Capture the page's tar
 - **The MCP server is the extension's `McpLifecycle`, run in main**, with the window's tabs. It
   walks its ports like the extension, so beside a running VS Code it takes the next free one
   (43111+). Every agent of the chat gets it at start, as in VS Code.
-- **Several projects are open at once, chosen in the title bar** (`projectBar.ts`, left of the
-  title, after the macOS window buttons): one chip per folder, the one in front lit, the chat's
+- **Several projects are open at once, chosen in the title bar's dropdown** (`projectBar.ts`; it was
+  a strip of chips until 2026-12-27). Its button (`.project-current`) names the project in front and
+  carries the sum of every project's marks, so one behind that waits for an answer is seen with the
+  list closed. The list (`.project-menu`, over the left panel) has a row per folder
+  (`.project-tab`), the one in front lit, the chat's
   marks on each (at work, unread, waiting, failed — computed in main from every state the provider
   posts, `groupStrip` over its tabs), a colour slot of the chat's palette (`projectColors`, chosen
-  and kept in main's `workspaces.json`), × or a middle click to close, "+" for Open Folder. Main
+  and kept in main's `workspaces.json`), × or a middle click to close, and Open Folder… under them;
+  ↑ ↓ Enter Delete Escape work in it. With no project the button is Open Folder…. Main
   keeps the list (`Workspace.projects`, `open` / `active` in the store, at most 20) and the first
   window brings it back; Close Folder closes the project in front and its neighbour comes forward.
-  The centred title hides while there are projects. **First in the strip, before the chips, is the
-  left panel's toggle** (`.project-tabs-sidebar`, `layout-sidebar-left`; asked for): it runs the
-  `toggleSidebar` command, the same as ⌘B, and is `aria-pressed` while the sidebar is shown, read
-  from `body.sidebar-hidden` by a `MutationObserver`. It stays when no project is open.
+  - **The list stays in the document while closed** (`hidden`), its rows up to date: the checks read
+    and click them there. It is an overlay while open (`trackOverlay`): with the panel hidden it is
+    over a page.
+  - **Its rows are not rebuilt while one is pressed or dragged** (#365): the click, or the `dragend`
+    that ends the drag in every window, would be lost with the row. For the same reason the window
+    losing the focus closes the list except during a drag.
+  - **Before the button is the left panel's toggle** (`.project-tabs-sidebar`,
+    `layout-sidebar-left`; asked for): it runs the `toggleSidebar` command, the same as ⌘B, and is
+    `aria-pressed` while the sidebar is shown, read from `body.sidebar-hidden` by a
+    `MutationObserver`. It stays when no project is open.
 - **Each open project keeps its own workbench, and a switch only shows another** (`showWorkbench`
   in main.ts): one dockview per project, made the first time the project comes to the front
   (lazily, its saved tabs put back then) and kept, stacked under the one in front, until the
@@ -1215,18 +1267,20 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     dispose sets `_shuttingDown` on the provider and its owner when `quitting()` (index.ts) says
     so. A quit an unsaved file held up is not a quit.
 - **A project moves between windows with what is running in it** (`moveProject` in `index.ts` and
-  `main.ts`, `moveProjectChats` in `chat/host.ts`). From a chip's context menu (Move to New Window,
-  Move to Main Window, Move to <window>), by dragging the chip out of the window and letting go
+  `main.ts`, `moveProjectChats` in `chat/host.ts`). From the context menu of its row in the dropdown (Move to New Window,
+  Move to Main Window, Move to <window>), by dragging the row out of the window and letting go
   over the desktop (a new window there, its top at the point, kept on the screen), or onto another
-  window's title bar, between its chips: it goes in that place (`requestMove(folder, from, at)` →
+  window's title bar, whose list opens under the drag: let go of between its rows it goes in that
+  place, anywhere else on the title bar at the end (`requestMove(folder, from, at)` →
   `WorkspaceMoveRequest` with `{ kind: 'window', key, at }`, so the source settles its unsaved files
   first; main puts it at `at` with `insertProject` before `open`, which keeps a listed project where
   it is). **The title bar is the system's handle for moving the window** (`-webkit-app-region:
-  drag`), and such a region gets no drag events at all, so a chip from another window could only
-  land exactly on a chip. While a chip is dragged, its window tells main (`dragProject`) and main
+  drag`), and such a region gets no drag events at all, so a project from another window could only
+  land on a control. While one is dragged, its window tells main (`dragProject`) and main
   tells every window (`WorkspaceProjectDrag`): their title bars stop being handles
-  (`body.project-dragging`) and the whole strip takes the drop, lit while a foreign chip is over
-  it (`.drop-target`). The broadcast also stands in for the drag's data where the target cannot
+  (`body.project-dragging`) and all of it takes the drop, the address included (whose field
+  would otherwise take the folder's path as text), the dropdown lit while a foreign project is over
+  it (`.drop-target`). A list opened by the drag closes with it. The broadcast also stands in for the drag's data where the target cannot
   read it; a drag that never reports its end lets go after a minute. A project lives in one
   window only (`Workspace.holder`: opening a folder another window holds brings that window
   forward). The steps, in order:
@@ -1543,7 +1597,7 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     its popup stayed on "Loading, please wait"). `unavailable` in an extension's entry lists what
     Chromium did not know minus these.
   - **The toolbar** (`renderer/src/extensionBar.ts`): each enabled extension's button for the
-    browser tab in front, in the sidebar's top row and in a page's address bar, a few buttons and a
+    browser tab in front, in the title bar and in a page's address bar, a few buttons and a
     puzzle button with all of them. Icon, title, badge and its colours are kept per tab in main
     (`ActionState`, defaults from the manifest, a per-tab value over the global one, cleared on
     navigation), the icon sent as a 32 px data URL. Buttons are keyed, never rebuilt (#365).
@@ -1695,7 +1749,7 @@ view over the window, outside the renderer's own picture. Capture the page's tar
     frame from another origin. Despite the name no frame gets Node: they stay sandboxed. It also
     runs the extensions' frame preload in `chrome-extension://` iframes, which is right.
   - **The shield** (asked for: "an icon to switch the blocker off, and how many elements were
-    removed or blocked"): first in the extensions' bar, in the sidebar's top row and the page's
+    removed or blocked"): first in the extensions' bar, in the title bar and the page's
     address bar, shown even with no extension installed. Its badge is requests blocked plus
     elements hidden or removed on the page in front (`1.2k` past a thousand); crossed out while it
     does nothing there. Its menu: the two counts, "Block on <site>" (reloads the tab: hidden
@@ -1717,9 +1771,125 @@ view over the window, outside the renderer's own picture. Capture the page's tar
   - **The checks** serve their own list and resources (`HOVERDECK_ADBLOCK_LISTS`,
     `HOVERDECK_ADBLOCK_RESOURCES`, honoured only with `HOVERDECK_CHECK=1`), so `check:adblock` needs
     no network. Element hiding works on an IP host here (the AdBlock extension skips them).
-  - Not built: a settings page for the lists (only the shield's menu), per-site cosmetic
-    "element picker", `matches-css*`, isolated-world scriptlets, and the main frame's own
+  - **My Filters: what the lists missed, hidden by hand** (asked for: right click or an item at the
+    top, pick an element, have it removed on a page, a site or a pattern, "by template", with a
+    list). Opened from the page's right-click menu, the shield, View (⌥⇧⌘H) and the palette.
+    Files: `shared/pageFilters.ts` (leaf, tested: places, filter text, names, labels),
+    `main/ownFilters.ts` (`userData/adblock/my-filters.json`, atomic writes; a file that cannot be
+    read is kept as `.bad`), `preload/page/` (`picker.ts`, `selectors.ts`, `adFinder.ts`,
+    `procedural.ts`, `ownFilters.ts`), `renderer/src/filtersPanel.ts`.
+    - **They never enter the adblock-rs engine**, whose rebuild takes seconds and cannot be undone
+      in an open page. Main answers `cosmetic` with `{rules, own}`; the preload applies `own` with
+      `insertCSS`/`removeInsertedCSS`, and marks what a procedural filter finds with a randomly
+      named attribute, so switching one off brings the element back in every open page, no reload.
+      A `||host^` filter is matched in main, before the engine.
+    - A filter is a place (`where`: `*`, a host, `host/path*`) and a uBlock body. A place with a
+      path follows a page that changes its address by script (`navigation.currententrychange`).
+      Refused: `*`, `html`, `body`, `:root`, `main` (the whole page), `##+js(…)`. The only filter
+      on `body` is the scroll one (`scrollBody`), offered when a wall locked the page.
+    - **Suggestions, in order**: elements sharing an advertising name, what holds an ad link or
+      frame, what carries the label, up to 12 alike, this one only. Generated names (`bdVaJa`,
+      `x1Y2z`) are cut to their stable stem (`looksHashed`, `stableName`). **One that does not find
+      the picked element is not offered.** In CSS a frame's address has the port, in `||host^` not.
+    - The picker starts at the outermost wrapper holding nothing else (`widen`), so no empty box
+      is left. A link round a picture is one text line high by its own box: `extent` measures the
+      media inside.
+    - **The picker's UI stands in the page**: a closed shadow root, a constructed stylesheet (the
+      page's CSP cannot refuse it), no `innerHTML` (Trusted Types), `popover=manual` for the top
+      layer, inside the topmost open modal `<dialog>` when there is one, as all else is inert then
+      (`settle`, again when that dialog goes).
+    - **A modal dialog that a filter hides is closed too** (`release` in `ownFilters.ts`), at most
+      five times for one the page keeps opening, and opened again when the filter goes. The page
+      hears its `close` event. The preview makes it invisible instead, since the picker stands in it.
+    - **Undo takes back the last Hide**, by the ids the page sends; "Hide another" keeps the ones before.
+    - **`my-filters.json` is read before the native engine is asked for**: My Filters opens without
+      it, and a list never read would be written over by the first filter added.
+    - `replaceText` answers with the ids the text now holds, for saving it again: one the picker
+      added meanwhile is not among them, so it is kept.
+    - A pick or scan chosen in a menu waits (up to 1 s) until the page is shown again.
+      Its keys are taken by a window capture listener installed before any script of the page.
+    - **A page cannot add filters**: main takes `own-add` only from the main frame of a tab where
+      it opened a picker itself, and only for places covering that page. Each picker has a serial:
+      the `pick-end` of an older one arrived after a newer had opened and closed it.
+    - A right click inside an ad's frame reports the point in the tab's coordinates, zoomed; the
+      picker divides by the zoom factor and picks the frame's box in the main frame.
+    - **A scan's filter that would take something else on the page falls back to the exact path**
+      (a video in the same player's frame as a banner); what a label's or a frame's filter takes
+      besides is listed and counted with it.
+    - **Find Ads on This Page only proposes**; a guess ("banner", "promo", "teaser", "sponsor")
+      comes unticked. Measured on live sites, each rule answering a false find: a label must be
+      visible ("Реклама" in gazeta.ru's closed menu had ticked its whole header); a link within
+      the site saying "Advertising" is its price list; a word in the page's title is its subject;
+      `ad` in a generated name is chance (`mwAdQ` on Wikipedia, a UUID's `43ad`); a place named for
+      advertising with only links into the site holds its content (`ad_branding_main`). After
+      them: none on Wikipedia, 7 "ANZEIGE" on spiegel.de, 2 "Реклама" on gazeta.ru.
+    - In a check, close the shield's menu with Escape: a second click opens it again, and while a
+      menu is open the page is hidden with no size, so a point measured in it is wrong.
+  - Not built: a settings page for the lists (only the shield's menu), `matches-css*`, isolated-world scriptlets, and the main frame's own
     blocking (Brave's "aggressive" mode).
+
+- **Translate Page and Translate Selection, in the page's context menu, through Google Translate
+  with no key** (asked for: "translate in the context menu, ideally the free API other browsers
+  use"). `main/translate.ts` (the language, the requests, the menu items),
+  `preload/page/translator.ts` (the page's half), the leaves `shared/translateMarkup.ts` and
+  `shared/googleTranslate.ts` (`npm test`).
+  - **What others do** (read 2026-12-27): Chrome puts Google's `element.js` into an isolated world
+    of the page; Brave runs the same script against its own `translate.brave.com`; the TWP
+    extension calls `translate-pa.googleapis.com/v1/translateHtml` with the key taken out of
+    Google's element. **We call `translate.googleapis.com/translate_a/t?client=gtx`**: no key, no
+    account, many strings per request, HTML understood. It is unofficial: Google may limit it (429,
+    said in the card) or change it. Not taken: a key built into Google's own client, and
+    `element.js` itself (remote code in the page, and its `<font>` wrapping breaks React).
+  - **A sentence goes as one run**, not one text node at a time: `<a i=0>Sign in to your </a><a
+    i=1>account</a>…`, code and `translate="no"` words marked `class="notranslate"`. Node by node
+    the fragments come back in the wrong case and order; this is what the extension's assistant
+    translator (`../src/translate/translateScript.ts`) lists as its known limit, and why the
+    desktop has its own. **Only `Text.data` and four attributes are written, nodes never move**, so
+    the answer is dealt back by `dealAnswer`: pieces still in the page's order go to their own
+    nodes, a moved one is read on from its neighbour. Two links that swapped places cannot both
+    be had: under 200 characters every link keeps its words, in prose the sentence wins and the
+    moved link is read as plain words (by mark, German Wikipedia came out scrambled).
+  - **The page's half is built as a preload entry and is not one**: main reads
+    `out/preload/translator.cjs` and runs it in isolated world 1998 when asked, so other pages never
+    carry it, and neither the page's CSP nor Trusted Types applies. It must import nothing another
+    preload imports, or rollup splits a chunk and the code gets a `require`.
+  - **On screen first** (a 3 000 character round, then rounds of 24 000 cut into parallel requests
+    of 6 000); measured on live Wikipedia, react.dev and Hacker News: first words in 0.5–1.8 s.
+    The first round is sent with `sl=auto` and says the page's language; after that strings under
+    40 characters are given that language ("Chat" alone reads as French) and longer ones are looked
+    at by themselves. 600 000 characters per press at most.
+  - **Afterwards the page wakes main** (`wait`), nothing polls: a MutationObserver scans the changed
+    blocks only, writes known answers at once, asks for the rest. A block changed more than three
+    times running waits for 3 s of quiet (a clock is never asked about again), and one look at the
+    page counts a block once: twelve lines parted by `<br>` and drawn at once are one change, not
+    twelve. A node the page puts back more than three times a second is left to the page. **And any
+    place changed more than 20 times before the browser gets to anything else is left alone until it
+    does** (`burst`), whatever undoes us and however: an attribute, `textContent = …` (a new node
+    each time, so nothing kept per node counts it), a list drawn anew. A page's observer that answers
+    each write at once otherwise goes on in microtasks for ever and the tab never answers again
+    (measured before: 3 000 rounds and only the check's own cap ended it). Rows only added are not
+    counted. After an error or past the 600 000 characters nothing more is gathered (`asking`).
+  - **Whether a text may be translated is asked again when its answer is written, and watched**
+    (`controls`: `contenteditable`, `translate`, `class` for `notranslate` alone, an option's
+    `value`). What stops being translatable gets the page's own words back at once — an editor would
+    save ours — and the sentence around it is asked for anew; what becomes translatable is translated.
+  - **Show Original reaches what is out of the page at that moment**: the records outlive it (they
+    are weak) and an observer (`late`) puts a node back when the page returns it. Each record carries
+    its `turn`, or a node returning during the next translation would pass for translated.
+  - **What is sent**: the words of the page or the selection, on the user's press only, from main's
+    default session with `credentials: 'omit'` — no address, no cookies. The card names Google.
+    **The page's words include what it has hidden** (a closed menu, another tab of the page), last
+    (`order`): showing it later is a change of style, which no observer sees, so it would stay
+    untranslated.
+  - **The cards are in the page** (closed shadow root, constructed sheet, popover, as the filter
+    picker's), so they work in a mini window too and no bar shifts the page. Copy goes through main:
+    a page on http has no `navigator.clipboard`.
+  - The language is the last one chosen in "Translate Page into" (`userData/translate.json`), else
+    the system's first. A selection already in that language goes into the next one the user reads.
+  - **Not covered**: text inside iframes for the whole page (a selection there works), closed shadow
+    roots, text in pictures; a new page after a link is the original again.
+  - The menu now waits for the page's answer (150 ms at most) when it was translated, so
+    `showContextMenu` is async and checks that the window is still there before showing.
 
 ## Capabilities checked and not used yet
 

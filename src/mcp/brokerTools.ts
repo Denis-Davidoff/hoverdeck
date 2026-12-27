@@ -17,7 +17,7 @@ export function brokerTools(openChat: (id: string) => boolean): Tool[] {
 		{
 			name: 'broker_list',
 			title: 'List broker connections',
-			description: 'Lists connections and actions that the user shared with this chat in the Brokers tab.',
+			description: 'Lists connections and actions that the user shared with this chat in the Brokers tab. A Postgres connection with writes: true commits changes; one with noTls: true connects without SSL/TLS, so what you send and read travels unencrypted.',
 			inputSchema: schema({}),
 			visibleTo,
 			run: async (_args, caller) => ({ connections: await store().list(chat(caller)) }),

@@ -1,11 +1,14 @@
 // The built-in ad blocker's button (main/adblock.ts): a shield beside the extensions' buttons, in
-// the sidebar's top row and in a page's address bar. Its badge counts what was blocked on the
+// the title bar and in a page's address bar. Its badge counts what was blocked on the
 // page in front — requests stopped plus elements hidden or removed — and its menu switches the
-// blocker off for the site or everywhere and updates the filter lists. Crossed out while it does
+// blocker off for the site or everywhere, updates the filter lists, and leads to the user's own
+// filters: the picker drawn in the page (preload/page/picker.ts) and their list (filtersPanel.ts). Crossed out while it does
 // nothing on this page. Updated in place, never rebuilt (rule #365 of the root CLAUDE.md).
 import type { AdblockState, TabId } from '../../shared/api';
 import { codicon } from './iconTab';
-import { openMenu, type MenuEntry } from './menu';
+import { openFilters } from './filtersPanel';
+import { keys, openMenu, type MenuEntry } from './menu';
+import { notify } from './toasts';
 
 const shields = new Set<AdblockShield>();
 
@@ -30,6 +33,13 @@ function ago(time: number): string {
 	if (minutes < 60) return `${minutes} min ago`;
 	const hours = Math.round(minutes / 60);
 	return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+}
+
+/** The picker in a tab's page, or why there is none. */
+export async function pickOnPage(tabId: TabId, mode: 'element' | 'scan'): Promise<void> {
+	if (await window.hoverdeck.adblock.pick(tabId, mode).catch(() => false)) return;
+	const state = await window.hoverdeck.adblock.state(tabId);
+	notify(!state.available ? 'The ad blocker could not be loaded.' : !state.enabled ? 'The ad blocker is off: switch it on at the shield first.' : state.siteAllowed ? `The ad blocker is off on ${state.host}: switch it on at the shield first.` : 'Elements can be hidden on web pages only.', { timeout: 5000 });
 }
 
 export class AdblockShield {
@@ -117,6 +127,12 @@ export class AdblockShield {
 			entries.push('separator');
 		}
 		const tabId = this.tabId;
+		if (tabId && state.canPick) {
+			entries.push({ label: 'Hide an Element…', icon: 'inspect', keys: keys('⌥⇧⌘H', 'Ctrl+Alt+Shift+H'), run: () => void pickOnPage(tabId, 'element') });
+			entries.push({ label: 'Find Ads on This Page…', icon: 'search', run: () => void pickOnPage(tabId, 'scan') });
+		}
+		entries.push({ label: `My Filters${state.ownHere ? ` (${state.ownHere} on this page)` : state.ownTotal ? ` (${state.ownTotal})` : ''}`, icon: 'eye-closed', run: openFilters });
+		entries.push('separator');
 		if (state.host && tabId) {
 			entries.push({
 				label: `Block on ${state.host}`,

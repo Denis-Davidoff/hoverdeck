@@ -222,3 +222,174 @@ export class FinishTracker {
 		this._timer = undefined; this._start = undefined; this._last = undefined;
 	}
 }
+
+/** A look at the shell this long after an Enter or output: long enough for the job to have the terminal, or for the prompt to be back. */
+export const activityLookMs = 250;
+/** Output that keeps coming asks for a look at most this often. */
+export const activityGapMs = 1000;
+/** A command is looked at again this often while it says nothing: a safety net, its end normally prints a prompt. */
+export const activityPollMs = 5000;
+/** A shell that has answered before may fail to this many times in a row before it is judged by its output. */
+export const activityMissLimit = 3;
+/** Without a way to ask: output has to keep coming this long before it is work, so a redraw is not. */
+export const activityMinMs = 700;
+/** Without a way to ask: this much quiet ends it. An agent's CLI animates while it works and is still when it waits. */
+export const activityQuietMs = 2000;
+
+/** Whether a job of the shell has the terminal; `undefined` where that cannot be told. */
+export type ActivityProbe = () => Promise<boolean | undefined>;
+
+/**
+ * "Something is running in this terminal", which animates its tab. Two ways to know:
+ *
+ * - **A shell is asked** (`probe`, the terminal's foreground process group): exact, a silent
+ *   `sleep` included. Asked only after an Enter or output, and every `activityPollMs` while a
+ *   command runs, so a shell at its prompt costs nothing. A first yes is confirmed by a second
+ *   look, or every `ls` and prompt helper would flash the tab.
+ * - **An agent's own CLI has the terminal for as long as it lives**, so it is given no probe and
+ *   judged by its output: it animates while it works and is still while it waits for the user.
+ *   A shell that cannot be asked (Windows) falls back to the same rule.
+ *
+ * A leaf with injectable clock and timers, so `npm test` drives it.
+ */
+export class ActivityTracker {
+	private _active = false;
+	private _running = false;
+	private _probe: ActivityProbe | undefined;
+	/** Bumped by every start and stop: the answer to an older question is ignored. */
+	private _token = 0;
+	private _timer: unknown;
+	private _timerAt = 0;
+	private _asking = false;
+	private _askAgain = false;
+	private _askedAt = Number.NEGATIVE_INFINITY;
+	private _suspected = false;
+	/** Whether this shell has ever answered, and how often in a row it has not since. */
+	private _answered = false;
+	private _misses = 0;
+	private _burstStart: number | undefined;
+	private _lastOutput = Number.NEGATIVE_INFINITY;
+	private _typedAt = Number.NEGATIVE_INFINITY;
+	private _listener: (() => void) | undefined;
+	private readonly _now: () => number;
+	private readonly _set: (fn: () => void, ms: number) => unknown;
+	private readonly _clear: (handle: unknown) => void;
+
+	constructor(now: () => number = Date.now,
+		set: (fn: () => void, ms: number) => unknown = (fn, ms) => setTimeout(fn, ms),
+		clear: (handle: unknown) => void = handle => clearTimeout(handle as ReturnType<typeof setTimeout>)) {
+		this._now = now; this._set = set; this._clear = clear;
+	}
+
+	public get active(): boolean { return this._active; }
+
+	/** Who hears that `active` changed. Not called by `stop`, whose caller redraws anyway. */
+	public onChange(listener: (() => void) | undefined): void { this._listener = listener; }
+
+	/** A process runs in the terminal now; `probe` only for a shell. */
+	public started(probe?: ActivityProbe): void {
+		this.stop();
+		this._running = true;
+		this._probe = probe;
+		if (probe) { this._look(activityLookMs); }
+	}
+
+	/** The process ended, or the tab is gone. */
+	public stop(): void {
+		this._token++;
+		this._cancel();
+		this._running = false;
+		this._active = false;
+		this._probe = undefined;
+		this._asking = false; this._askAgain = false; this._suspected = false;
+		this._answered = false; this._misses = 0;
+		this._askedAt = Number.NEGATIVE_INFINITY;
+		this._burstStart = undefined;
+		this._lastOutput = Number.NEGATIVE_INFINITY;
+		this._typedAt = Number.NEGATIVE_INFINITY;
+	}
+
+	/** Input reached the process, whoever typed it. */
+	public input(data: string): void {
+		if (!this._running) { return; }
+		const enter = /[\r\n]/.test(data);
+		this._typedAt = enter ? Number.NEGATIVE_INFINITY : this._now();
+		if (enter && this._probe) { this._look(activityLookMs); }
+	}
+
+	/** Output arrived. */
+	public output(): void {
+		if (!this._running) { return; }
+		const now = this._now();
+		if (this._probe) {
+			this._look(Math.max(activityLookMs, this._askedAt + activityGapMs - now));
+			return;
+		}
+		// The echo of typing is not work; work already going on takes it as output.
+		if (!this._active && now - this._typedAt < finishEchoMs) { this._burstStart = undefined; return; }
+		if (this._burstStart === undefined || now - this._lastOutput >= activityQuietMs) { this._burstStart = now; }
+		this._lastOutput = now;
+		if (now - this._burstStart >= activityMinMs) { this._become(true); }
+		if (this._active) { this._endWhenQuiet(); }
+	}
+
+	private _endWhenQuiet(): void {
+		this._cancel();
+		this._timer = this._set(() => { this._timer = undefined; this._burstStart = undefined; this._become(false); }, activityQuietMs);
+	}
+
+	/** Asks in `ms`, or sooner if a sooner look is already due. */
+	private _look(ms: number): void {
+		if (this._asking) { this._askAgain = true; return; }
+		const at = this._now() + ms;
+		if (this._timer !== undefined) {
+			if (this._timerAt <= at) { return; }
+			this._cancel();
+		}
+		this._timerAt = at;
+		this._timer = this._set(() => { this._timer = undefined; void this._ask(); }, ms);
+	}
+
+	private async _ask(): Promise<void> {
+		const probe = this._probe, token = this._token;
+		if (!probe) { return; }
+		this._asking = true;
+		this._askedAt = this._now();
+		let busy: boolean | undefined;
+		try { busy = await probe(); } catch { busy = undefined; }
+		if (token !== this._token) { return; }
+		this._asking = false;
+		const again = this._askAgain;
+		this._askAgain = false;
+		if (busy === undefined && this._answered && ++this._misses < activityMissLimit) {
+			// One `ps` that failed or timed out on a busy machine says nothing about the command: what is shown stays.
+			this._look(activityGapMs);
+			return;
+		}
+		if (busy === undefined) {
+			// It cannot be asked here: judged by its output from now on.
+			this._probe = undefined;
+			if (this._active) { this._endWhenQuiet(); }
+			return;
+		}
+		this._answered = true;
+		this._misses = 0;
+		const sure = busy && (this._active || this._suspected);
+		this._suspected = busy && !sure;
+		if (this._suspected) { this._look(activityLookMs); }
+		else if (again) { this._look(activityGapMs); }
+		else if (busy) { this._look(activityPollMs); }
+		this._become(sure);
+	}
+
+	private _become(active: boolean): void {
+		if (this._active === active) { return; }
+		this._active = active;
+		this._listener?.();
+	}
+
+	private _cancel(): void {
+		if (this._timer !== undefined) { this._clear(this._timer); }
+		this._timer = undefined;
+	}
+}

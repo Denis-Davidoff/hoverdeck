@@ -12,6 +12,7 @@ import { freezeViews, thawViews } from './freeze';
 import { codicon, type TabParams } from './iconTab';
 import { keys, toggleMenu, type MenuEntry } from './menu';
 import { scheduleObscure } from './overlays';
+import { StartPage } from './startPage';
 import { notify } from './toasts';
 
 export interface BrowserPanelParams {
@@ -62,15 +63,19 @@ export function relayoutBrowsers(): void {
 	}
 }
 
-/** Who takes ⌘L instead of the panel's own bar: the sidebar, while it shows the tabs. */
-let addressFocus: ((id: TabId) => boolean) | undefined;
+/**
+ * The title bar's address (addressBar.ts), which stands for a panel's own bar while that is hidden:
+ * without the tab bars, the usual look.
+ */
+let titleAddress: { focus(): void; say(text: string): void } | undefined;
+const ownBarShown = (): boolean => document.body.classList.contains('tab-bars');
 /** What the address bar suggests (main.ts's `addressCandidates`; set there to avoid an import cycle). */
 let addressCandidates: () => Candidate[] = () => [];
 export function setAddressCandidates(source: () => Candidate[]): void {
 	addressCandidates = source;
 }
-export function setAddressFocus(handler: (id: TabId) => boolean): void {
-	addressFocus = handler;
+export function setTitleAddress(address: { focus(): void; say(text: string): void }): void {
+	titleAddress = address;
 }
 
 /** Every open browser tab's page, for the New Tab box ("Switch to Tab"). */
@@ -80,6 +85,16 @@ export function openPages(): { id: TabId; url: string; title: string; favicon?: 
 
 export function browserPanel(id: TabId): BrowserPanel | undefined {
 	return live.get(id);
+}
+
+/**
+ * The keyboard to a tab's page, or to the field of an empty tab, which has no page to give it to.
+ * With `leaving` the tab was just sent to an address, though its state may not say so yet.
+ */
+export function focusPage(id: TabId, leaving = false): void {
+	if (leaving || !live.get(id)?.focusStart()) {
+		window.hoverdeck.browser.focus(id);
+	}
 }
 
 /** Pictures of the pages while their views are hidden (a tab drag); `undefined` ends it. */
@@ -149,6 +164,21 @@ export class BrowserPanel implements IContentRenderer {
 	private readonly errorBox = document.createElement('div');
 	private readonly errorText = document.createElement('p');
 	private readonly hint = document.createElement('div');
+	/** What an empty tab shows in place of its page. */
+	private readonly start = new StartPage({
+		candidates: () => addressCandidates(),
+		go: async (input) => {
+			const error = await window.hoverdeck.browser.navigate(this.id, input);
+			if (!error) {
+				focusPage(this.id, true);
+			}
+			return error;
+		},
+		switchTo: (id) => {
+			this.container?.getPanel(id)?.api.setActive();
+			window.hoverdeck.browser.focus(id);
+		},
+	});
 	private readonly zoomBadge = document.createElement('button');
 	private readonly promptBox = document.createElement('div');
 	private readonly findBar = document.createElement('div');
@@ -204,7 +234,7 @@ export class BrowserPanel implements IContentRenderer {
 		retry.textContent = 'Try again';
 		retry.addEventListener('click', () => window.hoverdeck.browser.reload(this.id));
 		this.errorBox.append(this.errorText, retry);
-		this.stage.append(this.shot, this.errorBox);
+		this.stage.append(this.start.element, this.shot, this.errorBox);
 		this.buildDevtools();
 		this.body.className = `browser-body dock-${dockSide()}`;
 		this.body.append(this.stage, this.splitter, this.devtoolsPane);
@@ -235,7 +265,7 @@ export class BrowserPanel implements IContentRenderer {
 			} else if (event.key === 'Escape') {
 				this.editing = false;
 				this.renderAddress();
-				window.hoverdeck.browser.focus(this.id);
+				focusPage(this.id);
 			}
 		});
 		const suggest = attachAddressSuggest(this.address, this.address, {
@@ -268,19 +298,36 @@ export class BrowserPanel implements IContentRenderer {
 		this.observer.observe(this.devtoolsStage);
 		const visibility = params.api.onDidVisibilityChange(() => this.scheduleLayout());
 		const dimensions = params.api.onDidDimensionsChange(() => this.scheduleLayout());
-		this.disposers.push(() => visibility.dispose(), () => dimensions.dispose());
+		// An empty tab coming to the front is there to be typed in. On the next frame, as a terminal
+		// does: dockview activates on `pointerdown`, before the mouse's own change of focus.
+		const active = params.containerApi.onDidActivePanelChange(({ panel }) => {
+			if (panel?.id === this.id && this.start.shown) {
+				requestAnimationFrame(() => this.focusStart());
+			}
+		});
+		this.disposers.push(() => visibility.dispose(), () => dimensions.dispose(), () => active.dispose());
 		this.setTab({ icon: 'globe' });
 		this.renderButtons();
 		this.renderPrompts();
 		this.scheduleLayout();
 		if (!options.input && !options.adopted) {
-			requestAnimationFrame(() => this.focusAddress());
+			this.start.show(true);
+			requestAnimationFrame(() => this.focusStart());
 		}
 	}
 
+	/** Focuses the field of an empty tab in front; answers whether it is one. */
+	focusStart(): boolean {
+		if (!this.start.shown || this.container?.activePanel?.id !== this.id || behind(this.stage)) {
+			return false;
+		}
+		this.start.focus();
+		return true;
+	}
+
 	focusAddress(): void {
-		// The sidebar holds the address while it shows the tabs; this bar is hidden then.
-		if (addressFocus?.(this.id)) {
+		if (!ownBarShown() && titleAddress) {
+			titleAddress.focus();
 			return;
 		}
 		focusField(this.address, true);
@@ -295,7 +342,7 @@ export class BrowserPanel implements IContentRenderer {
 		}
 		this.editing = false;
 		this.address.blur();
-		window.hoverdeck.browser.focus(this.id);
+		focusPage(this.id, true);
 	}
 
 	/** Its page, once it has one (an address and a title). */
@@ -329,6 +376,16 @@ export class BrowserPanel implements IContentRenderer {
 		}
 		if (!!previous?.error !== !!state.error) {
 			this.scheduleLayout();
+		}
+		if (state.empty !== this.start.shown) {
+			this.start.show(state.empty);
+			this.scheduleLayout();
+			// Back to the empty tab: its field takes the keyboard the page had, unless the user is
+			// writing somewhere else (the chat is a frame).
+			const at = document.activeElement;
+			if (state.empty && !(at instanceof HTMLInputElement || at instanceof HTMLTextAreaElement || at instanceof HTMLIFrameElement)) {
+				this.focusStart();
+			}
 		}
 		if (previous?.devtools !== state.devtools) {
 			this.devtoolsPane.hidden = !state.devtools;
@@ -477,7 +534,11 @@ export class BrowserPanel implements IContentRenderer {
 
 	async copyAddress(): Promise<void> {
 		if (await window.hoverdeck.browser.copyAddress(this.id)) {
-			this.say('Address copied.');
+			if (!ownBarShown() && titleAddress) {
+				titleAddress.say('Address copied.');
+			} else {
+				this.say('Address copied.');
+			}
 		}
 	}
 
@@ -498,7 +559,7 @@ export class BrowserPanel implements IContentRenderer {
 	/** Where this tab's views are on screen; nothing when they are not shown. */
 	areas(): DOMRect[] {
 		const rects: DOMRect[] = [];
-		if (!this.api?.isVisible || !this.stage.isConnected || this.state?.error || behind(this.stage)) {
+		if (!this.api?.isVisible || !this.stage.isConnected || this.state?.error || this.start.shown || behind(this.stage)) {
 			return rects;
 		}
 		for (const area of this.state?.devtools ? [this.stage, this.devtoolsStage] : [this.stage]) {
@@ -661,8 +722,8 @@ export class BrowserPanel implements IContentRenderer {
 	}
 
 	private measure(area: HTMLElement): Rect | null {
-		// An error is drawn in HTML, so the page must not cover it.
-		if (!this.api?.isVisible || !area.isConnected || (area === this.stage && this.state?.error) || behind(area)) {
+		// An error and an empty tab's field are drawn in HTML, so the page must not cover them.
+		if (!this.api?.isVisible || !area.isConnected || (area === this.stage && (this.state?.error || this.start.shown)) || behind(area)) {
 			return null;
 		}
 		const box = area.getBoundingClientRect();

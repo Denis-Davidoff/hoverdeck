@@ -159,7 +159,6 @@ export class McpServer implements vscode.Disposable {
 	private readonly _calls = new Map<string, AbortController>();
 
 	private readonly _tools: readonly Tool[];
-	private readonly _brokerTools: readonly Tool[];
 	private readonly _editor = new EditorTools();
 
 	/**
@@ -217,9 +216,9 @@ export class McpServer implements vscode.Disposable {
 		this._sessionKinds = sessionKinds;
 		// Hints and icons are attached here, from one table, so a tool added to
 		// `_buildTools` cannot ship without them: `toolMeta.test.ts` fails first.
-		this._brokerTools = brokerTools(id => !!this._chat?.target?.tabOf(id))
-			.map(tool => ({ ...tool, annotations: toolHints[tool.name], icons: toolIcons(tool.name) }));
-		this._tools = this._buildTools().map(tool => ({ ...tool, annotations: toolHints[tool.name], icons: toolIcons(tool.name) }));
+		// The broker tools are listed only to a chat's own agent (`X-AI-Browser-Chat`) and act only on
+		// connections the user shared with that chat; see `brokerTools.ts`.
+		this._tools = [...this._buildTools(), ...brokerTools(id => !!this._chat?.target?.tabOf(id))].map(tool => ({ ...tool, annotations: toolHints[tool.name], icons: toolIcons(tool.name) }));
 		this._promptPortValue = this._promptPort();
 		this._prompts = browserPrompts(this._promptPortValue);
 	}
@@ -666,14 +665,6 @@ export class McpServer implements vscode.Disposable {
 			protocolVersion,
 			prompts: caller ? [...this._prompts, ...skillPromptsFor(this._promptPortValue, caller)] : this._prompts,
 		};
-	}
-
-	/** Broker calls stay inside the host and never enter the HTTP dispatcher. */
-	public dispatchBroker(chatId: string, method: 'tools/list' | 'tools/call', params: Record<string, unknown>, signal: AbortSignal) {
-		const caller: Caller = { kind: 'openrouter', chatId };
-		return dispatch({ jsonrpc: '2.0', id: 1, method, params }, {
-			...this._context('2025-03-26', caller), tools: this._brokerTools,
-		}, caller, signal);
 	}
 
 	private _buildTools(): readonly Tool[] {

@@ -16,20 +16,35 @@ function fakeStore(granted: string[]) {
 	return { revoked, hasGrants: (id: string) => granted.includes(id) && !revoked.includes(id), revokeChat: (id: string) => { revoked.push(id); } };
 }
 
-test('picking another agent takes the shares of tabs no longer on OpenRouter back, and only theirs', () => {
-	const store = fakeStore(['fresh', 'router', 'other']);
-	const tabs = [{ chat: { id: 'fresh' }, agent: 'claude' }, { chat: { id: 'router' }, agent: 'openrouter' }, { chat: { id: 'other' }, agent: 'codex' }];
-	const host = { _tabs: tabs, _tabAgent: (tab: { agent: string }) => tab.agent };
-	method('_revokeBrokersOffOpenRouter', { brokerStore: () => store }).call(host);
-	assert.deepEqual(store.revoked, ['fresh', 'other']);
+test('every agent of a tab with shares is told to call broker_list, by its suffix', () => {
+	const store = fakeStore(['c']);
+	const context = method('_pinnedMcpContext', { brokerStore: () => store, mcpPinContext: () => '', plainInPrompt: (text: string) => text, mcpServerName: () => 'hoverdeck' });
+	const tab = { chat: { id: 'c' }, mcpPins: [] };
+	for (const agent of ['openrouter', 'claude', 'codex', 'gemini']) {
+		assert.match(context.call({ _tabAgent: () => agent }, tab), /name ends in broker_list on the hoverdeck MCP server/);
+	}
+	assert.equal(context.call({ _tabAgent: () => 'claude' }, { chat: { id: 'unshared' }, mcpPins: [] }), undefined);
 });
 
-test('only an OpenRouter tab is told to call broker_list', () => {
-	const store = fakeStore(['c']);
-	const context = method('_pinnedMcpContext', { brokerStore: () => store, mcpPinContext: () => '', plainInPrompt: (text: string) => text });
-	const tab = { chat: { id: 'c' }, mcpPins: [] };
-	assert.match(context.call({ _tabAgent: () => 'openrouter' }, tab), /broker_list/);
-	assert.equal(context.call({ _tabAgent: () => 'claude' }, tab), undefined);
+test('sharing is refused while the MCP server is off, whatever the agent', async () => {
+	const posted: { feedback?: string }[] = [];
+	const granted: string[] = [];
+	const store = {
+		onChange: () => ({ dispose() {} }),
+		snapshot: async (chatId: string) => ({ chatId, connections: [], granted: [], activity: [] }),
+		grant: async (_chat: string, id: string) => { granted.push(id); },
+	};
+	const host = (server: unknown) => ({
+		_chromeCommand: new AsyncLocalStorage(), _view: {}, _blocked: () => undefined, _disposed: false, _active: { chat: { id: 'c' } },
+		_subscriptions: [] as unknown[], _brokersWatching: true, _context: { secrets: {}, globalState: {} },
+		_browserServer: () => server, _postMessage(message: { feedback?: string }) { posted.push(message); },
+	});
+	const brokers = method('_brokers', { brokerStore: () => store, setupBroker: () => 'no', vscode: {}, mcpServerName: () => 'hoverdeck' });
+	await brokers.call(host(undefined), { type: 'brokers', action: 'grant', chatId: 'c', id: 'db' });
+	assert.deepEqual(granted, []);
+	assert.match(posted.at(-1)?.feedback ?? '', /MCP server, which is off/);
+	await brokers.call(host({ url: 'http://127.0.0.1:1/mcp', token: 't' }), { type: 'brokers', action: 'grant', chatId: 'c', id: 'db' });
+	assert.deepEqual(granted, ['db']);
 });
 
 test('a broker change made inside a Chrome or website command reaches the view, never that command', async () => {
@@ -45,7 +60,7 @@ test('a broker change made inside a Chrome or website command reaches the view, 
 		_subscriptions: [] as unknown[], _brokersWatching: false, _context: { secrets: {}, globalState: {} },
 		_postMessage(message: { type: string }) { posted.push({ message, inCommand: !!scope.getStore() }); },
 	};
-	const brokers = method('_brokers', { brokerStore: () => store, setupBroker: () => 'no', vscode: {} });
+	const brokers = method('_brokers', { brokerStore: () => store, setupBroker: () => 'no', vscode: {}, mcpServerName: () => 'hoverdeck' });
 	await brokers.call(host, { type: 'brokers', action: 'load', chatId: 'c' });
 	posted.length = 0;
 	// A broker call in a turn started from Chrome: the store announces the change inside that scope.

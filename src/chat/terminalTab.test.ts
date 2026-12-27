@@ -412,3 +412,48 @@ suite('TerminalSet moves', () => {
 		assert.notStrictEqual(set.front, 'b');
 	});
 });
+
+suite('TerminalTab, something running in it', () => {
+	const fake = () => {
+		const calls: string[] = [];
+		let listener: (() => void) | undefined;
+		const activity = {
+			active: false, probe: undefined as (() => Promise<boolean | undefined>) | undefined,
+			onChange(l: (() => void) | undefined) { listener = l; },
+			started(probe?: () => Promise<boolean | undefined>) { calls.push('started'); activity.probe = probe; },
+			input(data: string) { calls.push(`input:${data}`); }, output() { calls.push('output'); },
+			stop() { calls.push('stop'); activity.active = false; },
+			set(active: boolean) { activity.active = active; listener?.(); },
+		};
+		return { activity, calls };
+	};
+	const gate = { allowed: true, setAllowed: () => undefined, userInput: () => undefined, userTypedMsAgo: () => undefined, checkAgentInput: () => ({ ok: true as const }), agentTyped: () => undefined, agentActive: () => false, agentActiveUntil: () => undefined };
+	const unread = { unread: false, output: () => false, clear: () => false };
+	const open = async (agent?: 'claude') => {
+		const f = fake();
+		let handlers!: TerminalHandlers;
+		let changed = 0;
+		const session = Object.assign(new FakeSession(), { foregroundBusy: async () => true });
+		const tab = new TerminalTab('t1', 'T', '/work', agent, async h => { handlers = h; return { session }; }, () => undefined, () => { changed++; }, { controls: { gate, unread, activity: f.activity } });
+		await tab.start();
+		return { ...f, tab, handlers, changed: () => changed };
+	};
+
+	test('the summary says so while it lasts, and each change redraws the strip', async () => {
+		const r = await open();
+		assert.strictEqual('working' in r.tab.summary(), false);
+		r.activity.set(true);
+		assert.strictEqual(r.tab.summary().working, true);
+		assert.strictEqual(r.changed(), 1);
+		r.tab.input('a\r'); r.tab.agentInput('b\r'); r.tab.remoteInput('c\r');
+		r.handlers.onData('x', 1);
+		assert.deepStrictEqual(r.calls.slice(-4), ['input:a\r', 'input:b\r', 'input:c\r', 'output']);
+		r.handlers.onExit(0);
+		assert.strictEqual('working' in r.tab.summary(), false, 'an ended process runs nothing');
+	});
+
+	test('a shell is asked who has the terminal, an agent CLI is not', async () => {
+		assert.strictEqual(await (await open()).activity.probe?.(), true);
+		assert.strictEqual((await open('claude')).activity.probe, undefined);
+	});
+});

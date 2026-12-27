@@ -19,6 +19,7 @@ import { Channel, type BrowserTabOpened, type BrowserTabState, type DownloadActi
 import { MiniWindow } from './miniWindow';
 import { SnapshotStore, type Snapshot } from './snapshotStore';
 import { blankPage, isExternal, isOpenable, isPageNavigable, resolveInput, searchUrl } from './address';
+import { adBlocker } from './adblock';
 import { extensionStore } from './extensions';
 import { extensionHost } from './extensionApi';
 import { webStoreId } from './webStore';
@@ -79,6 +80,10 @@ interface Tab {
 	devtoolsRect: Rect | null;
 	/** Its page is in a mini window of its own, not in this window (`popOut`). */
 	mini?: MiniWindow;
+	/** A page opened it (`window.open`): its blank page is that page's to write into, never an empty tab. */
+	popup?: boolean;
+	/** The keyboard was meant for this page while its view was hidden: given when it shows, until then. */
+	focusUntil?: number;
 	/** The page is in its own full screen (`requestFullscreen`): it takes the whole window. */
 	fullscreen?: boolean;
 	/** The window was already full screen when the page last took the screen: leaving is ours to do. */
@@ -655,7 +660,7 @@ export class BrowserTabs {
 					const adopted = (options as { webContents?: WebContents }).webContents;
 					const child = adopted ? new WebContentsView({ webContents: adopted }) : new WebContentsView({ webPreferences: tabPreferences() });
 					const owner = o();
-					owner.adopt(childId, child);
+					owner.adopt(childId, child).popup = true;
 					if (!adopted) {
 						void child.webContents.loadURL(details.url || blankPage).catch(() => {});
 					}
@@ -866,7 +871,7 @@ export class BrowserTabs {
 		});
 		wc.on('zoom-changed', (_event, direction) => o().zoom(tab.id, direction === 'in' ? 'in' : 'out'));
 		wc.on('context-menu', (_event, params) => {
-			showContextMenu(o().window, wc, params, {
+			void showContextMenu(o().window, wc, params, {
 				openInMini: (url) => void o().openInMini(url),
 				step: (delta) => o().step(tab.id, delta),
 				openInNewTab: (url) => o().send(Channel.OpenUrl, { openerId: tab.id, url, background: true }),
@@ -877,6 +882,7 @@ export class BrowserTabs {
 					o().showDevtools(tab, true);
 					wc.inspectElement(x, y);
 				},
+				...(adBlocker()?.canPick(wc) ? { hide: (mode: 'element' | 'scan', x: number, y: number) => void adBlocker()?.pick(wc, mode, { x, y }) } : {}),
 			}, extensionHost()?.contextMenuItems(wc, params));
 		});
 	}
@@ -1047,10 +1053,14 @@ export class BrowserTabs {
 
 	private stateOf(tab: Tab): BrowserTabState {
 		const wc = tab.view.webContents;
+		const url = wc.getURL();
+		// With DevTools open the blank page itself is what the user looks at.
+		const empty = (!url || url === blankPage) && !tab.popup && !tab.error && !tab.devtools;
 		return {
 			id: tab.id,
-			url: wc.getURL(),
-			title: wc.getTitle(),
+			url,
+			// A blank page's title is its address; an empty tab is "New Tab" (the renderer's word).
+			title: empty ? '' : wc.getTitle(),
 			favicon: tab.favicon,
 			loading: tab.shownLoading ?? wc.isLoading(),
 			canGoBack: wc.navigationHistory.canGoBack(),
@@ -1059,6 +1069,7 @@ export class BrowserTabs {
 			zoom: Math.round(wc.getZoomFactor() * 100),
 			unresponsive: !!tab.unresponsive,
 			devtools: !!tab.devtools,
+			empty,
 		};
 	}
 
@@ -1105,6 +1116,13 @@ export class BrowserTabs {
 			view.setVisible(true);
 		};
 		put(tab.view, tab.rect);
+		if (tab.focusUntil && tab.view.getVisible()) {
+			const due = Date.now() < tab.focusUntil && this.activeId === tab.id;
+			tab.focusUntil = undefined;
+			if (due) {
+				tab.view.webContents.focus();
+			}
+		}
 		if (this.covering?.tab === tab) {
 			if (tab.view.getVisible() && tab.rect) {
 				this.cover?.setBounds(tab.view.getBounds());
@@ -1184,8 +1202,9 @@ export class BrowserTabs {
 	}
 
 	act(id: TabId, action: 'back' | 'forward' | 'reload' | 'hardReload' | 'stop' | 'focus' | 'stopFind'): void {
-		const wc = this.tabs.get(id)?.view.webContents;
-		if (!wc || wc.isDestroyed()) {
+		const tab = this.tabs.get(id);
+		const wc = tab?.view.webContents;
+		if (!tab || !wc || wc.isDestroyed()) {
 			return;
 		}
 		switch (action) {
@@ -1205,7 +1224,13 @@ export class BrowserTabs {
 				wc.stop();
 				break;
 			case 'focus':
-				wc.focus();
+				// A hidden view hands the keyboard straight back (`giveFocusBack`). An empty tab's is
+				// hidden until its first address, so the page gets it as it comes on screen.
+				if (tab.view.getVisible() || tab.mini) {
+					wc.focus();
+				} else {
+					tab.focusUntil = Date.now() + 1000;
+				}
 				break;
 			case 'stopFind':
 				wc.stopFindInPage('clearSelection');

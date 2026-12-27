@@ -1,4 +1,4 @@
-import { brokerFileLimit, type BrokerForm, type BrokerKind, type BrokerRequest, type BrokerSnapshot, type BrokerSummary } from '../src/brokers/brokerTypes';
+import { brokerFileLimit, type BrokerDetails, type BrokerForm, type BrokerKind, type BrokerRequest, type BrokerSnapshot, type BrokerSummary } from '../src/brokers/brokerTypes';
 import { initTheme, getThemePreference, setThemePreference, type ThemePreference } from './uiTheme';
 import { initChatAppearance, getChatFileIcons, setChatFileIcons } from './chatAppearance';
 import { overlayBounds, fitOverlay, anchoredOverlay } from './overlayPosition';
@@ -736,11 +736,19 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) { re
 // The folder icon and the path open the same popup, so they are one control with one hover (asked for).
 const workdirPicker = el('div', { class: 'workdir-picker' }, workdirButton, workdirSummary);
 const workdirFooter = el('div', { class: 'workdir-status' }, workdirPicker, gitStatus);
+// A failed commit: one compact card — icon, "Commit failed", the reason cut to two lines
+// (a click unfolds the rest), then Fix and ×. Asked for: the reason used to be the whole
+// CLI command line in red, taller than the composer.
 const commitNoticeText = el('span', { class: 'git-commit-notice-text' });
-const commitFix = button(['Fix with current model'], { class: 'git-commit-fix' });
-const commitDismiss = button([icon('close')], { class: 'ghost round', title: 'Dismiss commit result' });
+const commitNoticeBody = el('div', { class: 'git-commit-notice-body' }, el('span', { class: 'git-commit-notice-title' }, 'Commit failed'), commitNoticeText);
+commitNoticeBody.addEventListener('click', () => {
+	if (window.getSelection()?.toString()) { return; }
+	commitNotice.classList.toggle('expanded');
+});
+const commitFix = button([icon('sparkle'), 'Fix'], { class: 'git-commit-fix' });
+const commitDismiss = button([icon('close')], { class: 'ghost round git-commit-dismiss', title: 'Dismiss' });
 commitDismiss.setAttribute('aria-label', 'Dismiss commit result');
-const commitNotice = el('div', { class: 'git-commit-notice' }, commitNoticeText, commitFix, commitDismiss);
+const commitNotice = el('div', { class: 'git-commit-notice' }, el('span', { class: 'git-commit-notice-icon codicon codicon-error' }), commitNoticeBody, commitFix, commitDismiss);
 commitNotice.setAttribute('role', 'status');
 commitNotice.setAttribute('aria-live', 'polite');
 commitNotice.hidden = true;
@@ -1540,13 +1548,17 @@ let brokerSnapshot: BrokerSnapshot | undefined;
 let brokerFeedback: { text: string; tone: 'ok' | 'error' } | undefined;
 let brokerFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
 let requestedBrokerChat: string | undefined;
-let brokerSharingAvailable = false;
 let brokerSettingsList: HTMLElement | undefined;
 let brokerFormSlot: HTMLElement | undefined;
 let brokerSaveSequence = 0;
 let brokerSaveReply: ((save: { requestId: string; ok: boolean }, feedback?: string) => void) | undefined;
+/** The connection whose Edit was pressed, until its details arrive; a later press or a closed form drops it. */
+let brokerEditWanted: string | undefined;
 /** The result of Check per connection, shown on its own row: two checks can run at once. */
 const brokerChecks = new Map<string, 'checking' | 'ok' | 'failed'>();
+/** The Check each row waits for; an answer to another one (asked before an edit) is dropped. */
+const brokerCheckWanted = new Map<string, string>();
+let brokerCheckSequence = 0;
 
 /**
  * Both lists are rebuilt whole on every snapshot, and a broker call by the agent sends one. A
@@ -1601,6 +1613,7 @@ function setBrokerFeedback(text: string | undefined, tone: 'ok' | 'error' = 'err
 
 function closeBrokerForm(): void {
 	brokerSaveReply = undefined;
+	brokerEditWanted = undefined;
 	if (brokerFormSlot) {
 		brokerFormSlot.querySelector('form')?.reset();
 		brokerFormSlot.replaceChildren();
@@ -1643,11 +1656,27 @@ function brokerSettingsSummary(): HTMLElement {
 			el('span', { text: 'Passwords and keys stay in VS Code\'s secret storage. A chat\'s agent sees only a connection\'s name and action, and only after you share it from the chat\'s Brokers tab — for one hour.' })));
 }
 
-function showBrokerForm(kind: BrokerKind, chatId: string): void {
+/** Asks the host for a connection's fields; the form opens when they arrive (`message.details`). */
+function editBroker(id: string, chatId: string): void {
+	if (!brokerFormSlot || state?.chatId !== chatId) { return; }
+	closeBrokerForm();
+	brokerEditWanted = id;
+	setBrokerFeedback(undefined);
+	post({ type: 'brokers', action: 'details', chatId, id });
+}
+
+/**
+ * The add form, or with `edit` the same form filled with a saved connection. The password, key,
+ * passphrase and certificate are never sent back to the view: left empty they keep what is saved.
+ */
+function showBrokerForm(kind: BrokerKind, chatId: string, edit?: BrokerDetails): void {
 	const slot = brokerFormSlot;
 	if (!slot || state?.chatId !== chatId || gate('brokers').s !== 'on') { return; }
 	closeBrokerForm();
+	if (edit && edit.kind !== kind) { return; }
 	const type = brokerType(kind);
+	const returnFocus = () => brokerSettingsList?.querySelector<HTMLElement>(edit
+		? `[data-broker-focus="${CSS.escape('edit:' + edit.id)}"]` : `.broker-add[data-kind="${kind}"]`)?.focus();
 	type Span = 'full' | 'half' | 'wide' | 'narrow';
 	const label = (title: string, control: HTMLElement, options: { span?: Span; hint?: string; optional?: boolean } = {}) => el('label', { class: `broker-form-field span-${options.span ?? 'full'}` },
 		el('span', { class: 'broker-form-label-row' },
@@ -1665,16 +1694,16 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 		return control;
 	};
 	/** A file picker drawn as a button and the chosen name; the input itself stays the label's control. */
-	const fileField = (required: boolean) => {
+	const fileField = (required: boolean, empty = 'No file chosen') => {
 		const control = el('input', { class: 'broker-file-input' });
 		control.type = 'file';
 		control.required = required;
-		const name = el('span', { class: 'broker-file-name', text: 'No file chosen' });
+		const name = el('span', { class: 'broker-file-name', text: empty });
 		const wrap = el('span', { class: 'broker-file' }, control,
 			el('span', { class: 'broker-file-button' }, icon('folder-opened'), 'Choose file…'), name);
 		control.addEventListener('change', () => {
 			const file = control.files?.[0];
-			name.textContent = file ? `${file.name} · ${file.size < 1024 ? `${file.size} B` : `${(file.size / 1024).toFixed(1)} KB`}` : 'No file chosen';
+			name.textContent = file ? `${file.name} · ${file.size < 1024 ? `${file.size} B` : `${(file.size / 1024).toFixed(1)} KB`}` : empty;
 			wrap.classList.toggle('chosen', !!file);
 		});
 		return { control, wrap };
@@ -1693,9 +1722,20 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 	username.placeholder = kind === 'postgres' ? 'app_user' : 'deploy';
 	const database = field('text', true, 128);
 	database.placeholder = 'app';
-	const password = field('password', true, 4096);
+	const password = field('password', !edit, 4096);
 	password.autocomplete = 'new-password';
-	const certificate = fileField(false);
+	if (edit) { password.placeholder = 'Unchanged — type to replace'; }
+	const savedCa = edit?.kind === 'postgres' && edit.hasCa;
+	const certificate = fileField(false, savedCa ? 'Saved certificate kept' : 'No file chosen');
+	/** Edit only, with a certificate saved: drop it and use the system certificates. */
+	const removeCa = el('input', { class: 'broker-remove-ca-input' });
+	removeCa.type = 'checkbox';
+	const removeCaToggle = el('label', { class: 'broker-remove-ca span-full' }, removeCa, el('span', { text: 'Remove the saved certificate and use the system ones' }));
+	removeCaToggle.hidden = !savedCa;
+	certificate.control.addEventListener('change', () => {
+		if (certificate.control.files?.length) { removeCa.checked = false; }
+		removeCaToggle.hidden = !savedCa || !!certificate.control.files?.length || !tls.checked;
+	});
 	/** Off by default: queries run in a read-only transaction. On, they are committed. */
 	const writes = el('input', { class: 'broker-writes-input' });
 	writes.type = 'checkbox';
@@ -1712,6 +1752,17 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 			el('strong', { text: 'Allow changes' }),
 			el('span', { class: 'broker-form-hint', text: 'Off: every query runs in a read-only transaction. On: INSERT, UPDATE, DELETE and schema changes are committed.' }),
 			writesWarning));
+	/** On by default: TLS with the server's certificate checked. Off sends the password and the rows unencrypted. */
+	const tls = el('input', { class: 'broker-tls-input' });
+	tls.type = 'checkbox';
+	tls.checked = true;
+	const tlsWarning = el('span', { class: 'broker-tls-warning', text: 'The password and every row travel unencrypted. Use it only on a local or trusted network.' });
+	tlsWarning.hidden = true;
+	const tlsToggle = el('label', { class: 'broker-tls span-full' }, tls,
+		el('span', { class: 'broker-writes-text' },
+			el('strong', { text: 'Use SSL/TLS' }),
+			el('span', { class: 'broker-form-hint', text: 'The server\'s certificate is checked. Turn it off for a server that does not offer SSL.' }),
+			tlsWarning));
 	const fingerprint = field('text', true, 60);
 	fingerprint.placeholder = 'SHA256:…';
 	// `pattern` is compiled with the `v` flag, where an unescaped `/` in a class is an error and the
@@ -1719,9 +1770,10 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 	fingerprint.pattern = '\\s*SHA256:[A-Za-z0-9+\\/]{43}=*\\s*';
 	fingerprint.title = 'SHA256: followed by 43 characters, as ssh-keygen -l prints it.';
 	fingerprint.classList.add('mono');
-	const privateKey = fileField(true);
+	const privateKey = fileField(!edit, edit ? 'Saved key kept' : 'No file chosen');
 	const passphrase = field('password', false, 4096);
 	passphrase.autocomplete = 'new-password';
+	if (edit?.kind === 'ssh' && edit.hasPassphrase) { passphrase.placeholder = 'Unchanged'; }
 	const actionName = field('text', true, 120);
 	actionName.placeholder = 'Service status';
 	const command = field('text', true, 4096);
@@ -1731,26 +1783,56 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 	status.setAttribute('role', 'status');
 	const cancel = button(['Cancel'], { class: 'broker-secondary' });
 	cancel.addEventListener('click', closeBrokerForm);
-	const save = button(['Save connection'], { class: 'broker-primary' });
+	const saveLabel = edit ? 'Save changes' : 'Save connection';
+	const save = button([saveLabel], { class: 'broker-primary' });
+	const certificateField = label('TLS CA certificate', certificate.wrap, { optional: true, hint: savedCa ? 'Choose a file to replace the saved certificate.' : 'The system certificates are used when none is chosen.' });
+	/** Without TLS the certificate means nothing, so its fields go; a saved one is kept for when TLS comes back. */
+	const syncTls = () => {
+		tlsWarning.hidden = tls.checked;
+		tlsToggle.classList.toggle('off', !tls.checked);
+		certificateField.hidden = !tls.checked;
+		removeCaToggle.hidden = !tls.checked || !savedCa || !!certificate.control.files?.length;
+	};
+	tls.addEventListener('change', syncTls);
 	const dismiss = brokerIconButton('close', 'Cancel', closeBrokerForm, 'broker-form-close');
+	if (edit) {
+		name.value = edit.name;
+		host.value = edit.host;
+		port.value = String(edit.port);
+		username.value = edit.username;
+		if (edit.kind === 'postgres') {
+			database.value = edit.database;
+			writes.checked = edit.writes;
+			writes.dispatchEvent(new Event('change'));
+			tls.checked = !edit.noTls;
+			syncTls();
+		} else {
+			fingerprint.value = edit.fingerprint;
+			actionName.value = edit.action;
+			command.value = edit.command;
+		}
+	}
 	const grid = el('div', { class: 'broker-form-grid' },
 		label('Connection name', name, { hint: 'How it is listed, and the name the agent sees.' }),
 		label('Hostname or IP', host, { span: 'wide' }), label('Port', port, { span: 'narrow' }),
 		...(kind === 'postgres'
 			? [label('Database', database, { span: 'half' }), label('User', username, { span: 'half' }),
 				el('div', { class: 'broker-form-note span-full' }, icon('info'), el('span', { text: 'The agent can do no more than this user may: give it the rights you want in the database itself. A superuser, or a user that may run programs or use files on the server, is refused while changes are not allowed.' })),
-				label('Password', password),
+				label('Password', password, edit ? { hint: 'Leave empty to keep the saved password.' } : {}),
 				writesToggle,
-				label('TLS CA certificate', certificate.wrap, { optional: true, hint: 'The system certificates are used when none is chosen.' })]
+				tlsToggle,
+				certificateField,
+				removeCaToggle]
 			: [label('SSH username', username),
 				label('Host key fingerprint', fingerprint, { hint: 'Read it with: ssh-keyscan HOST | ssh-keygen -lf -' }),
-				label('Private key', privateKey.wrap, { span: 'half' }), label('Key passphrase', passphrase, { span: 'half', optional: true }),
+				label('Private key', privateKey.wrap, { span: 'half', ...(edit ? { hint: 'Choose a file to replace the saved key.' } : {}) }),
+				label('Key passphrase', passphrase, { span: 'half', optional: true, ...(edit ? { hint: 'Empty keeps the saved one, unless a new key is chosen.' } : {}) }),
 				el('div', { class: 'broker-form-divider span-full' }, el('span', { text: 'What the agent may run' })),
 				label('Action name', actionName, { hint: 'The name the agent sees and asks for.' }),
 				label('Fixed SSH command', command, { hint: 'Runs exactly as written whenever the agent uses this action. The agent cannot change it.' })]));
 	const head = el('div', { class: 'broker-form-head' }, brokerTile(type.icon, kind),
 		el('div', { class: 'broker-form-title' },
-			el('h3', { text: kind === 'postgres' ? 'New Postgres connection' : 'New SSH connection' }),
+			el('h3', { text: `${edit ? 'Edit' : 'New'} ${type.label} connection` }),
 			subtitle),
 		dismiss);
 	const form = el('form', { class: 'broker-form' }, head, grid, status, el('div', { class: 'broker-form-actions' }, cancel, save));
@@ -1769,24 +1851,33 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 		save.replaceChildren(codiconSpinner(), 'Saving…');
 		status.textContent = '';
 		delete status.dataset.tone;
-		const restore = () => { save.disabled = false; save.removeAttribute('aria-busy'); save.replaceChildren('Save connection'); };
+		const restore = () => { save.disabled = false; save.removeAttribute('aria-busy'); save.replaceChildren(saveLabel); };
 		void (async () => {
 			const base = { name: name.value, host: host.value, port: port.value, username: username.value };
 			const payload: BrokerForm = kind === 'postgres'
-				? { ...base, kind, database: database.value, password: password.value, ca: await readUpload(certificate.control), writes: writes.checked }
+				? { ...base, kind, database: database.value, password: password.value, ca: tls.checked ? await readUpload(certificate.control) : undefined, writes: writes.checked,
+					...(removeCa.checked && !removeCaToggle.hidden ? { removeCa: true } : {}), ...(tls.checked ? {} : { noTls: true }) }
 				: { ...base, kind, fingerprint: fingerprint.value, action: actionName.value, command: command.value,
 					passphrase: passphrase.value, privateKey: await readUpload(privateKey.control) ?? '' };
 			if (!form.isConnected || state?.chatId !== chatId) { return; }
 			const requestId = String(++brokerSaveSequence);
+			// What was typed or chosen as a secret is cleared when the form is sent; a refusal asks for it again.
+			const again = kind === 'postgres' ? (!edit || password.value ? ['the password'] : [])
+				: [...(!edit || privateKey.control.files?.length ? ['the key'] : []), ...(passphrase.value ? ['the passphrase'] : [])];
 			brokerSaveReply = (result, feedback) => {
 				if (result.requestId !== requestId) { return; }
-				if (result.ok) { closeBrokerForm(); return; }
+				if (result.ok) {
+					if (edit) { brokerChecks.delete(edit.id); brokerCheckWanted.delete(edit.id); }
+					closeBrokerForm();
+					returnFocus();
+					return;
+				}
 				brokerSaveReply = undefined;
 				restore();
-				// The secrets were cleared when the form was sent; say so beside the reason.
-				fail((feedback ?? 'Could not save the connection.') + (kind === 'postgres' ? ' Enter the password again.' : ' Choose the key again.'));
+				fail((feedback ?? 'Could not save the connection.') + (again.length ? ` ${kind === 'ssh' && again[0] === 'the key' ? 'Choose' : 'Enter'} ${again.join(' and ')} again.` : ''));
 			};
-			post({ type: 'brokers', action: 'add', chatId, requestId, form: payload });
+			post(edit ? { type: 'brokers', action: 'update', chatId, requestId, id: edit.id, form: payload }
+				: { type: 'brokers', action: 'add', chatId, requestId, form: payload });
 			password.value = passphrase.value = privateKey.control.value = '';
 			privateKey.control.dispatchEvent(new Event('change'));
 		})().catch(error => {
@@ -1802,7 +1893,7 @@ function showBrokerForm(kind: BrokerKind, chatId: string): void {
 			event.preventDefault();
 			event.stopPropagation();
 			closeBrokerForm();
-			brokerSettingsList?.querySelector<HTMLButtonElement>(`.broker-add[data-kind="${kind}"]`)?.focus();
+			returnFocus();
 			return;
 		}
 		if (event.key === 'Enter' && !event.isComposing && event.target instanceof HTMLInputElement && event.target.type !== 'file') {
@@ -1829,15 +1920,11 @@ function syncBrokers(s: ChatViewState): void {
 		paintIndicator(false);
 		if (!available && composerTab === 'brokers') { setComposerTab('chat', false); }
 	}
-	const canShare = (s.mcpAgent ?? s.selection.agent) === 'openrouter';
-	if (brokerSharingAvailable !== canShare) {
-		brokerSharingAvailable = canShare;
-		if (composerTab === 'brokers' && available) { renderBrokers(); }
-	}
 	if (requestedBrokerChat !== s.chatId && available) {
 		closeBrokerForm();
 		setBrokerFeedback(undefined);
 		brokerChecks.clear();
+		brokerCheckWanted.clear();
 		renderBrokers();
 		requestBrokers();
 	}
@@ -1885,10 +1972,6 @@ function renderBrokers(): void {
 	const list = el('div', { class: 'cl-section broker-section' },
 		el('div', { class: 'broker-toolbar' }, filters, manage),
 		brokerFeedbackLine());
-	if (!brokerSharingAvailable) {
-		list.append(el('div', { class: 'broker-notice' }, icon('info'),
-			el('span', { text: 'Sharing works with the built-in OpenRouter agent. Pick it in the agent menu to share a connection.' })));
-	}
 	list.append(clHead('Connections', snapshot ? matching.length : undefined,
 		shared ? `${shared} shared with this chat` : 'Share a connection to let this chat\'s agent use it for one hour'));
 	if (!snapshot) {
@@ -1906,9 +1989,8 @@ function renderBrokers(): void {
 		const share = button([icon(grant ? 'debug-disconnect' : 'plug'), grant ? 'Stop sharing' : 'Share'],
 			{ class: grant ? 'cl-action broker-share' : 'cl-action primary broker-share' });
 		share.dataset.tip = grant ? 'Take this chat\'s access away now'
-			: brokerSharingAvailable ? 'Let this chat\'s agent use it for one hour' : 'Pick the built-in OpenRouter agent to share';
+			: 'Let this chat\'s agent use it for one hour';
 		hoverTip.attach(share);
-		share.disabled = !grant && !brokerSharingAvailable;
 		brokerFocus(share, 'share:' + connection.id);
 		share.addEventListener('click', () => requests({ type: 'brokers', action: grant ? 'revoke' : 'grant', chatId, id: connection.id }));
 		const meta: HTMLElement[] = [];
@@ -1920,6 +2002,7 @@ function renderBrokers(): void {
 		if (connection.endpoint) {
 			meta.push(el('span', { class: 'cl-sep', text: '·' }), el('span', { class: 'cl-host broker-endpoint', text: connection.endpoint }));
 		}
+		if (connection.noTls) { meta.unshift(el('span', { class: 'cl-chip broker-notls-chip', text: 'No SSL', title: 'Connects without SSL/TLS: the password and the rows travel unencrypted' })); }
 		if (connection.writes) { meta.unshift(el('span', { class: 'cl-chip broker-writes-chip', text: 'Writes' })); }
 		const row = el('div', { class: 'cl-row broker-row' + (grant ? ' shared' : '') },
 			brokerTile(provider.icon, provider.kind),
@@ -1968,12 +2051,15 @@ function renderBrokers(): void {
 				const check = brokerIconButton('pulse', 'Check ' + connection.name, () => {
 					if (brokerChecks.get(connection.id) === 'checking') { return; }
 					brokerChecks.set(connection.id, 'checking');
-					requests({ type: 'brokers', action: 'check', chatId, id: connection.id });
+					const requestId = String(++brokerCheckSequence);
+					brokerCheckWanted.set(connection.id, requestId);
+					requests({ type: 'brokers', action: 'check', chatId, id: connection.id, requestId });
 					renderBrokers();
 				});
 				// aria-disabled, not disabled: a disabled button cannot take the focus back after the rebuild.
 				if (checking === 'checking') { check.setAttribute('aria-disabled', 'true'); }
 				brokerFocus(check, 'check:' + connection.id);
+				const edit = brokerFocus(brokerIconButton('edit', 'Edit ' + connection.name, () => editBroker(connection.id, chatId)), 'edit:' + connection.id);
 				const remove = brokerIconButton('trash', 'Remove ' + connection.name,
 					() => requests({ type: 'brokers', action: 'remove', chatId, id: connection.id }), 'broker-remove');
 				brokerFocus(remove, 'remove:' + connection.id);
@@ -1983,12 +2069,13 @@ function renderBrokers(): void {
 						: checking === 'failed' ? el('span', { class: 'broker-check failed' }, icon('error'), 'Failed') : undefined;
 				if (checking === 'checking') { result!.prepend(codiconSpinner()); }
 				if (result) { result.dataset.state = checking; }
-				const row = settingsRow(type.icon, connection.name, [check, remove], 'note');
+				const row = settingsRow(type.icon, connection.name, [check, edit, remove], 'note');
 				// The note is two parts, only the address in mono, and the check result goes under them,
 				// so the name keeps the width and the buttons do not move while a check runs.
 				row.querySelector('.security-guard-note')?.replaceChildren(
 					connection.writes ? el('span', { class: 'broker-writes-chip', text: 'Read and write SQL' })
 						: el('span', { text: connection.action ? `Runs “${connection.action}”` : type.access }),
+					...(connection.noTls ? [el('span', { class: 'broker-notls-chip', text: 'No SSL', title: 'Connects without SSL/TLS: the password and the rows travel unencrypted' })] : []),
 					...(connection.endpoint ? [el('span', { class: 'broker-endpoint', text: connection.endpoint, title: connection.endpoint })] : []));
 				if (result) { row.querySelector('.security-guard-text')?.append(result); }
 				row.classList.add('broker-setting-row');
@@ -5814,6 +5901,8 @@ function syncComposerTerminal(s: ChatViewState): void {
 	const front = frontComposerTerminal(s);
 	composerTerminalPanel.classList.toggle('has-terminal', front !== undefined);
 	composerTabTerminal.classList.toggle('attached', front?.pinnedBy?.tabId === s.activeTab);
+	composerTabTerminal.classList.toggle('terminal-working', front?.working === true);
+	composerTabTerminal.dataset.tip = `${front?.working ? 'A command is running in this chat\'s terminal' : 'This chat\'s own terminal'} (${composerTabKeyMod}T)`;
 	if (front) { composerTerminalAsked = undefined; }
 	if (composerTerminalShown()) { askComposerTerminal(s); }
 	if (!composerTerminalView && !composerTerminalLoading && composerTerminals.length) {
@@ -5967,7 +6056,19 @@ vscode.onMessage(message => {
 		case 'brokers':
 			if (message.chatId === state?.chatId) {
 				if (message.snapshot) { brokerSnapshot = message.snapshot; }
-				if (message.checked) { brokerChecks.set(message.checked.id, message.checked.ok ? 'ok' : 'failed'); }
+				if (message.checked) {
+					if (brokerCheckWanted.get(message.checked.id) !== message.checked.requestId) { return; }
+					brokerCheckWanted.delete(message.checked.id);
+					brokerChecks.set(message.checked.id, message.checked.ok ? 'ok' : 'failed');
+				}
+				if (message.details) {
+					// Only the Edit pressed last opens its form; a reply for an earlier press is dropped.
+					if (message.details.id === brokerEditWanted) {
+						brokerEditWanted = undefined;
+						showBrokerForm(message.details.kind, message.chatId, message.details);
+					}
+					return;
+				}
 				if (message.save) {
 					// A failed save is said inside its form; only one whose form is gone needs the line.
 					if (message.save.ok) { setBrokerFeedback(message.feedback, 'ok'); }
@@ -6956,7 +7057,7 @@ function fillOverflowPanel(): void {
 		const agents = t.terminal ? 0 : agentsOf(t);
 		const row = button([
 			...marks.filter((m): m is HTMLElement => !!m),
-			el('span', { class: 'menu-text' }, el('span', { class: 'menu-label', text: name })),
+			el('span', { class: 'menu-text' }, el('span', { class: `menu-label${t.terminal?.working ? ' terminal-working' : ''}`, text: name })),
 			agents ? el('span', { class: 'tab-agents', text: agents > 99 ? '99+' : String(agents) }) : '',
 			(!t.terminal && tabQueueBadge(t)) || '',
 		], { class: `menu-item tab-overflow-row${t.id === front ? ' current' : ''}${node.root.classList.contains('project-hidden') ? ' other-project' : overflowIds.includes(t.id) ? ' hidden-tab' : ' shown-tab'}` });
@@ -7998,7 +8099,7 @@ function fillTerminalTab(node: TabNode, terminal: NonNullable<StripTab['terminal
 	const exited = terminal.status === 'exited';
 	const ownerAgent = terminal.pinnedBy?.agent ? state?.agents.find(a => a.id === terminal.pinnedBy?.agent)?.name ?? terminal.pinnedBy.agent : undefined;
 	const marks = terminalMarks(terminal, ownerAgent);
-	const compact = el('span', { class: `tab-compact status-terminal${exited ? ' exited' : ''}${marks.some(m => m.kind === 'unread') ? ' unread' : ''}${marks.some(m => m.kind === 'typing') ? ' typing' : ''}` },
+	const compact = el('span', { class: `tab-compact status-terminal${exited ? ' exited' : ''}${terminal.working ? ' terminal-busy' : ''}${marks.some(m => m.kind === 'unread') ? ' unread' : ''}${marks.some(m => m.kind === 'typing') ? ' typing' : ''}` },
 		el('span', { class: 'tab-compact-number', text: String(node.compactNumber) }), icon('terminal'));
 	compact.setAttribute('aria-hidden', 'true');
 	node.label.replaceChildren(compact,
@@ -8012,7 +8113,7 @@ function fillTerminalTab(node: TabNode, terminal: NonNullable<StripTab['terminal
 		}),
 		...((!state?.surface || state.surface === 'editor') && terminal.remote ? [remoteTerminalMark(terminal)] : []),
 		el('span', { class: 'tab-text' },
-			el('span', { class: 'tab-title', text: terminal.name })));
+			el('span', { class: `tab-title${terminal.working ? ' terminal-working' : ''}`, text: terminal.name })));
 	const description = terminalTabTitle(terminal, agent, ownerAgent) + (marks.some(m => m.kind === 'unread') ? '\nNew output since you last looked' : '');
 	node.label.setAttribute('aria-label', description);
 	node.label.title = `${description}\nDouble-click to rename. Right-click for terminal actions.`;
@@ -16039,8 +16140,12 @@ function renderWorkdir(s: ChatViewState): void {
 	commitButton.title = committing ? commit.message ?? 'Committing…' : 'Git changes and commit';
 	commitNotice.hidden = commit?.phase !== 'error';
 	commitNotice.dataset.phase = commit?.phase ?? '';
-	commitNoticeText.textContent = commit?.message ?? '';
-	commitFix.hidden = commit?.phase !== 'error';
+	const commitReason = (commit?.message ?? '').replace(/^Commit failed:\s*/, '');
+	if (commitNoticeText.textContent !== commitReason) { commitNotice.classList.remove('expanded'); }
+	commitNoticeText.textContent = commitReason;
+	commitNoticeBody.title = commitReason.length > 90 ? `${commitReason}\n\nClick to show it whole` : '';
+	// No connection is nothing a model can fix (it cannot even be reached).
+	commitFix.hidden = commit?.phase !== 'error' || !!commit?.network;
 	commitFix.disabled = !modelAvailable || s.running;
 	commitFix.title = `Ask ${s.selection.model ?? 'the current model'} to diagnose and fix this commit error`;
 	workdirButton.title = w.current
@@ -16430,6 +16535,7 @@ for (const [tab, tip] of [
 	[composerTabActivity, 'Agents and access of this chat'],
 	[composerTabHistory, 'Your messages in this conversation'],
 	[composerTabBash, 'Shell commands of this chat'],
+	[composerTabTerminal, 'This chat\'s own terminal'],
 	[composerTabFiles, 'Files of the working folder'],
 	[composerTabGithub, 'Pull requests and Actions runs of this folder\'s repository'],
 ] as const) {
